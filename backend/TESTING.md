@@ -76,3 +76,11 @@ For MySQL, also set `TEST_MYSQL_MIGRATION_DBPATH` to a separate database named
 These tests drop tables and reconstruct historical schemas, so their database
 must differ from `TEST_MYSQL_DBPATH`. They check representative old data and do
 not replace rehearsal on a copy of the real database.
+
+Online sales add `test_sales_migration.py`: occupied old tickets and scanner fields,
+empty downgrade/re-upgrade, and refusal before DDL when financial rows or system
+ticket authors exist. These checks run on both SQLite and the separate MySQL
+migration database. `test_sales_concurrency.py` additionally proves equivalent promo
+claims and current usage reads under an old MySQL REPEATABLE READ snapshot.
+MySQL CHECK error3819 can be classified as OperationalError by the driver; financial
+tests accept that specific code, never arbitrary connection or SQL errors.

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
-from bafser import Constants, Log, ObjMixin, PublicError, SqlAlchemyBase, TruncateString, U
-from sqlalchemy import JSON, CheckConstraint, ForeignKey, Integer, String, UniqueConstraint, inspect, orm, select
+from bafser import Constants, Log, ObjMixin, PublicError, SqlAlchemyBase, TruncateString, U, UserBase
+from sqlalchemy import JSON, Boolean, CheckConstraint, ForeignKey, Integer, String, UniqueConstraint, inspect, orm, select
 from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Mapped, Session, UOWTransaction, mapped_column
 
@@ -71,6 +71,7 @@ class TicketType(SqlAlchemyBase, ObjMixin):
     pattern: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True, default=None)
     price: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     quantity: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    onlineSaleEnabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
 
     event: Mapped[Event] = orm.relationship("Event", back_populates="ticket_types", init=False)
     image: Mapped[Image | None] = orm.relationship("data.img.Image", init=False)
@@ -183,7 +184,7 @@ class TicketType(SqlAlchemyBase, ObjMixin):
         self.pattern = pattern
         Log.updated(self, actor, commit=False)
 
-    def _on_delete(self, db_sess: Session, actor: User, now: datetime, commit: bool) -> bool:
+    def _on_delete(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
         img = self._image_for_update(db_sess)
         if img is not None:
             img.delete(actor, commit=False, now=now, db_sess=db_sess)
@@ -213,7 +214,7 @@ class TicketType(SqlAlchemyBase, ObjMixin):
         set_committed_value(self, "days", links)
         return self
 
-    def _on_restore(self, db_sess: Session, actor: User, now: datetime, commit: bool) -> bool:
+    def _on_restore(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
         from sqlalchemy.orm.attributes import set_committed_value
 
         from data.ticket_category import TicketCategory
@@ -252,11 +253,14 @@ class TicketType(SqlAlchemyBase, ObjMixin):
         return image
 
     def get_dict(self) -> TicketTypeData:
-        return {
-            **self.to_dict(only=("id", "name", "imageId", "pattern", "price", "categoryId", "quantity")),
-            "dayOffsets": self.day_offsets,
-            "validDates": self.valid_dates,
-        }
+        return cast(
+            TicketTypeData,
+            {
+                **self.to_dict(only=("id", "name", "imageId", "pattern", "price", "categoryId", "quantity")),
+                "dayOffsets": self.day_offsets,
+                "validDates": self.valid_dates,
+            },
+        )
 
     def get_catalog_dict(self) -> CatalogVariantData:
         return {**self.get_dict(), "deleted": self.deleted, "available": self.available}

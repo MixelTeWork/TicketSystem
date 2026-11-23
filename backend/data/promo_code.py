@@ -1,0 +1,222 @@
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+from datetime import datetime
+from typing import ClassVar, Literal, TypedDict
+
+from bafser import Constants, IdMixin, Log, PublicError, SqlAlchemyBase, get_datetime_utc, get_db_session
+from sqlalchemy import BINARY, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, LargeBinary, String, UniqueConstraint, event, or_, select
+from sqlalchemy.engine import Connection
+from sqlalchemy.orm import Mapped, Mapper, Session, mapped_column
+
+from data._roles import Roles
+from data._tables import Tables
+from data.event import Event
+from data.user import User
+from utils.dates import as_utc_naive
+
+PromoKind = Literal["percent", "fixed"]
+_CODE_PATTERN = re.compile(r"[A-Za-zА-Яа-яЁё0-9_-]{1,64}\Z")
+
+
+class PromoUsage(TypedDict):
+    paid: int
+    held: int
+    remaining: int
+
+
+def normalize_promo_code(value: str) -> tuple[str, str, bytes]:
+    """Trim/NFC/casefold, retaining Ё and the distinction between Latin/Cyrillic."""
+    if not isinstance(value, str):
+        raise PublicError("Промокод должен быть строкой")
+    display = unicodedata.normalize("NFC", value.strip())
+    if _CODE_PATTERN.fullmatch(display) is None:
+        raise PublicError("Промокод: до 64 русских/латинских букв, цифр, дефисов или подчёркиваний")
+    normalized = display.casefold()
+    return display, normalized, hashlib.sha256(normalized.encode("utf-8")).digest()
+
+
+class PromoCode(SqlAlchemyBase, IdMixin):
+    """Editable future discount terms; immutable order items account for real uses."""
+
+    __tablename__ = Tables.PromoCode
+    __table_args__ = SqlAlchemyBase.extend_table_args(
+        CheckConstraint("maxUses >= 0 AND version >= 1", name="promo_limits_valid"),
+        CheckConstraint(
+            "(kind = 'percent' AND value BETWEEN 1 AND 100) OR (kind = 'fixed' AND value BETWEEN 1 AND 2147483647)",
+            name="promo_discount_valid",
+        ),
+    )
+    __fields_hidden_in_log__: ClassVar[list[str]] = ["codeHash"]
+
+    eventId: Mapped[int] = mapped_column(Integer, ForeignKey(f"{Tables.Event}.id"), nullable=False)
+    code: Mapped[str] = mapped_column(String(64), nullable=False)
+    normalizedCode: Mapped[str] = mapped_column(String(64), nullable=False)
+    codeHash: Mapped[bytes] = mapped_column(LargeBinary(32).with_variant(BINARY(32), "mysql"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    value: Mapped[int] = mapped_column(Integer, nullable=False)
+    maxUses: Mapped[int] = mapped_column(Integer, nullable=False)
+    expiresAt: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    createdAt: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+
+    @staticmethod
+    def _validate_terms(kind: str, value: int, maxUses: int) -> None:
+        if kind not in ("percent", "fixed") or type(value) is not int or not 1 <= value <= Constants.INT32_MAX:
+            raise PublicError("Некорректная скидка промокода")
+        if kind == "percent" and value > 100:
+            raise PublicError("Процент скидки должен быть от 1 до 100")
+        if type(maxUses) is not int or not 0 <= maxUses <= Constants.INT32_MAX:
+            raise PublicError("Некорректный лимит использований промокода")
+
+    @staticmethod
+    def _check_actor(actor: User, event: Event) -> Session:
+        event.require_for_update()
+        if actor.get_session() is not event.get_session():
+            raise ValueError("Promo actor must belong to the Event session")
+        if actor.deleted or not (actor.is_admin() or actor.has_any_role((Roles.manager,))) or not actor.has_access(event.id):
+            raise PublicError("Нет доступа к промокодам мероприятия", status=403)
+        if event.deleted:
+            raise PublicError("Мероприятие удалено", status=409)
+        return event.db_sess
+
+    @staticmethod
+    def add(actor: User, event: Event, code: str, kind: PromoKind, value: int, maxUses: int, expiresAt: datetime) -> PromoCode:
+        """Stage settings and their permanent name claim under the caller's Event lock."""
+        session = PromoCode._check_actor(actor, event)
+        PromoCode._validate_terms(kind, value, maxUses)
+        display, normalized, digest = normalize_promo_code(code)
+        promo = PromoCode(
+            eventId=event.id,
+            code=display,
+            normalizedCode=normalized,
+            codeHash=digest,
+            kind=kind,
+            value=value,
+            maxUses=maxUses,
+            expiresAt=as_utc_naive(expiresAt),
+            createdAt=as_utc_naive(get_datetime_utc()),
+        )
+        session.add(promo)
+        Log.added(promo, actor, commit=False, db_sess=session)
+        PromoCodeAlias.claim(session, event.id, promo.id, normalized, digest)
+        return promo
+
+    @staticmethod
+    def find_current(eventId: int, code: str, *, for_update: bool = False, db_sess: Session | None = None) -> PromoCode | None:
+        """Resolve only the current code; historical aliases merely retain their name claim."""
+        session = db_sess if db_sess is not None else get_db_session()
+        _, _, digest = normalize_promo_code(code)
+        return PromoCodeAlias.resolve_current(session, eventId, digest, for_update=for_update)
+
+    def usage(self, event: Event) -> PromoUsage:
+        """Count current uses under the caller's Event and current Promo locks."""
+        from data.order import Order
+        from data.order_item import OrderItem
+        from data.sale import Sale
+        from data.sales_states import ReservationState
+
+        event.require_for_update()
+        session = event.db_sess
+        if self.eventId != event.id or self.get_session() is not session:
+            raise ValueError("Promo belongs to another Event/session")
+        self.require_for_update()
+        rows = session.execute(
+            select(OrderItem.id, Order.paidAt, Order.reservationState)
+            .join(Order, Order.id == OrderItem.orderId)
+            .join(Sale, Sale.id == Order.saleId)
+            .where(
+                Sale.eventId == event.id,
+                OrderItem.promoCodeId == self.id,
+                OrderItem.discountAmount > 0,
+                or_(Order.paidAt.is_not(None), Order.reservationState == ReservationState.held),
+            )
+            .order_by(Order.id, OrderItem.id)
+            .with_for_update(read=True)
+        ).all()
+        paid = sum(row.paidAt is not None for row in rows)
+        held = len(rows) - paid
+        return {"paid": paid, "held": held, "remaining": max(0, self.maxUses - paid - held)}
+
+    def update(self, actor: User, event: Event, code: str, kind: PromoKind, value: int, maxUses: int, expiresAt: datetime, enabled: bool) -> None:
+        session = PromoCode._check_actor(actor, event)
+        self.require_for_update()
+        if self.eventId != event.id or self.get_session() is not session:
+            raise ValueError("Promo belongs to another Event/session")
+        self._validate_terms(kind, value, maxUses)
+
+        usage = self.usage(event)
+        if maxUses < usage["paid"] + usage["held"]:
+            raise PublicError("Лимит меньше оплаченных и удерживаемых использований", code="promo_limit_in_use", status=409)
+
+        display, normalized, digest = normalize_promo_code(code)
+        expiry = as_utc_naive(expiresAt)
+
+        new_values = (display, normalized, digest, kind, value, maxUses, expiry, enabled)
+        if new_values == (self.code, self.normalizedCode, self.codeHash, self.kind, self.value, self.maxUses, self.expiresAt, self.enabled):
+            return
+
+        PromoCodeAlias.claim(session, event.id, self.id, normalized, digest)
+
+        self.code = display
+        self.normalizedCode = normalized
+        self.codeHash = digest
+        self.kind = kind
+        self.value = value
+        self.maxUses = maxUses
+        self.expiresAt = expiry
+        self.enabled = enabled
+        self.version += 1
+
+        Log.updated(self, actor, commit=False, db_sess=session)
+
+
+class PromoCodeAlias(SqlAlchemyBase, IdMixin):
+    """An exact binary, permanent name claim; old aliases cannot create new discounts."""
+
+    __tablename__ = Tables.PromoCodeAlias
+    __table_args__ = SqlAlchemyBase.extend_table_args(
+        UniqueConstraint("eventId", "codeHash", name="uq_promo_alias_event_hash"),
+    )
+    __fields_hidden_in_log__: ClassVar[list[str]] = ["codeHash"]
+
+    eventId: Mapped[int] = mapped_column(Integer, ForeignKey(f"{Tables.Event}.id"), nullable=False)
+    promoCodeId: Mapped[int] = mapped_column(Integer, ForeignKey(f"{Tables.PromoCode}.id"), nullable=False)
+    normalizedCode: Mapped[str] = mapped_column(String(64), nullable=False)
+    codeHash: Mapped[bytes] = mapped_column(LargeBinary(32).with_variant(BINARY(32), "mysql"), nullable=False)
+
+    @staticmethod
+    def find(session: Session, eventId: int, digest: bytes, *, for_update: bool = False) -> PromoCodeAlias | None:
+        return PromoCodeAlias.query(for_update=for_update, db_sess=session).filter_by(eventId=eventId, codeHash=digest).first()
+
+    @staticmethod
+    def claim(session: Session, eventId: int, promoCodeId: int, normalizedCode: str, digest: bytes) -> None:
+        """Permanently claim a name, or accept a claim owned by the same promo."""
+        existing = PromoCodeAlias.find(session, eventId, digest, for_update=True)
+        if existing is not None:
+            if existing.promoCodeId != promoCodeId:
+                raise PublicError("Такой промокод уже использовался в мероприятии", code="promo_code_exists", status=409)
+            return
+        session.add(PromoCodeAlias(eventId=eventId, promoCodeId=promoCodeId, normalizedCode=normalizedCode, codeHash=digest))
+
+    @staticmethod
+    def resolve_current(session: Session, eventId: int, digest: bytes, *, for_update: bool = False) -> PromoCode | None:
+        """Resolve current names only, keeping historical names inactive."""
+        alias = PromoCodeAlias.find(session, eventId, digest, for_update=for_update)
+        if alias is None:
+            return None
+
+        promo = PromoCode.get(alias.promoCodeId, for_update=for_update, db_sess=session)
+        if promo is None or promo.eventId != eventId or promo.codeHash != digest:
+            return None
+
+        return promo
+
+
+@event.listens_for(PromoCodeAlias, "before_update")
+@event.listens_for(PromoCodeAlias, "before_delete")
+def _preserve_promo_alias(mapper: Mapper[PromoCodeAlias], connection: Connection, target: PromoCodeAlias) -> None:
+    raise ValueError("Historical promo code claims are immutable")
