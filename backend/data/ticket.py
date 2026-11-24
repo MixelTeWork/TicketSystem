@@ -225,6 +225,9 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         db_sess.add(ticket)
 
         Log.added(ticket, creator, now=now, commit=False, db_sess=db_sess)
+        from data.catalog_state import queue_catalog_update
+
+        queue_catalog_update(event, now=now)
         return ticket
 
     @staticmethod
@@ -485,9 +488,22 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         Log.updated(self, actor, now=now, commit=commit)
 
     def _on_restore(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
+        from data.catalog_state import queue_catalog_update
+
         event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
         # TODO: validate variant quotas before exposing restoration through API.
-        return event is not None and self.type.days_fit_period
+        if event is None or not self.type.days_fit_period:
+            return False
+        queue_catalog_update(event, now=now)
+        return True
+
+    def _on_delete(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
+        from data.catalog_state import queue_catalog_update
+
+        event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
+        if event is not None:
+            queue_catalog_update(event, now=now)
+        return True
 
     def generate_code(self, eventDate: calendar_date, last_ticket_number: int, type_number: int) -> None:
         """Assign a code using the event date, type number and next ticket number."""
@@ -500,6 +516,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
             raise OnlineTicketImmutableError("Цена, промокод и разновидность оплаченного билета неизменяемы")
         now = get_datetime_utc()
 
+        event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=self.db_sess) if typeId != self.typeId else None
         self.updatedDate = now
         self.updatedById = actor.id
         if typeId != self.typeId:
@@ -516,6 +533,10 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         self.price = price
 
         Log.updated(self, actor, now=now, commit=False)
+        if event is not None:
+            from data.catalog_state import queue_catalog_update
+
+            queue_catalog_update(event, now=now)
 
     def get_dict(self) -> TicketData:
         res = self.to_dict(

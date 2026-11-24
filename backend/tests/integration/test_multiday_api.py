@@ -164,7 +164,7 @@ def test_quota_confirmation_replay_conflict_and_deleted_result(multiday: Multida
     frozen = payload(event, variant)
     warning = client.post("/api/tickets", json=frozen)
     assert warning.status_code == 409
-    assert warning.get_json()["details"] == {"typeId": variant["id"], "quantity": 1, "issuedCount": 1, "remaining": 0}
+    assert warning.get_json()["details"] == {"typeId": variant["id"], "quantity": 1, "issuedCount": 1, "reservedCount": 0, "remaining": 0}
     db_session.rollback()
     assert db_session.query(Ticket).count() == db_session.query(RequestOperation).count() == 1
     confirmed = client.post("/api/tickets", json={**frozen, "allowOverLimit": True})

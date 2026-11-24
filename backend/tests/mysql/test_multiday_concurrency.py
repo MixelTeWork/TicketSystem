@@ -77,10 +77,12 @@ def barrier_before_event_lock(monkeypatch: pytest.MonkeyPatch, count: int = 2):
     from data.event import Event
 
     barrier = threading.Barrier(count)
+    worker = threading.local()
     original = Event.get
 
     def get(*args: Any, **kwargs: Any):
-        if kwargs.get("for_update"):
+        if kwargs.get("for_update") and not getattr(worker, "reached", False):
+            worker.reached = True
             barrier.wait(timeout=15)
         return original(*args, **kwargs)
 
@@ -386,7 +388,8 @@ def test_scanning_does_not_deadlock_with_quota_or_period_checks(app: Flask, setu
         return result
 
     def before_sql(connection: Connection, cursor: DBAPICursor, statement: str, parameters: object, context: ExecutionContext, executemany: bool):
-        if getattr(worker, "mutating", False) and "FOR UPDATE" in statement and re.search(r"\bFROM\s+`?Ticket`?(?:\s|$)", statement):
+        locking_read = any(clause in statement.upper() for clause in ("FOR UPDATE", "FOR SHARE", "LOCK IN SHARE MODE"))
+        if getattr(worker, "mutating", False) and locking_read and re.search(r"\bFROM\s+`?Ticket`?(?:\s|$)", statement):
             checking_tickets.set()
 
     def on_error(context: ExceptionContext):

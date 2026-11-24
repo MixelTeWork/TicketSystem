@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import Enum
+from uuid import uuid4
+
+from bafser import IdMixin, SqlAlchemyBase
+from sqlalchemy import CheckConstraint, DateTime, Index, Integer, String, and_, case, or_, select
+from sqlalchemy import Enum as SqlEnum
+from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from data._tables import Tables
+from utils.dates import as_utc_naive
+
+
+class JobKind(str, Enum):
+    publish_catalog = "publish_catalog"
+    expire_order = "expire_order"
+    reconcile_payment = "reconcile_payment"
+    issue_order = "issue_order"
+    deliver_order = "deliver_order"
+
+
+class JobState(str, Enum):
+    ready = "ready"
+    leased = "leased"
+    done = "done"
+
+
+@dataclass(frozen=True)
+class JobLease:
+    job_id: int
+    kind: JobKind
+    reference_id: int
+    token: str
+    generation: int
+    lease_until: datetime
+
+
+class BackgroundJob(SqlAlchemyBase, IdMixin):
+    """Transactional outbox; a new generation cannot be lost by an older worker."""
+
+    __tablename__ = Tables.BackgroundJob
+    __table_args__ = SqlAlchemyBase.extend_table_args(
+        CheckConstraint("referenceId >= 1 AND generation >= 1 AND attempts >= 0", name="background_job_values_valid"),
+        CheckConstraint(
+            "(state = 'leased' AND leaseToken IS NOT NULL AND leaseUntil IS NOT NULL AND claimedGeneration IS NOT NULL "
+            "AND claimedGeneration >= 1) OR (state <> 'leased' AND leaseToken IS NULL AND leaseUntil IS NULL AND claimedGeneration IS NULL)",
+            name="background_job_lease_valid",
+        ),
+        Index("ix_background_job_ready", "state", "runAfter", "leaseUntil"),
+    )
+
+    kind: Mapped[JobKind] = mapped_column(SqlEnum(JobKind, native_enum=False, create_constraint=True, name="background_job_kind"), nullable=False)
+    referenceId: Mapped[int] = mapped_column(Integer, nullable=False)
+    dedupeKey: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    runAfter: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    createdAt: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updatedAt: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    state: Mapped[JobState] = mapped_column(
+        SqlEnum(JobState, native_enum=False, create_constraint=True, name="background_job_state"),
+        nullable=False,
+        default=JobState.ready,
+        server_default="ready",
+    )
+    generation: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    leaseToken: Mapped[str | None] = mapped_column(String(36), nullable=True, default=None)
+    leaseUntil: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    claimedGeneration: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    lastErrorCode: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+
+    @staticmethod
+    def enqueue(kind: JobKind, referenceId: int, *, now: datetime, run_after: datetime | None = None, db_sess: Session) -> BackgroundJob:
+        """Coalesce a durable signal without committing or taking a financial lock."""
+        if not isinstance(kind, JobKind) or type(referenceId) is not int or referenceId < 1:
+            raise ValueError("Invalid background job reference")
+        now = as_utc_naive(now)
+        scheduled = as_utc_naive(run_after) if run_after is not None else now
+        key = f"{kind.value}:{referenceId}"
+        values = dict(kind=kind, referenceId=referenceId, dedupeKey=key, runAfter=scheduled, createdAt=now, updatedAt=now)
+        updates = dict(
+            runAfter=case(
+                (BackgroundJob.state == JobState.done, scheduled),
+                (BackgroundJob.runAfter < scheduled, BackgroundJob.runAfter),
+                else_=scheduled,
+            ),
+            generation=BackgroundJob.generation + 1,
+            attempts=0,
+            lastErrorCode=None,
+            updatedAt=now,
+            state=case((BackgroundJob.state == JobState.leased, JobState.leased), else_=JobState.ready),
+        )
+        dialect = db_sess.get_bind().dialect.name
+        if dialect == "mysql":
+            # MySQL evaluates assignments left to right: scheduling must see the old state.
+            statement = mysql_insert(BackgroundJob).values(**values).on_duplicate_key_update(list(updates.items()))
+        elif dialect == "sqlite":
+            statement = sqlite_insert(BackgroundJob).values(**values).on_conflict_do_update(index_elements=["dedupeKey"], set_=updates)
+        else:
+            raise ValueError("Background jobs require MySQL or SQLite")
+        db_sess.execute(statement)
+        result = BackgroundJob.query(for_update=True, db_sess=db_sess).filter_by(dedupeKey=key).one()
+        return result
+
+    @staticmethod
+    def claim(*, now: datetime, lease_seconds: int = 120, kinds: tuple[JobKind, ...] | None = None, db_sess: Session) -> JobLease | None:
+        """Stage a short lease. Commit and close this transaction before running the job."""
+        if type(lease_seconds) is not int or lease_seconds < 1:
+            raise ValueError("Invalid job lease duration")
+        now = as_utc_naive(now)
+        eligible = or_(
+            and_(BackgroundJob.state == JobState.ready, BackgroundJob.runAfter <= now),
+            and_(BackgroundJob.state == JobState.leased, BackgroundJob.leaseUntil <= now),
+        )
+        candidates = select(BackgroundJob.id).where(eligible)
+        if kinds is not None:
+            candidates = candidates.where(BackgroundJob.kind.in_(kinds))
+        # MySQL can lock every scanned row when a sorting FOR UPDATE query has
+        # LIMIT 1. Find a bounded candidate batch without locks, then claim by PK
+        # with a current eligibility check so another worker can claim its own row.
+        identifiers = db_sess.execute(candidates.order_by(BackgroundJob.runAfter, BackgroundJob.id).limit(32)).scalars().all()
+        job = None
+        for identifier in identifiers:
+            query = db_sess.query(BackgroundJob).filter(BackgroundJob.id == identifier, eligible)
+            if kinds is not None:
+                query = query.filter(BackgroundJob.kind.in_(kinds))
+            job = query.with_for_update(skip_locked=True).populate_existing().first()
+            if job is not None:
+                break
+        if job is None:
+            return None
+        job.state = JobState.leased
+        token, lease_until = str(uuid4()), now + timedelta(seconds=lease_seconds)
+        job.leaseToken = token
+        job.leaseUntil = lease_until
+        job.claimedGeneration = job.generation
+        job.updatedAt = now
+        job.attempts += 1
+        db_sess.flush()
+        return JobLease(job.id, job.kind, job.referenceId, token, job.generation, lease_until)
+
+    @staticmethod
+    def complete(lease: JobLease, *, now: datetime, db_sess: Session) -> bool:
+        """A stale worker cannot acknowledge a new lease or a newer producer generation."""
+        return BackgroundJob._finish(lease, now=now, retry_after=None, error_code=None, db_sess=db_sess)
+
+    @staticmethod
+    def retry(lease: JobLease, *, now: datetime, retry_after: int, error_code: str, db_sess: Session) -> bool:
+        if type(retry_after) is not int or retry_after < 1 or re.fullmatch(r"[a-z0-9_]{1,64}", error_code) is None:
+            raise ValueError("Invalid job retry metadata")
+        return BackgroundJob._finish(lease, now=now, retry_after=retry_after, error_code=error_code, db_sess=db_sess)
+
+    @staticmethod
+    def _finish(lease: JobLease, *, now: datetime, retry_after: int | None, error_code: str | None, db_sess: Session) -> bool:
+        now = as_utc_naive(now)
+        job = BackgroundJob.get(lease.job_id, for_update=True, db_sess=db_sess)
+        if (
+            job is None
+            or job.state != JobState.leased
+            or job.leaseToken != lease.token
+            or job.claimedGeneration != lease.generation
+            or job.leaseUntil is None
+            or job.leaseUntil <= now
+        ):
+            return False
+        changed = job.generation != lease.generation
+        job.state = JobState.ready if changed or retry_after is not None else JobState.done
+        if changed:
+            job.runAfter = min(job.runAfter, now)
+        elif retry_after is not None:
+            job.runAfter = now + timedelta(seconds=retry_after)
+        job.leaseToken = None
+        job.leaseUntil = None
+        job.claimedGeneration = None
+        job.updatedAt = now
+        job.lastErrorCode = error_code
+        db_sess.flush()
+        return True

@@ -47,8 +47,8 @@ export interface CatalogChanges
 {
 	categoryChanges: ({ action: "add", clientId: string, name: string } | { action: "update", id: number, name: string } | { action: "delete", id: number })[];
 	typeChanges: (
-		| { action: "add", name: string, categoryRef: { id: number } | { clientId: string }, dayOffsets: number[], price: number | null, quantity: number | null }
-		| { action: "update", id: number, name?: string, price?: number | null, quantity?: number | null }
+		| { action: "add", name: string, categoryRef: { id: number } | { clientId: string }, dayOffsets: number[], price: number | null, quantity: number | null, onlineSaleEnabled?: boolean }
+		| { action: "update", id: number, name?: string, price?: number | null, quantity?: number | null, onlineSaleEnabled?: boolean }
 		| { action: "delete", id: number }
 	)[];
 }
@@ -109,4 +109,5 @@ export interface TicketType
 	dayOffsets: number[],
 	validDates: string[],
 	quantity: number | null,
+	onlineSaleEnabled?: boolean,
 }

@@ -49,11 +49,37 @@ class Sale(SqlAlchemyBase, IdMixin):
         if existing is not None:
             if existing.sellerId != seller.id:
                 raise PublicError("Продавец уже настроенной продажи не меняется", status=409)
+            from data.catalog_state import queue_initial_catalog
+
+            queue_initial_catalog(existing)
             return existing
         sale = Sale(eventId=event.id, sellerId=seller.id, publicKey=uuid4().hex, createdAt=as_utc_naive(get_datetime_utc()))
         session.add(sale)
         Log.added(sale, actor, commit=False, db_sess=session)
+        from data.catalog_state import queue_initial_catalog
+
+        queue_initial_catalog(sale)
         return sale
+
+    def set_enabled(self, actor: User, event: Event, enabled: bool) -> None:
+        """Stage a developer-operated sales switch; existing holds remain promises."""
+        from data.catalog_state import queue_catalog_update
+
+        event.require_for_update()
+        self.require_for_update()
+        if self.eventId != event.id or self.get_session() is not event.get_session() or actor.get_session() is not event.get_session():
+            raise ValueError("Sale switch participants must belong to the Event session")
+        if actor.deleted or not actor.is_admin():
+            raise PublicError("Настройка продажи доступна администратору", status=403)
+        if type(enabled) is not bool:
+            raise ValueError("Sale switch must be boolean")
+        if enabled and event.deleted:
+            raise PublicError("Нельзя включить продажу удалённого мероприятия", status=409)
+        if self.enabled == enabled:
+            return
+        self.enabled = enabled
+        Log.updated(self, actor, commit=False, db_sess=event.db_sess)
+        queue_catalog_update(event)
 
 
 @event.listens_for(Sale, "before_update")

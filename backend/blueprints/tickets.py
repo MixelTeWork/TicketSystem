@@ -20,6 +20,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from data._operations import Operations
+from data.capacity import get_capacity_counts
 from data.event import Event
 from data.request_operation import RequestOperation
 from data.ticket import Ticket, TicketData, TicketPageData, TicketPageJson, TicketStatsData
@@ -64,8 +65,8 @@ def request_identity(data: NewTicketJson):
 def check_quota(event: Event, ticket_type: TicketType, allow_over_limit: bool):
     if ticket_type.quantity is None:
         return
-    issued = Ticket.count_for_type_locked(event, ticket_type)
-    if issued >= ticket_type.quantity and not allow_over_limit:
+    counts = get_capacity_counts(event, [ticket_type.id])[ticket_type.id]
+    if counts.remaining == 0 and not allow_over_limit:
         raise PublicError(
             "Количество билетов превышает лимит. Подтвердите добавление сверх лимита.",
             code="ticket_limit_confirmation_required",
@@ -73,8 +74,9 @@ def check_quota(event: Event, ticket_type: TicketType, allow_over_limit: bool):
             details={
                 "typeId": ticket_type.id,
                 "quantity": ticket_type.quantity,
-                "issuedCount": issued,
-                "remaining": max(0, ticket_type.quantity - issued),
+                "issuedCount": counts.issued,
+                "reservedCount": counts.reserved,
+                "remaining": counts.remaining,
             },
         )
 

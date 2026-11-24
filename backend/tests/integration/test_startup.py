@@ -73,6 +73,8 @@ assert Path(config.FRONTEND_FOLDER) == bafser_config.PROJECT_DIR / "build"
 assert Path(bafser_config.migrations_folder) == bafser_config.PROJECT_DIR / "alembic"
 assert main.app.config["JWT_SECRET_KEY"] == (storage / "secret_key_jwt.txt").read_text(encoding="utf-8")
 assert main.app.config["API_SECRET_KEY"] == (storage / "secret_key_api.txt").read_text(encoding="utf-8")
+assert main.app.config["SALES_SECRET_KEY"] == (storage / "secret_key_sales.txt").read_text(encoding="utf-8")
+assert main.app.config["SALES_CONFIG"].enabled is False
 with db_session.create_session() as session:
     if action != "runtime":
         assert DBState.is_initialized(session)
@@ -142,6 +144,7 @@ def test_fresh_setup_seeds_only_development_database(isolated_backend: Path, tmp
     assert_started(result)
     assert (storage / "secret_key_jwt.txt").is_file()
     assert (storage / "secret_key_api.txt").is_file()
+    assert (storage / "secret_key_sales.txt").is_file()
     assert (storage / "fonts").is_dir()
     assert (storage / "images").is_dir()
 
@@ -149,7 +152,7 @@ def test_fresh_setup_seeds_only_development_database(isolated_backend: Path, tmp
 def test_production_setup_is_idempotent_and_runtime_import_has_no_preparation(isolated_backend: Path, tmp_path: Path):
     storage = tmp_path / "persistent-storage"
     assert_started(run_isolated(isolated_backend, str(storage), STARTUP_SCRIPT, "False", "setup"))
-    original_keys = {name: (storage / name).read_bytes() for name in ("secret_key_jwt.txt", "secret_key_api.txt")}
+    original_keys = {name: (storage / name).read_bytes() for name in ("secret_key_jwt.txt", "secret_key_api.txt", "secret_key_sales.txt")}
     original_counts = database_counts(storage / "production.db")
 
     assert_started(run_isolated(isolated_backend, str(storage), STARTUP_SCRIPT, "False", "setup"))
@@ -189,7 +192,7 @@ def test_production_config_requires_existing_storage_outside_setup(isolated_back
     assert not storage.exists()
 
 
-@pytest.mark.parametrize("key_name", ["secret_key_jwt.txt", "secret_key_api.txt"])
+@pytest.mark.parametrize("key_name", ["secret_key_jwt.txt", "secret_key_api.txt", "secret_key_sales.txt"])
 @pytest.mark.parametrize("empty", [False, True])
 def test_runtime_rejects_missing_or_empty_key_without_replacement(
     isolated_backend: Path, tmp_path: Path, key_name: str, empty: bool

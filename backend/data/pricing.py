@@ -114,6 +114,13 @@ def _quote_hash(items: tuple[PricedItem, ...], total: int, discounted_count: int
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def summarize_prices(items: tuple[PricedItem, ...]) -> PricingResult:
+    """Summarize trusted priced positions, including immutable accepted order snapshots."""
+    total = sum(item.finalPrice for item in items)
+    discounted_count = sum(item.discountAmount > 0 for item in items)
+    return PricingResult(items, total, discounted_count, _quote_hash(items, total, discounted_count))
+
+
 def calculate_prices(
     items: Iterable[PriceInput],
     promo: DiscountTerms | None = None,
@@ -151,6 +158,4 @@ def calculate_prices(
         )
         for index, item in enumerate(snapshot)
     )
-    total = sum(item.finalPrice for item in priced_items)
-    discounted_count = sum(item.discountAmount > 0 for item in priced_items)
-    return PricingResult(priced_items, total, discounted_count, _quote_hash(priced_items, total, discounted_count))
+    return summarize_prices(priced_items)

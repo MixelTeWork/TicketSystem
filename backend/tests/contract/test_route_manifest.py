@@ -9,6 +9,9 @@ if TYPE_CHECKING:
 
 
 EXPECTED_API_ROUTES = {
+    ("POST", "/api/public/sales/v1/<sale_key>/quotes"),
+    ("POST", "/api/public/sales/v1/<sale_key>/orders"),
+    ("GET", "/api/public/sales/v1/orders/<order_ref>"),
     ("GET", "/api/bug_reports"),
     ("POST", "/api/bug_reports"),
     ("GET", "/api/help"),

@@ -44,6 +44,7 @@ class TicketTypeData(TypedDict):
     dayOffsets: list[int]
     validDates: list[str]
     quantity: int | None
+    onlineSaleEnabled: bool
 
 
 class CatalogVariantData(TicketTypeData):
@@ -108,10 +109,13 @@ class TicketType(SqlAlchemyBase, ObjMixin):
         category: TicketCategory,
         dayOffsets: list[int],
         quantity: int | None = None,
+        *,
+        onlineSaleEnabled: bool = False,
     ) -> TicketType:
         """Stage an explicit category/day variant under the caller's Event lock."""
         event.require_for_update()
         db_sess = actor.db_sess
+        from data.catalog_state import queue_catalog_update
         from data.ticket_type_day import TicketTypeDay
 
         offsets = TicketType.normalize_offsets(dayOffsets)
@@ -120,6 +124,7 @@ class TicketType(SqlAlchemyBase, ObjMixin):
             raise CatalogOutdatedError("Период мероприятия изменился. Обновите каталог")
         if category.eventId != event.id or category.deleted:
             raise VariantUnavailableError("Категория недоступна для этого мероприятия")
+        TicketType.validate_online_sale(event, price, onlineSaleEnabled)
         key = ",".join(map(str, offsets))
         existing = TicketType.query(True, for_update=True, db_sess=db_sess).filter_by(categoryId=category.id, daysKey=key).first()
         if existing is not None:
@@ -130,7 +135,14 @@ class TicketType(SqlAlchemyBase, ObjMixin):
 
         available_days = {day.dayOffset: day for day in event.ensure_days()}
         ttype = TicketType(
-            eventId=event.id, name=name, number=event.lastTypeNumber, price=price, quantity=quantity, daysKey=key, categoryId=category.id
+            eventId=event.id,
+            name=name,
+            number=event.lastTypeNumber,
+            price=price,
+            quantity=quantity,
+            daysKey=key,
+            categoryId=category.id,
+            onlineSaleEnabled=onlineSaleEnabled,
         )
         ttype.category = category
         for offset in offsets:
@@ -142,6 +154,7 @@ class TicketType(SqlAlchemyBase, ObjMixin):
         event.lastTypeNumber += 1
 
         Log.added(ttype, actor, now=now, commit=False)
+        queue_catalog_update(event, now=now)
         return ttype
 
     @staticmethod
@@ -163,15 +176,37 @@ class TicketType(SqlAlchemyBase, ObjMixin):
         ]
 
     def update(
-        self, actor: User, name: str, price: int | None, quantity: int | None | U.T = U, *, commit: bool = True, now: datetime | None = None
+        self,
+        actor: User,
+        name: str,
+        price: int | None,
+        quantity: int | None | U.T = U,
+        *,
+        onlineSaleEnabled: bool | U.T = U,
+        commit: bool = True,
+        now: datetime | None = None,
     ) -> None:
-        """Update the name and price, optionally committing the audit log."""
+        """Update future sales without changing already reserved order positions."""
+        from data.catalog_state import queue_catalog_update
+
+        event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=self.db_sess)
+        if event is None:
+            raise VariantUnavailableError("Мероприятие недоступно")
+        TicketType.get(self.id, includeDeleted=True, for_update=True, db_sess=self.db_sess)
+        enabled = U.default(onlineSaleEnabled, self.onlineSaleEnabled)
+        self._validate_online_price(price, enabled)
+        if enabled and not self.onlineSaleEnabled:
+            self.validate_online_sale(event, price, enabled)
         if U.defined(quantity):
             self.validate_quantity(quantity)
             self.quantity = quantity
         self.name = name
         self.price = price
-        Log.updated(self, actor, now=now, commit=commit)
+        self.onlineSaleEnabled = enabled
+        Log.updated(self, actor, now=now, commit=False)
+        queue_catalog_update(event, now=now)
+        if commit:
+            self.db_sess.commit()
 
     def update_design(self, actor: User, pattern: dict[str, Any], image: Image | None = None) -> None:
         """Stage the design and its audit log in the caller's transaction."""
@@ -185,9 +220,15 @@ class TicketType(SqlAlchemyBase, ObjMixin):
         Log.updated(self, actor, commit=False)
 
     def _on_delete(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
+        from data.catalog_state import queue_catalog_update
+
+        event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
+        if event is None:
+            raise VariantUnavailableError("Мероприятие недоступно")
         img = self._image_for_update(db_sess)
         if img is not None:
             img.delete(actor, commit=False, now=now, db_sess=db_sess)
+        queue_catalog_update(event, now=now)
         return True
 
     def refresh_current_relations(self, event: Event) -> TicketType:
@@ -217,8 +258,13 @@ class TicketType(SqlAlchemyBase, ObjMixin):
     def _on_restore(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
         from sqlalchemy.orm.attributes import set_committed_value
 
+        from data.catalog_state import queue_catalog_update
         from data.ticket_category import TicketCategory
         from data.ticket_type_day import TicketTypeDay
+
+        event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
+        if event is None:
+            return False
 
         category = TicketCategory.get(self.categoryId, includeDeleted=True, for_update=True, db_sess=db_sess)
         links = (
@@ -242,6 +288,8 @@ class TicketType(SqlAlchemyBase, ObjMixin):
                 self.image = None
                 self.imageId = None
                 self.pattern = None
+        self.validate_online_sale(event, self.price, self.onlineSaleEnabled)
+        queue_catalog_update(event, now=now)
         return True
 
     def _image_for_update(self, db_sess: Session) -> Image | None:
@@ -256,7 +304,7 @@ class TicketType(SqlAlchemyBase, ObjMixin):
         return cast(
             TicketTypeData,
             {
-                **self.to_dict(only=("id", "name", "imageId", "pattern", "price", "categoryId", "quantity")),
+                **self.to_dict(only=("id", "name", "imageId", "pattern", "price", "categoryId", "quantity", "onlineSaleEnabled")),
                 "dayOffsets": self.day_offsets,
                 "validDates": self.valid_dates,
             },
@@ -277,6 +325,30 @@ class TicketType(SqlAlchemyBase, ObjMixin):
     def validate_quantity(quantity: int | None) -> None:
         if quantity is not None and (type(quantity) is not int or not 0 <= quantity <= Constants.INT32_MAX):
             raise PublicError("Количество должно быть неотрицательным целым числом")
+
+    @staticmethod
+    def validate_online_sale(event: Event, price: int | None, enabled: bool) -> None:
+        if type(enabled) is not bool:
+            raise PublicError("Флаг онлайн-продажи должен быть логическим значением")
+        if not enabled:
+            return
+        from data.sale import Sale
+        from data.sales_config import get_sales_config
+
+        event.require_for_update()
+        sale = Sale.query(for_update=True, db_sess=event.db_sess).filter_by(eventId=event.id).first()
+        config = get_sales_config()
+        if event.deleted or sale is None or config.seller_id != sale.sellerId:
+            raise PublicError("Для мероприятия не настроена онлайн-продажа", code="sale_not_configured", status=409)
+        TicketType._validate_online_price(price, enabled)
+
+    @staticmethod
+    def _validate_online_price(price: int | None, enabled: bool) -> None:
+        """Retained online types stay editable when deployment sales are disabled."""
+        if type(enabled) is not bool:
+            raise PublicError("Флаг онлайн-продажи должен быть логическим значением")
+        if enabled and (type(price) is not int or price < 1):
+            raise PublicError("В онлайн-продаже доступны только платные билеты", code="online_price_required", status=409)
 
 
 @sa_event.listens_for(Session, "before_flush")

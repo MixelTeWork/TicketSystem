@@ -50,7 +50,9 @@ class PaymentAttempt(SqlAlchemyBase, IdMixin):
         default=PaymentState.registering,
         server_default="registering",
     )
-    activeSlot: Mapped[int | None] = mapped_column(Integer, nullable=True, default=1)
+    # Explicit None represents a terminal attempt; SQLAlchemy must not replace it
+    # with the default active slot during INSERT.
+    activeSlot: Mapped[int | None] = mapped_column(Integer().evaluates_none(), nullable=True, default=1)
     bankOrderId: Mapped[str | None] = mapped_column(
         String(128).with_variant(String(128, collation="utf8mb4_bin"), "mysql"),
         nullable=True,

@@ -82,6 +82,7 @@ def app(tmp_path_factory: pytest.TempPathFactory):
     )
     config.add_data_folder("FONTS_FOLDER", str(storage / "fonts"))
     config.add_secret_key_rnd("API_SECRET_KEY", str(storage / "api.key"))
+    config.add_secret_key_rnd("SALES_SECRET_KEY", str(storage / "sales.key"))
 
     flask_app, run = create_app("ticketsystem_tests", config)
     assert bafser_config.allow_unsupported_for_update_clause is dev_mode

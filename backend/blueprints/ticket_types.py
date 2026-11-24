@@ -59,6 +59,7 @@ class VariantAddJson(JsonObj):
     name: str = JsonObj.field(min_length=1, max_length=64)
     price: int | None = JsonObj.field(default=None, min_value=0, max_value=Constants.INT32_MAX)
     quantity: int | None = JsonObj.field(default=None, min_value=0, max_value=Constants.INT32_MAX)
+    onlineSaleEnabled: bool = JsonObj.field(default=False)
 
 
 class VariantUpdateJson(JsonObj):
@@ -67,6 +68,7 @@ class VariantUpdateJson(JsonObj):
     name: JsonOpt[str] = JsonObj.field(min_length=1, max_length=64)
     price: JsonOpt[int | None] = JsonObj.field(min_value=0, max_value=Constants.INT32_MAX)
     quantity: JsonOpt[int | None] = JsonObj.field(min_value=0, max_value=Constants.INT32_MAX)
+    onlineSaleEnabled: JsonOpt[bool]
 
 
 class VariantDeleteJson(JsonObj):
@@ -140,7 +142,9 @@ def change_ticket_types(eventId: int):
                     raise PublicError("Unknown category clientId")
             else:
                 category = category_by_id(ref.id)
-            TicketType.add(user, event, change.name, change.price, now, category, change.dayOffsets, change.quantity)
+            TicketType.add(
+                user, event, change.name, change.price, now, category, change.dayOffsets, change.quantity, onlineSaleEnabled=change.onlineSaleEnabled
+            )
         else:
             variant = TicketType.get(change.id, for_update=True)
             if variant is None:
@@ -156,6 +160,7 @@ def change_ticket_types(eventId: int):
                     variant.name if change.name is Undefined else change.name,
                     variant.price if change.price is Undefined else change.price,
                     quantity=change.quantity,
+                    onlineSaleEnabled=change.onlineSaleEnabled,
                     commit=False,
                     now=now,
                 )

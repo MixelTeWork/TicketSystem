@@ -84,3 +84,14 @@ migration database. `test_sales_concurrency.py` additionally proves equivalent p
 claims and current usage reads under an old MySQL REPEATABLE READ snapshot.
 MySQL CHECK error3819 can be classified as OperationalError by the driver; financial
 tests accept that specific code, never arbitrary connection or SQL errors.
+
+Guest sales tests are split by behavior: `test_sales_commands.py` covers atomic
+reservations, immutable retries, partial discounts and uncertain COMMIT recovery;
+`test_reservation_concurrency.py` requires MySQL and proves last-place/last-promo
+and old-snapshot replay behavior. `test_sales_capacity.py` checks manual warnings
+and structural edits. Catalog tests include publication failures and paused older
+publishers; `test_catalog_publication_transaction.py` exercises outer commits,
+savepoints, rollback and connection release. Job tests cover lease fencing and
+producer generations; `test_sales_jobs_migration.py` uses the fenced migration DB.
+HTTP/DTO tests check guest cookies, Origin, rate limits and absence of secrets in
+submitted-value errors. No test sends real bank requests or email.

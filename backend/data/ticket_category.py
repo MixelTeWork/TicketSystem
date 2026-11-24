@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, TypedDict
 
-from bafser import Log, ObjMixin, SqlAlchemyBase, TruncateString, get_db_session
+from bafser import Log, ObjMixin, SqlAlchemyBase, TruncateString, UserBase, get_db_session
 from sqlalchemy import ForeignKey, Integer, orm, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -41,19 +41,34 @@ class TicketCategory(SqlAlchemyBase, ObjMixin):
     @staticmethod
     def add(actor: User, event: Event, name: str, now: datetime) -> TicketCategory:
         event.require_for_update()
+        from data.catalog_state import queue_catalog_update
+
         category = TicketCategory(eventId=event.id, name=name)
         actor.db_sess.add(category)
         Log.added(category, actor, now=now, commit=False)
+        queue_catalog_update(event, now=now)
         return category
 
     def update(self, actor: User, name: str, *, commit: bool = True, now: datetime | None = None) -> None:
-        self.name = name
-        Log.updated(self, actor, now=now, commit=commit)
+        from data.catalog_state import queue_catalog_update
+        from data.event import Event
 
-    def _on_delete(self, db_sess: Session, actor: User, now: datetime, commit: bool) -> bool:
+        event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=self.db_sess)
+        self.name = name
+        Log.updated(self, actor, now=now, commit=False)
+        if event is not None:
+            queue_catalog_update(event, now=now)
+        if commit:
+            self.db_sess.commit()
+
+    def _on_delete(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
         from sqlalchemy.orm.attributes import set_committed_value
 
+        from data.catalog_state import queue_catalog_update
+        from data.event import Event
         from data.ticket_type import TicketType
+
+        event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
 
         variants = (
             db_sess.execute(select(TicketType).where(TicketType.categoryId == self.id).with_for_update().execution_options(populate_existing=True))
@@ -64,6 +79,18 @@ class TicketCategory(SqlAlchemyBase, ObjMixin):
         for variant in variants:
             if not variant.deleted:
                 variant.delete(actor, commit=False, now=now, db_sess=db_sess)
+        if event is not None:
+            queue_catalog_update(event, now=now)
+        return True
+
+    def _on_restore(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
+        from data.catalog_state import queue_catalog_update
+        from data.event import Event
+
+        event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
+        if event is None or event.deleted:
+            return False
+        queue_catalog_update(event, now=now)
         return True
 
     def get_dict(self) -> TicketCategoryData:

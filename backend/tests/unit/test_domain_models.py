@@ -141,6 +141,7 @@ def test_ticket_types_get_stable_per_event_numbers(db_session: Session, admin: U
         "pattern": None,
         "price": 500,
         "quantity": None,
+        "onlineSaleEnabled": False,
         "categoryId": second.categoryId,
         "dayOffsets": [0],
         "validDates": ["2026-09-26"],

@@ -2,6 +2,7 @@ from bafser import TablesBase
 
 
 class Tables(TablesBase):
+    BackgroundJob = "BackgroundJob"
     BugReport = "BugReport"
     Event = "Event"
     EventDay = "EventDay"
@@ -14,6 +15,7 @@ class Tables(TablesBase):
     PromoCode = "PromoCode"
     PromoCodeAlias = "PromoCodeAlias"
     RequestOperation = "RequestOperation"
+    RateLimitBucket = "RateLimitBucket"
     Sale = "Sale"
     Ticket = "Ticket"
     TicketCategory = "TicketCategory"
