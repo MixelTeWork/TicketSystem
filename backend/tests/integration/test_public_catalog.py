@@ -151,16 +151,22 @@ def test_publish_is_atomic_public_readable_and_marks_confirmed_version(db_sessio
         assert context.path.stat().st_mode & 0o777 == 0o644
 
 
-@pytest.mark.parametrize("corrupt", [False, True])
-def test_missing_or_corrupt_public_file_is_repaired(public_catalog_context: PublicCatalogContext, corrupt: bool):
+@pytest.mark.parametrize("contents", [
+    None,
+    "{broken",
+    '{"schemaVersion":1,"event":' + "[" * 1200 + "0" + "]" * 1200 + "}",
+], ids=["missing", "malformed", "deeply_nested"])
+def test_missing_or_corrupt_public_file_is_repaired(public_catalog_context: PublicCatalogContext, contents: str | None):
     context = public_catalog_context
-    assert publish_catalog(context.sale.id, config=context.config)
-    if corrupt:
-        context.path.write_text("{broken", encoding="utf-8")
+    assert publish_catalog(context.sale.id, config=context.config, now=NOW)
+    if contents is not None:
+        context.path.write_text(contents, encoding="utf-8")
     else:
         context.path.unlink()
-    assert publish_catalog(context.sale.id, config=context.config)
+    assert publish_catalog(context.sale.id, config=context.config, now=NOW)
     assert json.loads(context.path.read_text(encoding="utf-8"))["catalogVersion"] == context.sale.catalogVersion
+    assert publish_catalog(context.sale.id, config=context.config, now=NOW)
+    assert json.loads(context.path.read_text(encoding="utf-8")) == build_catalog(context.sale.id, config=context.config, now=NOW)
 
 
 def test_replace_failure_keeps_old_file_and_does_not_acknowledge_new_version(

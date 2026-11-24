@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from typing import TypeVar
 from uuid import uuid4
 
-from bafser import PublicError, UserRole, db_session, get_datetime_utc
+from bafser import Log, PublicError, UserRole, db_session, get_datetime_utc
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
@@ -405,8 +405,21 @@ def expire_order(order_id: int, *, now: datetime | None = None) -> bool:
         if attempt is not None or order.paymentState != PaymentState.not_started:
             BackgroundJob.enqueue(JobKind.reconcile_payment, order.id, now=instant, db_sess=session)
             return False
+        previous_reservation, previous_payment = order.reservationState, order.paymentState
         order.reservationState = ReservationState.released
         order.paymentState = PaymentState.closed
+        Log.updated(
+            order,
+            None,
+            changes=[
+                ("reservationState", previous_reservation, order.reservationState),
+                ("paymentState", previous_payment, order.paymentState),
+                ("source", None, "reservation_expiry"),
+            ],
+            now=instant,
+            commit=False,
+            db_sess=session,
+        )
         queue_catalog_update(event, now=instant)
         return True
 

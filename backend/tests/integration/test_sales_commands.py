@@ -3,11 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 import hashlib
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from bafser import PublicError
+from bafser import Log, PublicError
 from factories import single_day_variant
 import pytest
 from sqlalchemy.exc import DBAPIError, OperationalError
@@ -107,6 +108,38 @@ def test_reserve_mixed_cart_persists_one_complete_intent_and_recovery_jobs(db_se
     expiry = BackgroundJob.query(db_sess=db_session).filter_by(kind=JobKind.expire_order, referenceId=order.id).one()
     assert expiry.runAfter == NOW + timedelta(minutes=20)
     assert BackgroundJob.query(db_sess=db_session).filter_by(kind=JobKind.publish_catalog, referenceId=context.sale_id).count() == 1
+
+
+def test_expiry_audits_transition_once_without_duplicate_order_history(db_session: Session, sales_context: SalesContext):
+    from data.order import Order
+
+    context = sales_context
+    intent = _intent(context, _cart(context, promo="ДРУГ-20"))
+    accepted = reserve_order(context.sale_key, intent, config=context.config, now=NOW)
+    assert reserve_order(context.sale_key, intent, config=context.config, now=NOW) == accepted
+    order = Order.query(db_sess=db_session).one()
+    order_id, token_hash = order.id, order.accessTokenHash.hex()
+
+    def audit():
+        db_session.rollback()
+        return Log.query(db_sess=db_session).filter_by(tableName=Order.__tablename__, recordId=order_id).order_by(Log.id).all()
+
+    assert audit() == []
+    assert expire_order(order_id, now=NOW + timedelta(minutes=19)) is False
+    assert expire_order(order_id, now=NOW + timedelta(minutes=20)) is True
+    assert expire_order(order_id, now=NOW + timedelta(minutes=21)) is False
+    logs = audit()
+    assert [row.actionCode for row in logs] == ["updated"]
+    assert [row.date for row in logs] == [NOW + timedelta(minutes=20)]
+    assert all(row.userId is None and row.userName == "System" for row in logs)
+    changes = {key: (old, new) for key, old, new in logs[0].changes}
+    assert changes["reservationState"] == ("held", "released")
+    assert changes["paymentState"] == ("not_started", "closed")
+    assert changes["source"] == (None, "reservation_expiry")
+    raw = json.dumps([row.changes for row in logs], ensure_ascii=False)
+    private_values = [intent.cart.buyerEmail, intent.accessToken, token_hash]
+    private_values.extend(value for visitor in intent.cart.items for value in (visitor.personName, visitor.personLink))
+    assert all(value not in raw for value in private_values)
 
 
 def test_replay_keeps_quote_and_deadline_after_price_stock_and_sale_changes(db_session: Session, sales_context: SalesContext):
@@ -258,6 +291,74 @@ def test_unstarted_expiry_releases_capacity_and_promo_once(db_session: Session, 
     assert get_capacity_counts(event, [context.type_ids[0]])[context.type_ids[0]].reserved == 0
     assert promo.usage(event) == {"paid": 0, "held": 0, "remaining": 2}
     assert Order.get(order.id, for_update=True, db_sess=db_session).reservationState.value == "released"
+
+
+def test_failed_expiry_rolls_back_state_and_audit_together(db_session: Session, sales_context: SalesContext, monkeypatch):
+    import data.sales_commands as commands
+    from data.order import Order
+
+    context = sales_context
+    reserve_order(context.sale_key, _intent(context, _cart(context)), config=context.config, now=NOW)
+    order_id = Order.query(db_sess=db_session).one().id
+    real_queue = commands.queue_catalog_update
+
+    def fail_after_flush(*args, **kwargs):
+        real_queue(*args, **kwargs)
+        raise RuntimeError("Simulated expiry failure after flush")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(commands, "queue_catalog_update", fail_after_flush)
+        with pytest.raises(RuntimeError, match="Simulated expiry failure"):
+            expire_order(order_id, now=NOW + timedelta(minutes=20))
+    db_session.rollback()
+    assert Order.get(order_id, db_sess=db_session).reservationState.value == "held"
+    assert Log.query(db_sess=db_session).filter_by(tableName=Order.__tablename__, recordId=order_id).count() == 0
+    assert expire_order(order_id, now=NOW + timedelta(minutes=21)) is True
+    db_session.rollback()
+    assert Log.query(db_sess=db_session).filter_by(tableName=Order.__tablename__, recordId=order_id).count() == 1
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_expiry_retry_after_unknown_commit_does_not_duplicate_audit(
+    db_session: Session, sales_context: SalesContext, monkeypatch, committed: bool,
+):
+    from bafser import db_session as session_factory
+    from data.order import Order
+
+    context = sales_context
+    reserve_order(context.sale_key, _intent(context, _cart(context)), config=context.config, now=NOW)
+    order_id = Order.query(db_sess=db_session).one().id
+    real_factory = session_factory.create_session
+    injected = False
+
+    def unreliable_factory():
+        nonlocal injected
+        session = real_factory()
+        if not injected:
+            injected = True
+            real_commit = session.commit
+
+            def commit_without_acknowledgement():
+                if committed:
+                    real_commit()
+                else:
+                    session.rollback()
+                raise DBAPIError("COMMIT", None, RuntimeError("simulated lost acknowledgement"), connection_invalidated=True)
+
+            monkeypatch.setattr(session, "commit", commit_without_acknowledgement)
+        return session
+
+    monkeypatch.setattr(session_factory, "create_session", unreliable_factory)
+    with pytest.raises(DBAPIError):
+        expire_order(order_id, now=NOW + timedelta(minutes=20))
+    db_session.rollback()
+    assert Log.query(db_sess=db_session).filter_by(tableName=Order.__tablename__, recordId=order_id).count() == int(committed)
+    assert expire_order(order_id, now=NOW + timedelta(minutes=21)) is not committed
+    db_session.rollback()
+    assert Order.get(order_id, db_sess=db_session).reservationState.value == "released"
+    logs = Log.query(db_sess=db_session).filter_by(tableName=Order.__tablename__, recordId=order_id).all()
+    assert len(logs) == 1
+    assert logs[0].date == NOW + timedelta(minutes=20 if committed else 21)
 
 
 @pytest.mark.parametrize("attempt_state", ["registering", "pending", "unknown", "closed", "paid"])

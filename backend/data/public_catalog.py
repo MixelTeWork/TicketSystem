@@ -200,7 +200,7 @@ def _file_version(path: Path, event_id: int) -> int | None:
         return None
     try:
         value = json.loads(raw)
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         return None
     if not isinstance(value, dict) or value.get("schemaVersion") != 1:
         return None
