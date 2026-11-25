@@ -92,6 +92,48 @@ and old-snapshot replay behavior. `test_sales_capacity.py` checks manual warning
 and structural edits. Catalog tests include publication failures and paused older
 publishers; `test_catalog_publication_transaction.py` exercises outer commits,
 savepoints, rollback and connection release. Job tests cover lease fencing and
-producer generations; `test_sales_jobs_migration.py` uses the fenced migration DB.
+producer generations; `test_sales_jobs_migration.py` uses the fenced migration DB
+and explicitly targets its historical `JOBS_REVISION`, not the latest schema head.
 HTTP/DTO tests check guest cookies, Origin, rate limits and absence of secrets in
 submitted-value errors. No test sends real bank requests or email.
+
+## Проверки оплаты и выдачи
+
+Этап 4 находится в работе; этот список описывает назначение тестов, а не результат
+полного прогона или завершённого критического ревью.
+
+- `tests/unit/test_alfa_gateway.py` проверяет r-REST wire contract через transport doubles:
+  итоговую корзину, явные fiscal/expiry настройки, запрет регистрации по умолчанию,
+  semantic fingerprint, TLS/no redirects/no proxy, origin/mdOrder binding, ограничение
+  ответа и Content-Length, строгий JSON и точные финансовые поля. REST lookup использует
+  orderNumber, неподтверждённое закрытие не выводится из timeout/decline/not_found.
+- `tests/integration/test_order_payments.py` проверяет intent и dispatch commits до
+  банковского вызова, тот же/другой requestId, потерю ответа и подтверждения COMMIT,
+  отсутствие повторной регистрации, профиль, identities/сумму/валюту, монотонные факты,
+  частичную/позднюю оплату, возвраты, доверенные ссылки и безопасный финансовый аудит.
+  HTTP-пробы покрывают Bearer/Origin, 200/202, приватность и запрет отсутствующего gateway
+  или fake вне TESTING.
+- `tests/integration/test_payment_notifications.py` проверяет нормализованную недоверенную
+  подсказку: одинаковый 202 для известного/неизвестного ID, durable enqueue только известного,
+  объединение повторов, отсутствие bank IO и финансовых изменений, лимиты тела/rate,
+  ошибки 415/400/413/429 и отсутствие body/PII в ответах и request logs.
+- `tests/integration/test_order_fulfillment.py` проверяет атомарный полный комплект,
+  сохранённую услугу при архивировании/изменении будущих продаж, проверенный paid без
+  возврата, ручной разбор противоречий, rollback билетов/аудита/outbox, replay с удалёнными
+  билетами и восстановление неизвестного COMMIT. MySQL-сценарии проверяют двух issuer
+  и актуальные факты при старом REPEATABLE READ snapshot.
+- `tests/mysql/test_payment_concurrency.py` требует настоящий MySQL: параллельный старт
+  с одинаковым/разным ключом, истечение брони во время register, current reads и возможность
+  взять Event lock независимой Session во время register/status. SQLite не заменяет эти
+  проверки и помечает их пропущенными.
+- `tests/integration/test_payment_dispatch_migration.py` входит в `release_migration`
+  и на SQLite/отдельном MySQL migration DB проверяет empty/legacy/new_intent, сохранение
+  прежних данных, nullable metadata, уникальность, повторный upgrade, безопасный пустой/
+  legacy downgrade и отказ до DDL при использованной dispatch history.
+
+`tests/fake_bank.py` — только локальная имитация с управляемыми ответами, hooks и счётчиками;
+она не подключается к банковскому контуру. Не загружайте реальные credentials или `.env`.
+Ни локальные transport doubles, ни эти сценарии не подтверждают реальный merchant,
+r-callback/signature, кассу/чеки, expiry timezone/окончательное закрытие и восстановление
+потерянной ссылки; это внешняя квалификация этапа 7. Production gateway остаётся выключенным.
+Worker, PNG/SMTP, интерфейсы, публичный сайт и Timeweb/deploy проверяются на следующих этапах.

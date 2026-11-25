@@ -202,6 +202,43 @@ class Ticket(SqlAlchemyBase, ObjMixin):
 
             raise VariantUnavailableError("Разновидность недоступна для выдачи")
         now = get_datetime_utc()
+        ticket = Ticket._stage_new(creator, ttype, event, personName, personLink, promocode, code, price, now=now, db_sess=db_sess)
+        from data.catalog_state import queue_catalog_update
+
+        queue_catalog_update(event, now=now)
+        return ticket
+
+    @staticmethod
+    def _stage_new(
+        creator: User | None,
+        ttype: TicketType,
+        event: Event,
+        personName: str,
+        personLink: str,
+        promocode: str,
+        code: str,
+        price: int | None,
+        *,
+        now: datetime,
+        db_sess: Session,
+        order_item: OrderItem | None = None,
+    ) -> Ticket:
+        """Stage code/save/audit; an OrderItem requires the trusted issuer's paid preflight."""
+        event.require_for_update()
+        if any(record.get_session() is not db_sess for record in (event, ttype)) or ttype.eventId != event.id:
+            raise ValueError("Ticket event and variant must belong to the selected session")
+        if creator is not None and creator.get_session() is not db_sess:
+            raise ValueError("Ticket creator must belong to the selected session")
+        if order_item is not None and (
+            not inspect(order_item).persistent
+            or order_item.get_session() is not db_sess
+            or order_item.typeId != ttype.id
+            or price != order_item.finalPrice
+            or personName != order_item.personName
+            or personLink != order_item.personLink
+            or promocode != (order_item.promoCode or "")
+        ):
+            raise ValueError("The issued ticket must match its committed order position")
         ticket = Ticket(
             createdDate=now,
             createdById=creator.id if creator is not None else None,
@@ -212,6 +249,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
             personLink=personLink,
             promocode=promocode,
             price=price,
+            orderItemId=order_item.id if order_item is not None else None,
         )
 
         if code:
@@ -225,9 +263,6 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         db_sess.add(ticket)
 
         Log.added(ticket, creator, now=now, commit=False, db_sess=db_sess)
-        from data.catalog_state import queue_catalog_update
-
-        queue_catalog_update(event, now=now)
         return ticket
 
     @staticmethod

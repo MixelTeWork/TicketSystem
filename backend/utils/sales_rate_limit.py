@@ -22,7 +22,7 @@ class SalesRateLimitError(PublicError):
 
 def check_sales_rate_limit(scope: str, maximum: int, *, now: datetime | None = None) -> None:
     """Count in a separate committed transaction before any Event/Order lock is taken."""
-    if scope not in ("quotes", "orders", "status"):
+    if scope not in ("quotes", "orders", "status", "payments", "payment_notifications"):
         raise ValueError("Unknown sales rate scope")
     secret = current_app.config["SALES_SECRET_KEY"]
     if isinstance(secret, str):

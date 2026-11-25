@@ -4,11 +4,26 @@ from datetime import datetime
 from typing import ClassVar
 
 from bafser import IdMixin, SqlAlchemyBase
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, Enum, ForeignKey, Index, Integer, String, UniqueConstraint, event, inspect
+from sqlalchemy import (
+    BINARY,
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    UniqueConstraint,
+    event,
+    inspect,
+)
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapped, Mapper, mapped_column
 
 from data._tables import Tables
+from data.payment_gateway import PAYMENT_URL_MAX_LENGTH
 from data.sales_states import PaymentState
 
 
@@ -19,6 +34,12 @@ class PaymentAttempt(SqlAlchemyBase, IdMixin):
     __table_args__ = SqlAlchemyBase.extend_table_args(
         UniqueConstraint("orderId", "number", name="uq_payment_attempt_number"),
         UniqueConstraint("orderId", "activeSlot", name="uq_payment_attempt_active"),
+        UniqueConstraint("orderId", "startRequestId", name="uq_payment_attempt_request"),
+        CheckConstraint(
+            "(startRequestId IS NULL AND gatewayFingerprint IS NULL AND dispatchedAt IS NULL) OR "
+            "(startRequestId IS NOT NULL AND gatewayFingerprint IS NOT NULL)",
+            name="payment_attempt_intent_metadata",
+        ),
         CheckConstraint("number >= 1", name="payment_attempt_number_positive"),
         CheckConstraint("activeSlot IS NULL OR activeSlot = 1", name="payment_attempt_slot_valid"),
         CheckConstraint(
@@ -35,8 +56,17 @@ class PaymentAttempt(SqlAlchemyBase, IdMixin):
         CheckConstraint("currency = 'RUB'", name="payment_attempt_currency"),
         Index("ix_payment_attempt_reconcile", "state", "checkedAt"),
     )
-    __fields_hidden_in_log__: ClassVar[list[str]] = ["paymentUrl"]
-    IDENTITY_FIELDS: ClassVar[tuple[str, ...]] = ("orderId", "number", "merchantOrderId", "expectedAmountKopecks", "currency", "createdAt")
+    __fields_hidden_in_log__: ClassVar[list[str]] = ["paymentUrl", "gatewayFingerprint"]
+    IDENTITY_FIELDS: ClassVar[tuple[str, ...]] = (
+        "orderId",
+        "number",
+        "merchantOrderId",
+        "expectedAmountKopecks",
+        "currency",
+        "createdAt",
+        "startRequestId",
+        "gatewayFingerprint",
+    )
 
     orderId: Mapped[int] = mapped_column(Integer, ForeignKey(f"{Tables.Order}.id"), nullable=False)
     number: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -60,11 +90,19 @@ class PaymentAttempt(SqlAlchemyBase, IdMixin):
         default=None,
         active_history=True,
     )
-    paymentUrl: Mapped[str | None] = mapped_column(String(2048), nullable=True, default=None)
+    paymentUrl: Mapped[str | None] = mapped_column(String(PAYMENT_URL_MAX_LENGTH), nullable=True, default=None)
     paidAmountKopecks: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     refundedAmountKopecks: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     checkedAt: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     errorCode: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    startRequestId: Mapped[str | None] = mapped_column(String(36), nullable=True, default=None, active_history=True)
+    gatewayFingerprint: Mapped[bytes | None] = mapped_column(
+        LargeBinary(32).with_variant(BINARY(32), "mysql"),
+        nullable=True,
+        default=None,
+        active_history=True,
+    )
+    dispatchedAt: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None, active_history=True)
 
 
 @event.listens_for(PaymentAttempt, "before_update")
@@ -75,6 +113,9 @@ def _preserve_payment_identity(mapper: Mapper[PaymentAttempt], connection: Conne
     history = state.attrs.bankOrderId.history
     if history.has_changes() and any(value is not None for value in history.deleted):
         raise ValueError("The bank order identity cannot be replaced")
+    dispatched = state.attrs.dispatchedAt.history
+    if dispatched.has_changes() and any(value is not None for value in dispatched.deleted):
+        raise ValueError("The payment dispatch fact cannot be replaced")
 
 
 @event.listens_for(PaymentAttempt, "before_delete")

@@ -40,8 +40,15 @@ app.config["SALES_CONFIG"] = SalesConfig(
     quote_rate=bafser_config.sales_quote_rate,
     order_rate=bafser_config.sales_order_rate,
     status_rate=bafser_config.sales_status_rate,
+    payment_rate=bafser_config.sales_payment_rate,
+    callback_rate=bafser_config.sales_callback_rate,
 )
 if bafser_config.sales_enabled and not app.config["SALES_CONFIG"].configured:
     raise ValueError("Enabled sales require seller, public origin and an absolute persistent catalog directory")
+
+# The real merchant profile is installed only after the separate bank/fiscal qualification.
+app.extensions["sales_gateway"] = None
+if bafser_config.sales_enabled and not app.testing:
+    raise ValueError("Real payment profile qualification is required before enabling public sales")
 
 run(__name__ == "__main__", init_dev_values=init_dev_values, port=5001)

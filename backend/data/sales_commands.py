@@ -54,7 +54,7 @@ def _not_found() -> PublicError:
     return PublicError("Заказ или продажа не найдены", status=404, code="sales_not_found")
 
 
-def _retry_transaction(operation: Callable[[Session], _Result]) -> _Result:
+def retry_sales_transaction(operation: Callable[[Session], _Result]) -> _Result:
     """Retry only a completely rolled back DB command, never an external effect."""
     for attempt in range(3):
         with db_session.create_session() as session:
@@ -253,7 +253,7 @@ def _order_data(order: Order) -> OrderData:
     return {**_quote_data(_order_pricing(order)), **_status_data(order)}
 
 
-def _token_hash(token: str) -> bytes:
+def hash_order_access_token(token: str) -> bytes:
     if not isinstance(token, str) or re.fullmatch(r"[0-9a-f]{64}", token) is None:
         raise _not_found()
     return hashlib.sha256(bytes.fromhex(token)).digest()
@@ -280,7 +280,7 @@ def quote_cart(sale_key: str, cart: CartInput, *, config: SalesConfig | None = N
         sale, event = _locked_sale(session, sale_key)
         return _quote_data(_price_cart(sale, event, cart, config, now)[0])
 
-    return _retry_transaction(calculate)
+    return retry_sales_transaction(calculate)
 
 
 def reserve_order(sale_key: str, intent: OrderIntent, *, config: SalesConfig | None = None, now: datetime | None = None) -> OrderData:
@@ -298,7 +298,7 @@ def reserve_order_result(
     """Keep creation metadata internal so HTTP can distinguish 201 from a replay."""
     config = config or get_sales_config()
     intent = validate_intent(intent, max_items=None)
-    fingerprint, secret_hash = _request_hash(intent), _token_hash(intent.accessToken)
+    fingerprint, secret_hash = _request_hash(intent), hash_order_access_token(intent.accessToken)
 
     def replay(order: Order) -> ReservationResult:
         if not hmac.compare_digest(order.accessTokenHash, secret_hash) or order.accessExpiresAt <= _now(now):
@@ -364,7 +364,7 @@ def reserve_order_result(
         return ReservationResult(_order_data(order), created=True)
 
     try:
-        return _retry_transaction(reserve)
+        return retry_sales_transaction(reserve)
     except DBAPIError as error:
         if not error.connection_invalidated:
             raise
@@ -379,7 +379,7 @@ def reserve_order_result(
 
 
 def get_order_status(order_ref: str, access_token: str, *, config: SalesConfig | None = None, now: datetime | None = None) -> OrderStatusData:
-    secret_hash = _token_hash(access_token)
+    secret_hash = hash_order_access_token(access_token)
     with db_session.create_session() as session:
         order = Order.query(db_sess=session).filter_by(publicRef=order_ref).first()
         if order is None or not hmac.compare_digest(order.accessTokenHash, secret_hash) or order.accessExpiresAt <= _now(now):
@@ -423,4 +423,4 @@ def expire_order(order_id: int, *, now: datetime | None = None) -> bool:
         queue_catalog_update(event, now=instant)
         return True
 
-    return _retry_transaction(expire)
+    return retry_sales_transaction(expire)

@@ -86,8 +86,8 @@ def test_sales_jobs_migration_preserves_data_and_guards_pending_work(app, tmp_pa
             before_ticket = dict(connection.execute(sa.select(ticket)).one()._mapping)
             before_sale = dict(connection.execute(sa.select(metadata.tables["Sale"])).one()._mapping)
 
-        command.upgrade(config, "head")
-        command.upgrade(config, "head")
+        command.upgrade(config, JOBS_REVISION)
+        command.upgrade(config, JOBS_REVISION)
         inspector = sa.inspect(engine)
         assert JOB_TABLES <= set(inspector.get_table_names())
         assert ticket_structure() == before_structure
@@ -122,7 +122,7 @@ def test_sales_jobs_migration_preserves_data_and_guards_pending_work(app, tmp_pa
         else:
             command.downgrade(config, PREVIOUS_REVISION)
             assert not JOB_TABLES.intersection(sa.inspect(engine).get_table_names())
-            command.upgrade(config, "head")
+            command.upgrade(config, JOBS_REVISION)
             with engine.connect() as connection:
                 assert connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == JOBS_REVISION
 
