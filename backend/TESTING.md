@@ -99,8 +99,8 @@ submitted-value errors. No test sends real bank requests or email.
 
 ## Проверки оплаты и выдачи
 
-Этап 4 находится в работе; этот список описывает назначение тестов, а не результат
-полного прогона или завершённого критического ревью.
+Этап 4 реализован локально; этот список описывает назначение тестов и сам по себе
+не подтверждает результат нового полного прогона или готовность реального подключения.
 
 - `tests/unit/test_alfa_gateway.py` проверяет r-REST wire contract через transport doubles:
   итоговую корзину, явные fiscal/expiry настройки, запрет регистрации по умолчанию,
@@ -136,4 +136,85 @@ submitted-value errors. No test sends real bank requests or email.
 Ни локальные transport doubles, ни эти сценарии не подтверждают реальный merchant,
 r-callback/signature, кассу/чеки, expiry timezone/окончательное закрытие и восстановление
 потерянной ссылки; это внешняя квалификация этапа 7. Production gateway остаётся выключенным.
-Worker, PNG/SMTP, интерфейсы, публичный сайт и Timeweb/deploy проверяются на следующих этапах.
+Локальные проверки worker, PNG/email и внутреннего интерфейса описаны ниже.
+Публичный сайт — отдельный этап 6, реальные SMTP и Timeweb/deploy — этапы 7–9.
+
+## Проверки этапа 5
+
+Команды выполняются из `backend` в уже подготовленном изолированном окружении.
+Это список покрытия и способов запуска, а не отчёт о завершении полного прогона 5/R.
+Тестовые конфигурации используют временные storage и transport doubles; реальные
+SMTP/банк и production `.env` не требуются.
+
+```text
+.venv/Scripts/python.exe -m pytest -q tests/unit/test_ticket_rendering.py tests/unit/test_ticket_spool.py tests/unit/test_sales_mail.py tests/unit/test_sales_worker_cli.py
+.venv/Scripts/python.exe -m pytest -q tests/integration/test_delivery_parts.py tests/integration/test_order_delivery.py tests/integration/test_sales_worker.py tests/integration/test_sales_job_scheduling.py tests/integration/test_catalog_recovery.py
+.venv/Scripts/python.exe -m pytest -q tests/integration/test_promo_codes_api.py tests/integration/test_online_ticket_model.py
+.venv/Scripts/python.exe -m pytest -q -m release_migration tests/integration/test_delivery_parts_migration.py tests/integration/test_catalog_recovery_migration.py
+```
+
+- Renderer: реальные PNG, данные и геометрия, QR и standard fallback, текущие bytes
+  ресурсов вместо mtime, lazy imports, последовательный batch, bounds image/font/cmap/
+  text/output и явный unsupported_glyph; C0/DEL убираются только из отображаемых
+  service labels, без изменения raw DTO/fingerprint. Spool: TTL, atomic/private storage,
+  повреждение, безопасные имена и metadata-only cleanup с круговым private cursor.
+  Mail: воспроизводимый final MIME, размер после
+  base64/headers, инструкции возврата, TLS до AUTH, безопасные ошибки без внутреннего retry.
+- Delivery: план для 20 билетов по фактическому MIME, частичный успех и restart,
+  неизменяемые части/Message-ID/sent fact, repack только оставшихся, oversized PNG,
+  lost COMMIT ACK до/после SMTP, fresh clocks и stale leases, изменение имени/ссылки/
+  ресурсов и удаление перед отправкой, TTL rerender, явный resend, отсутствие reissue
+  и fake transport вне TESTING. Проверки отдельно доказывают освобождение DB-соединений
+  во время renderer/filesystem/SMTP.
+- Worker/scheduling: expire без ошибочного освобождения неизвестной оплаты, полный
+  fake payment→issue→mail цикл, приоритет выдачи, missing job recovery без сброса failure,
+  callback/payment replay с per-order cooldown и backoff/exhaustion, generation fencing,
+  fresh clock после current job reads, process lock, max jobs и мягкий бюджет,
+  maintenance failure без блокировки paid issuance, ограниченную очистку только
+  истёкших rate buckets с сохранением активных окон и отдельным счётчиком отчёта.
+  CLI help работает без app secrets,
+  обычные команды используют runtime без setup и не позволяют объявить paid вручную.
+- Catalog recovery: seller/config изменения и потеря/повреждение JSON получают новую
+  версию; pending target/generation сохраняются при FS сбоях, exhausted job не оживает,
+  lost ACK принимается только с matching durable proof, bounded cursor достигает поздних
+  Sale, current seller читается после Event lock wait, FS IO не удерживает DB-соединение.
+- Staff API: manager/event access, owner без manager, входные Z/offset и выходной UTC
+  offset +00:00 у промокодов, нулевой
+  лимит промокода и исторические использования. Purchase DTO проверяет исторический
+  платёж после возврата, несовместимые/неоднозначные связи, ручной null, отсутствие
+  доступа и отделение PII от общего Ticket DTO; редактирование сохраняет финансовые поля.
+- Миграции f05/a61: сохранение прежней схемы и данных, additive nullable metadata,
+  пустой downgrade/re-upgrade и отказ до DDL при любой DeliveryPart либо использованной
+  catalog meaning metadata. Для MySQL нужен отдельный migration DB, как описано выше.
+
+Portable suite повторяется против настоящего изолированного MySQL с `DBPATH` и
+`TEST_MYSQL_DBPATH`. SQLite не доказывает MySQL locking/REPEATABLE READ semantics:
+проверки current reads, fresh clocks, ожидания locks и конкурентных writer проходят
+в MySQL-контуре вместе с существующими `tests/mysql` и historical migration checks.
+Точечный набор не заменяет полный backend coverage, frontend tests/lint/types/build,
+сквозной R и критическое ревью актуального снимка. Результаты и открытые замечания
+фиксируются отдельно; числа успешно пройденных тестов из прежних этапов не переносятся.
+
+Frontend проверяется из `frontend` штатными scripts проекта: `npm test`,
+`npm run lint`, `npx tsc --noEmit`, `npm run build`. Покрываются промокоды, readonly
+онлайн-билет, отдельная загрузка purchase только во внутреннем просмотре, удаление
+старой PII после отказа доступа, архивный standard preview и флаг новых продаж.
+
+## Сквозные сценарии R
+
+`tests/integration/test_sales_end_to_end.py` проводит гостевой HTTP-заказ через
+настоящие команды/worker, Pillow PNG и MIME с существующими fakebank/fakemail:
+20билетов разных видов/имён и частичный промокод, реальные MIME-части, повтор
+неизвестного SMTP с тем же Message-ID без нового Ticket, десять конкурентных
+покупателей/последняя квота/sold_out. Проверяются финансовые факты и история выпуска,
+части доставки и текущие остатки, не только успешный HTTP-код.
+
+Первые два сценария проходят и на SQLite; конкурентный помечен mysql и требует
+настоящих current reads/locks. Время управляется минутными cron-ticks без sleep;
+ограничения worker стандартные. Внешняя сеть/банк/SMTP и Node тестам не нужны.
+Фактические результаты и отдельные runtime/QR/staticHTTP/ресурсные пробы —
+[acquiring-validation.md](../docs/acquiring-validation.md).
+
+Даже успешный локальный цикл не подтверждает реальные merchant/кассу/SMTP, шрифты и
+QR на целевом runtime, total elapsed bounds сети, cron/mod_wsgi/Timeweb или открытие
+продаж. Это квалификация этапов 7–9; production gateway по-прежнему выключен.

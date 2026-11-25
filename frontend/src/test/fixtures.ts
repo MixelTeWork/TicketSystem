@@ -9,11 +9,11 @@ export function eventFixture(overrides: Partial<EventData> = {}): EventData
 }
 export function ticketTypeFixture(overrides: Partial<TicketType> = {}): TicketType
 {
-	return { id: 2, name: "Standard", categoryId: 1, price: null, quantity: null, dayOffsets: [0], validDates: ["2026-10-26"], imageId: null, pattern: null, ...overrides };
+	return { id: 2, name: "Standard", categoryId: 1, price: null, quantity: null, dayOffsets: [0], validDates: ["2026-10-26"], imageId: null, pattern: null, onlineSaleEnabled: false, ...overrides };
 }
 export function ticketFixture(overrides: Partial<Ticket> = {}): Ticket
 {
-	return { id: 1, code: "ABC", eventId: 7, typeId: 2, type: "Standard", typeDeleted: false, createdDate: new Date("2026-10-26T12:00:00Z"), personName: null, personLink: null, promocode: null, price: null, authOnPltf: false, dayOffsets: [0], validDates: ["2026-10-26"], checkins: [], merchIssuedAt: null, merchIssuedById: null, merchIssuedBy: null, ...overrides };
+	return { id: 1, code: "ABC", eventId: 7, typeId: 2, type: "Standard", typeDeleted: false, onlinePurchase: false, createdDate: new Date("2026-10-26T12:00:00Z"), personName: null, personLink: null, promocode: null, price: null, authOnPltf: false, dayOffsets: [0], validDates: ["2026-10-26"], checkins: [], merchIssuedAt: null, merchIssuedById: null, merchIssuedBy: null, ...overrides };
 }
 export function ticketResponseFixture(overrides: Partial<ResponseTicket> = {}): ResponseTicket
 {

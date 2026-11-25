@@ -1,6 +1,6 @@
 import html2canvas from "html2canvas";
 import QRCode from "qrcode";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { EventData } from "../../api/events";
 import type { Ticket } from "../../api/tickets";
 import classNames from "../../utils/classNames";
@@ -10,7 +10,7 @@ import Popup from "../Popup";
 import styles from "./styles.module.css";
 import { calendarDate } from "../../utils/multiday";
 
-export default function ViewTicketSimple({ event, ticket, close, withoutDesign = false }: ViewTicketProps)
+export default function ViewTicketSimple({ event, ticket, close, withoutDesign = false, children }: ViewTicketProps)
 {
 	const res = useStateObj<HTMLCanvasElement | null>(null);
 	const qrcode = useStateObj("");
@@ -60,7 +60,7 @@ export default function ViewTicketSimple({ event, ticket, close, withoutDesign =
 
 	return (
 		<Popup open={!!ticket} close={close} title="Просмотр билета">
-			{withoutDesign && <p className="muted">Для этого вида билета макет не задан. Показан билет с QR-кодом.</p>}
+			{withoutDesign && <p className="muted">Для этого вида билета макет не задан или недоступен. Показан билет с QR-кодом.</p>}
 			{error.v && <p className="danger-text" role="alert">{error.v}</p>}
 			<div ref={ticketRef} className={classNames(styles.root, !res.v && styles.visible)}>
 				<h1>Билет</h1>
@@ -79,6 +79,7 @@ export default function ViewTicketSimple({ event, ticket, close, withoutDesign =
 				<img className={styles.generated} src={res.v.toDataURL("image/png")} alt={`Билет ${ticket?.code}`} />
 				<div className="form-actions"><button className="button button_primary" onClick={() => { if (res.v) saveCanvasAsPng(res.v, `ticket_${ticket?.code}.png`); }}>Сохранить PNG</button></div>
 			</>}
+			{children}
 		</Popup>
 	);
 }
@@ -89,4 +90,5 @@ interface ViewTicketProps
 	ticket: Ticket | null,
 	close: () => void,
 	withoutDesign?: boolean,
+	children?: ReactNode,
 }

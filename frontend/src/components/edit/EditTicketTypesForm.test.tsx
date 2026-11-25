@@ -17,7 +17,7 @@ test("restores the original deleted days variant without changing its saved sett
 {
 	const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
 	clients.push(client);
-	const variant = { id: 9, categoryId: 4, name: "Ручное имя", price: 0, quantity: 25, dayOffsets: [0, 1], validDates: ["2026-10-31", "2026-11-01"], imageId: 12, pattern: null, deleted: true, available: false };
+	const variant = { id: 9, categoryId: 4, name: "Ручное имя", price: 0, quantity: 25, dayOffsets: [0, 1], validDates: ["2026-10-31", "2026-11-01"], imageId: 12, pattern: null, deleted: true, available: false, onlineSaleEnabled: false };
 	const catalog = { eventId: 7, categories: [{ id: 4, name: "Обычный", variants: [variant] }] };
 	client.setQueryData(["ticket_catalog", "7"], catalog);
 	client.setQueryData(["ticket_types", "7"], []);
@@ -31,7 +31,7 @@ test("restores the original deleted days variant without changing its saved sett
 	expect((screen.getByLabelText("Количество вида билета 1") as HTMLInputElement).value).toBe("25");
 	fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 	await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
-	expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ categoryChanges: [], typeChanges: [{ action: "add", categoryRef: { id: 4 }, dayOffsets: [0, 1], name: "Ручное имя", price: 0, quantity: 25 }] });
+	expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ categoryChanges: [], typeChanges: [{ action: "add", categoryRef: { id: 4 }, dayOffsets: [0, 1], name: "Ручное имя", price: 0, quantity: 25, onlineSaleEnabled: false }] });
 	expect(client.getQueryData(["ticket_types", "7"])).toEqual([]);
 });
 
@@ -39,7 +39,7 @@ test("saving the one-day editor preserves hidden second-day variants and their q
 {
 	const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
 	clients.push(client);
-	const base = { categoryId: 4, price: 100, quantity: 20, imageId: null, pattern: null, deleted: false };
+	const base = { categoryId: 4, price: 100, quantity: 20, imageId: null, pattern: null, deleted: false, onlineSaleEnabled: false };
 	const catalog = { eventId: 7, categories: [{ id: 4, name: "Обычный", variants: [{ ...base, id: 9, name: "Первый", dayOffsets: [0], validDates: ["2026-10-31"], available: true }, { ...base, id: 10, name: "Оба", dayOffsets: [0, 1], validDates: ["2026-10-31", "2026-11-01"], available: false }] }] };
 	client.setQueryData(["ticket_catalog", "7"], catalog);
 	const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(catalog)));
@@ -56,7 +56,7 @@ test.each(["name first", "price first"])("keeps both ticket type changes when ed
 {
 	const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
 	clients.push(client);
-	const type = { id: 9, name: "Standard", price: 100, imageId: null, pattern: null };
+	const type = { id: 9, name: "Standard", price: 100, imageId: null, pattern: null, onlineSaleEnabled: false };
 	const category = { id: 4, name: "Standard", variants: [{ ...type, categoryId: 4, dayOffsets: [0], validDates: ["2026-10-26"], quantity: null, deleted: false, available: true }] };
 	client.setQueryData(["ticket_catalog", "7"], { eventId: 7, categories: [category] });
 	const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ eventId: 7, categories: [category] })));
@@ -71,4 +71,37 @@ test.each(["name first", "price first"])("keeps both ticket type changes when ed
 	fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 	await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
 	expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ categoryChanges: [], typeChanges: [{ id: 9, name: "Free", price: 0, action: "update" }] });
+});
+
+test("new ticket types stay out of online sale until explicitly selected", async () =>
+{
+	const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+	clients.push(client);
+	client.setQueryData(["ticket_catalog", "7"], { eventId: 7, categories: [] });
+	const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ eventId: 7, categories: [] })));
+	vi.stubGlobal("fetch", fetchMock);
+	render(<QueryClientProvider client={client}><EditTicketTypesForm eventId={7} event={eventFixture()} open /></QueryClientProvider>);
+	fireEvent.click(screen.getByRole("button", { name: /Добавить вид/ }));
+	expect((screen.getByLabelText("В продаже: вид билета 1") as HTMLInputElement).checked).toBe(false);
+	fireEvent.change(screen.getByLabelText("Название вида билета 1"), { target: { value: "Новый" } });
+	fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+	await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+	expect(JSON.parse(fetchMock.mock.calls[0][1].body).typeChanges).toEqual([expect.objectContaining({ action: "add", onlineSaleEnabled: false })]);
+});
+
+test("changing online sale sends the existing catalog flag without rewriting other fields", async () =>
+{
+	const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+	clients.push(client);
+	const variant = { id: 9, categoryId: 4, name: "Онлайн", price: 100, quantity: 10, imageId: null, pattern: null, dayOffsets: [0], validDates: ["2026-10-26"], deleted: false, available: true, onlineSaleEnabled: true };
+	const catalog = { eventId: 7, categories: [{ id: 4, name: "Онлайн", variants: [variant] }] };
+	client.setQueryData(["ticket_catalog", "7"], catalog);
+	const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(catalog)));
+	vi.stubGlobal("fetch", fetchMock);
+	render(<QueryClientProvider client={client}><EditTicketTypesForm eventId={7} event={eventFixture()} open /></QueryClientProvider>);
+	expect((screen.getByLabelText("В продаже: Онлайн") as HTMLInputElement).checked).toBe(true);
+	fireEvent.click(screen.getByLabelText("В продаже: Онлайн"));
+	fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+	await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+	expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ categoryChanges: [], typeChanges: [{ action: "update", id: 9, onlineSaleEnabled: false }] });
 });

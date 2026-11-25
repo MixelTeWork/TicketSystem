@@ -24,7 +24,7 @@ test("uses eligible visits as denominator and counts used tickets separately", (
 test("shows historical visits with no current eligibility and hides the deleted design action", () =>
 {
 	const deleted = { ...rows[0], deleted: true, count: 1, byDay: [{ eventDayId: 1, dayOffset: 0, date: "2026-10-20", checkedIn: 2, eligible: 1 }, { eventDayId: 2, dayOffset: 1, date: "2026-10-21", checkedIn: 1, eligible: 0 }] };
-	render(<EventStatistics event={event} rows={[deleted]} types={[{ id: 1, categoryId: 1, name: "Первый", price: 0, imageId: null, pattern: null, quantity: null, dayOffsets: [0], validDates: ["2026-10-20"] }]} canEdit edit={vi.fn()} />);
+	render(<EventStatistics event={event} rows={[deleted]} types={[{ id: 1, categoryId: 1, name: "Первый", price: 0, imageId: null, pattern: null, quantity: null, dayOffsets: [0], validDates: ["2026-10-20"], onlineSaleEnabled: false }]} canEdit edit={vi.fn()} />);
 	expect(screen.getByText("Первый (удалён)")).toBeTruthy();
 	expect(screen.getAllByText("(200%)")).toHaveLength(2);
 	expect(screen.queryByRole("button", { name: "Создать" })).toBeNull();
@@ -33,7 +33,7 @@ test("shows historical visits with no current eligibility and hides the deleted 
 
 test("keeps an explicit empty or zero stats price when the catalog cache is older", () =>
 {
-	const types = [1, 2].map(id => ({ id, categoryId: 1, name: "Старое имя", price: 500, imageId: null, pattern: null, quantity: null, dayOffsets: [id - 1], validDates: [] }));
+	const types = [1, 2].map(id => ({ id, categoryId: 1, name: "Старое имя", price: 500, imageId: null, pattern: null, quantity: null, dayOffsets: [id - 1], validDates: [], onlineSaleEnabled: false }));
 	render(<EventStatistics event={event} rows={[rows[0], { ...rows[1], price: 0 }]} types={types} canEdit={false} edit={vi.fn()} />);
 	expect(within(screen.getByText("Первый").closest("tr")!).getAllByRole("cell")[1].textContent).toBe("—");
 	expect(within(screen.getByText("Второй").closest("tr")!).getAllByRole("cell")[1].textContent).toBe("0 ₽");

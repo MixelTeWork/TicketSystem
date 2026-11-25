@@ -7,12 +7,15 @@ import pytest
 from factories import single_day_variant
 
 if TYPE_CHECKING:
+    from flask.testing import FlaskClient
     from sqlalchemy.orm import Session
 
     from data.event import Event
+    from data.payment_attempt import PaymentAttempt
     from data.ticket import Ticket
     from data.ticket_type import TicketType
     from data.user import User
+    from fixture_types import JsonValue, Login, UserFactory
 
 
 @pytest.fixture
@@ -493,3 +496,229 @@ def test_manual_ticket_retains_ordinary_hard_delete(db_session: Session, admin: 
     db_session.delete(manual)
     db_session.commit()
     assert Ticket.get(ticket_id, includeDeleted=True, db_sess=db_session) is None
+
+
+@pytest.fixture
+def paid_attempt(db_session: Session, paid_ticket: Ticket) -> PaymentAttempt:
+    from data.payment_attempt import PaymentAttempt
+    from data.sales_states import PaymentState
+
+    item = paid_ticket.orderItem
+    assert item is not None
+    attempt = PaymentAttempt(
+        orderId=item.orderId, number=1, merchantOrderId="purchase-api-attempt", expectedAmountKopecks=10000,
+        createdAt=datetime(2026, 11, 19, 12), state=PaymentState.paid, activeSlot=None,
+        bankOrderId="bank-private-order", paidAmountKopecks=10000,
+    )
+    db_session.add(attempt)
+    db_session.commit()
+    return attempt
+
+
+def test_purchase_details_use_historical_payment_after_refund(
+    db_session: Session, paid_ticket: Ticket, paid_attempt: PaymentAttempt, logged_in_admin: FlaskClient,
+):
+    from data.sales_states import PaymentState
+
+    url = f"/api/tickets/{paid_ticket.id}/purchase"
+    response = logged_in_admin.get(url)
+    assert response.status_code == 200
+    assert response.cache_control.private and response.cache_control.no_store
+    assert response.get_json() == {
+        "orderRef": "adfd5d32-3801-4f00-9093-975acdc11340", "buyerEmail": "buyer@example.test",
+        "bankOrderId": "bank-private-order", "bankPosition": 1, "basePrice": 100,
+        "discountAmount": 0, "finalPrice": 100, "promoCode": None,
+    }
+    paid_attempt.state = PaymentState.manual_review
+    paid_attempt.activeSlot = 1
+    paid_attempt.refundedAmountKopecks = 10000
+    paid_ticket.orderItem.order.paymentState = PaymentState.manual_review
+    db_session.commit()
+    assert logged_in_admin.get(url).get_json() == response.get_json()
+
+
+@pytest.mark.parametrize("problem", ["missing_payment", "ambiguous_payment", "wrong_amount", "wrong_event", "wrong_price"])
+def test_purchase_details_reject_inconsistent_links_without_private_values(
+    db_session: Session, admin: User, paid_ticket: Ticket, paid_attempt: PaymentAttempt, logged_in_admin: FlaskClient, problem: str,
+):
+    from data.event import Event
+    from data.payment_attempt import PaymentAttempt
+    from data.sales_states import PaymentState
+    from data.ticket import Ticket
+
+    if problem == "missing_payment":
+        db_session.execute(PaymentAttempt.__table__.delete().where(PaymentAttempt.id == paid_attempt.id))
+    elif problem == "ambiguous_payment":
+        db_session.add(PaymentAttempt(
+            orderId=paid_attempt.orderId, number=2, merchantOrderId="ambiguous-purchase", expectedAmountKopecks=10000,
+            createdAt=datetime(2026, 11, 19, 13), state=PaymentState.paid, activeSlot=None,
+            bankOrderId="another-private-bank-order", paidAmountKopecks=10000,
+        ))
+    elif problem == "wrong_amount":
+        paid_attempt.paidAmountKopecks = 5000
+    elif problem == "wrong_event":
+        other = Event.new(admin, "Foreign purchase event", date(2026, 11, 21))
+        db_session.execute(Ticket.__table__.update().where(Ticket.id == paid_ticket.id).values(eventId=other.id))
+    else:
+        db_session.execute(Ticket.__table__.update().where(Ticket.id == paid_ticket.id).values(price=80))
+    db_session.commit()
+    response = logged_in_admin.get(f"/api/tickets/{paid_ticket.id}/purchase")
+    assert response.status_code == 409
+    assert response.get_json() == {"msg": "Сведения о покупке недоступны", "code": "purchase_data_unavailable"}
+    assert response.cache_control.private and response.cache_control.no_store
+
+
+@pytest.mark.parametrize("role_name,grant,status", [("clerk", True, 200), ("clerk", False, 403), ("usher", True, 403)])
+def test_purchase_details_require_page_permission_and_event_access(
+    db_session: Session, admin: User, paid_ticket: Ticket, paid_attempt: PaymentAttempt, user_factory: UserFactory, login: Login,
+    role_name: str, grant: bool, status: int,
+):
+    from data._roles import Roles
+
+    actor = user_factory("purchase-viewer", "Purchase viewer", getattr(Roles, role_name))
+    if grant:
+        actor.add_access(paid_ticket.eventId, admin)
+    client = login(actor.login)
+    response = client.get(f"/api/tickets/{paid_ticket.id}/purchase")
+    assert response.status_code == status
+    assert response.cache_control.private and response.cache_control.no_store
+    if status != 200:
+        assert "buyer@example.test" not in response.get_data(as_text=True)
+
+
+def test_purchase_manual_null_missing_and_deleted_not_found(
+    db_session: Session, admin: User, ticket_catalog: tuple[Event, TicketType], paid_ticket: Ticket, logged_in_admin: FlaskClient,
+):
+    from data.event import Event
+    from data.ticket import Ticket
+
+    event, variant = ticket_catalog
+    Event.get(event.id, for_update=True, db_sess=db_session)
+    manual = Ticket.new(admin, variant, event, "Manual", "", "STAFF", "MANUAL-PURCHASE", 100)
+    db_session.commit()
+    response = logged_in_admin.get(f"/api/tickets/{manual.id}/purchase")
+    assert response.status_code == 200 and response.get_json() is None
+    assert logged_in_admin.get("/api/tickets/999999/purchase").status_code == 404
+    paid_ticket.delete(admin)
+    assert logged_in_admin.get(f"/api/tickets/{paid_ticket.id}/purchase").status_code == 404
+
+
+def test_online_purchase_flag_and_financial_details_stay_separate(
+    paid_ticket: Ticket, paid_attempt: PaymentAttempt, logged_in_admin: FlaskClient,
+):
+    event_id = paid_ticket.eventId
+    listed = logged_in_admin.get(f"/api/events/{event_id}/tickets")
+    page = logged_in_admin.post(f"/api/events/{event_id}/tickets/page", json={})
+    scan = logged_in_admin.post("/api/check_ticket", json={"eventId": event_id, "code": paid_ticket.code})
+    assert listed.status_code == page.status_code == scan.status_code == 200
+    for ticket in [listed.get_json()[0], page.get_json()["items"][0], scan.get_json()["ticket"]]:
+        assert ticket["onlinePurchase"] is True
+        assert not {"orderItemId", "buyerEmail", "bankOrderId", "orderRef", "basePrice", "discountAmount"} & ticket.keys()
+
+
+def test_online_ticket_edit_allows_omitted_financial_fields_after_type_archival(
+    db_session: Session, paid_ticket: Ticket, ticket_catalog: tuple[Event, TicketType], logged_in_admin: FlaskClient,
+):
+    from data.ticket_type import TicketType
+
+    _, variant = ticket_catalog
+    db_session.execute(TicketType.__table__.update().where(TicketType.id == variant.id).values(deleted=True))
+    db_session.commit()
+    response = logged_in_admin.post(f"/api/tickets/{paid_ticket.id}", json={"personName": "Corrected", "personLink": "corrected"})
+    assert response.status_code == 200
+    result = response.get_json()
+    assert result["onlinePurchase"] is True and result["typeDeleted"] is True
+    assert result["personName"] == "Corrected" and result["personLink"] == "corrected"
+    assert result["typeId"] == variant.id and result["price"] == 100 and result["promocode"] == ""
+
+
+@pytest.mark.parametrize("change", [{"price": None}, {"promocode": "CHANGED"}, {"typeId": 999999}])
+def test_online_financial_rejection_precedes_variant_and_quota_checks(
+    paid_ticket: Ticket, logged_in_admin: FlaskClient, change: dict[str, JsonValue],
+):
+    response = logged_in_admin.post(f"/api/tickets/{paid_ticket.id}", json={"personName": "Rejected", "personLink": "", **change})
+    assert response.status_code == 409 and response.get_json()["code"] == "online_ticket_immutable"
+
+
+def test_manual_edit_preserves_omitted_money_and_clears_explicit_null(
+    db_session: Session, admin: User, ticket_catalog: tuple[Event, TicketType], logged_in_admin: FlaskClient,
+):
+    from data.event import Event
+    from data.ticket import Ticket
+
+    event, variant = ticket_catalog
+    Event.get(event.id, for_update=True, db_sess=db_session)
+    manual = Ticket.new(admin, variant, event, "Manual", "", "STAFF", "MANUAL-EDIT", 80)
+    db_session.commit()
+    url = f"/api/tickets/{manual.id}"
+    preserved = logged_in_admin.post(url, json={"personName": "Changed", "personLink": ""})
+    assert preserved.status_code == 200
+    assert preserved.get_json()["price"] == 80 and preserved.get_json()["promocode"] == "STAFF"
+    assert preserved.get_json()["typeId"] == variant.id and preserved.get_json()["onlinePurchase"] is False
+    cleared = logged_in_admin.post(url, json={"personName": "Changed", "personLink": "", "price": None})
+    assert cleared.status_code == 200 and cleared.get_json()["price"] is None
+
+
+@pytest.mark.parametrize("allow_override", [False, True])
+def test_online_transfer_never_offers_quota_override(
+    db_session: Session, admin: User, paid_ticket: Ticket, ticket_catalog: tuple[Event, TicketType],
+    logged_in_admin: FlaskClient, allow_override: bool,
+):
+    from data.event import Event
+
+    event, _ = ticket_catalog
+    Event.get(event.id, for_update=True, db_sess=db_session)
+    full_variant = single_day_variant(admin, event, "Full variant", 50, datetime(2026, 11, 19), quantity=0)
+    db_session.commit()
+    response = logged_in_admin.post(f"/api/tickets/{paid_ticket.id}", json={
+        "personName": "Rejected", "personLink": "", "typeId": full_variant.id, "allowOverLimit": allow_override,
+    })
+    assert response.status_code == 409 and response.get_json()["code"] == "online_ticket_immutable"
+
+
+def test_purchase_discount_uses_item_snapshot_after_promo_changes(
+    db_session: Session, admin: User, paid_ticket: Ticket, paid_attempt: PaymentAttempt, logged_in_admin: FlaskClient,
+):
+    from data.event import Event
+    from data.order import Order
+    from data.order_item import OrderItem
+    from data.payment_attempt import PaymentAttempt
+    from data.promo_code import PromoCode
+    from data.ticket import Ticket
+
+    event = Event.get(paid_ticket.eventId, for_update=True, db_sess=db_session)
+    assert event is not None
+    promo = PromoCode.add(admin, event, "AT-PURCHASE", "percent", 20, 4, datetime(2026, 11, 21))
+    db_session.flush()
+    # Seed the persisted discounted purchase as one coherent fixture. Ordinary
+    # writes cannot rewrite financial history, including in the assertions below.
+    db_session.execute(OrderItem.__table__.update().where(OrderItem.id == paid_ticket.orderItemId).values(
+        finalPrice=80, discountAmount=20, promoCodeId=promo.id, promoCode=promo.code,
+        promoKind=promo.kind, promoValue=promo.value, promoVersion=promo.version,
+    ))
+    db_session.execute(Ticket.__table__.update().where(Ticket.id == paid_ticket.id).values(price=80, promocode=promo.code))
+    db_session.execute(Order.__table__.update().where(Order.id == paid_attempt.orderId).values(total=80))
+    db_session.execute(PaymentAttempt.__table__.update().where(PaymentAttempt.id == paid_attempt.id).values(
+        expectedAmountKopecks=8000, paidAmountKopecks=8000,
+    ))
+    db_session.commit()
+    changed = logged_in_admin.post(f"/api/events/{event.id}/promo_codes/{promo.id}", json={
+        "code": "FUTURE-CODE", "kind": "fixed", "value": 10, "maxUses": 4,
+        "expiresAt": "2026-11-21T00:00:00Z", "enabled": False,
+    })
+    assert changed.status_code == 200
+    purchase = logged_in_admin.get(f"/api/tickets/{paid_ticket.id}/purchase")
+    assert purchase.status_code == 200
+    assert purchase.get_json()["promoCode"] == "AT-PURCHASE"
+    assert purchase.get_json()["basePrice"] == 100
+    assert purchase.get_json()["discountAmount"] == 20 and purchase.get_json()["finalPrice"] == 80
+
+
+@pytest.mark.parametrize("path,method", [
+    ("/api/tickets/1/purchase", "GET"), ("/api/events/1/promo_codes", "GET"),
+    ("/api/events/1/promo_codes", "POST"), ("/api/events/1/promo_codes/1", "POST"),
+])
+def test_internal_sales_routes_require_login(client: FlaskClient, path: str, method: str):
+    response = client.open(path, method=method, json={})
+    assert response.status_code == 401
+    assert response.cache_control.private and response.cache_control.no_store

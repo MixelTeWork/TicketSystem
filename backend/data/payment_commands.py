@@ -335,7 +335,7 @@ def start_order_payment(
         if attempts:
             if len(attempts) != 1 or attempts[0].startRequestId != request_id:
                 raise PublicError("Оплата заказа уже начата", code="payment_already_started", status=409)
-            BackgroundJob.enqueue(JobKind.reconcile_payment, order.id, now=_now(now), db_sess=session)
+            BackgroundJob.enqueue(JobKind.reconcile_payment, order.id, now=_now(now), preserve_retry=True, db_sess=session)
             return order.id
         intent = _request(order, merchant_id, session)
         instant = _now(now)
@@ -457,7 +457,7 @@ def _apply_observation(order_id: int, observation: PaymentObservation, gateway: 
             attempt.errorCode = None
             if order.fulfillmentState == FulfillmentState.pending and order.reservationState == ReservationState.held:
                 order.attentionCode = None
-                BackgroundJob.enqueue(JobKind.issue_order, order.id, now=instant, db_sess=session)
+                BackgroundJob.enqueue(JobKind.issue_order, order.id, now=instant, preserve_retry=not first_full, db_sess=session)
             return True
         if order.paidAt is not None and first_full:
             if order.issuedAt is None:
@@ -559,7 +559,7 @@ def signal_payment(bank_order_id: str, *, now: datetime | None = None) -> bool:
         order_id = session.execute(select(PaymentAttempt.orderId).where(PaymentAttempt.bankOrderId == bank_order_id)).scalar_one_or_none()
         if order_id is None:
             return False
-        BackgroundJob.enqueue(JobKind.reconcile_payment, order_id, now=_now(now), db_sess=session)
+        BackgroundJob.enqueue(JobKind.reconcile_payment, order_id, now=_now(now), preserve_retry=True, db_sess=session)
         return True
 
     return retry_sales_transaction(signal)

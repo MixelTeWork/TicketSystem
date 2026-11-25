@@ -33,6 +33,8 @@ class Sale(SqlAlchemyBase, IdMixin):
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     catalogVersion: Mapped[int] = mapped_column(BigInteger, nullable=False, default=1, server_default="1")
     publishedVersion: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    catalogFingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    catalogFingerprintVersion: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None)
 
     @staticmethod
     def configure(actor: User, event: Event, seller: User) -> Sale:

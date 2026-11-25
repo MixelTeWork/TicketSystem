@@ -30,7 +30,7 @@ export default function EditTicketForm({ ticket, eventId, close, setTicket }: Ed
 	});
 	const ticketTypes = useTicketTypes(eventId);
 	const availableTypes = ticketTypes.data && ticket && !ticketTypes.data.some(type => type.id == ticket.typeId)
-		? [{ id: ticket.typeId, name: ticket.type, price: ticket.price, imageId: null, pattern: null, categoryId: -1, dayOffsets: ticket.dayOffsets, validDates: ticket.validDates, quantity: null }, ...ticketTypes.data]
+		? [{ id: ticket.typeId, name: ticket.type, price: ticket.price, imageId: null, pattern: null, categoryId: -1, dayOffsets: ticket.dayOffsets, validDates: ticket.validDates, quantity: null, onlineSaleEnabled: false }, ...ticketTypes.data]
 		: ticketTypes.data;
 	const hasDeletePermission = useHasPermission("delete_ticket");
 
@@ -68,11 +68,12 @@ export default function EditTicketForm({ ticket, eventId, close, setTicket }: Ed
 				if (ticket && availableTypes?.some(type => type.id == values.v.typeId) && values.v.personName && !mutation.isPending)
 					mutation.mutate({
 						ticketId: ticket.id,
-						data: ticketFormData(values.v),
+						data: ticket.onlinePurchase ? { personName: values.v.personName, personLink: values.v.personLink } : ticketFormData(values.v),
 					});
 			}}>
 				<FormField label="Код билета"><input value={ticket?.code || ""} readOnly /></FormField>
-				<fieldset disabled={mutation.isPending || quota} style={{ display: "contents" }}><TicketFormFields values={values} ticketTypes={availableTypes} /></fieldset>
+				{ticket?.onlinePurchase && <p className="muted">Билет оплачен онлайн. Можно изменить имя и ссылку посетителя.</p>}
+				<fieldset disabled={mutation.isPending || quota} style={{ display: "contents" }}><TicketFormFields values={values} ticketTypes={availableTypes} financialReadonly={ticket?.onlinePurchase} /></fieldset>
 				<button type="submit" className="button button_small" disabled={mutation.isPending || !availableTypes?.length}>Подтвердить</button>
 			</Form>
 			{hasDeletePermission && <button

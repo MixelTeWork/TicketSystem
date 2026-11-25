@@ -11,11 +11,11 @@ import Spinner from "../Spinner";
 import TicketDates from "../TicketDates";
 import styles from "./styles.module.css";
 
-interface VariantDraft { id?: number; name: string; price: number | null; quantity: number | null; dayOffsets: number[]; selected: boolean; }
+interface VariantDraft { id?: number; name: string; price: number | null; quantity: number | null; dayOffsets: number[]; selected: boolean; onlineSaleEnabled: boolean; }
 interface CategoryDraft { key: string; id?: number; name: string; removed: boolean; variants: VariantDraft[]; }
 function variantDraft(variant: CatalogVariant): VariantDraft
 {
-	return { id: variant.id, name: variant.name, price: variant.price, quantity: variant.quantity, dayOffsets: variant.dayOffsets, selected: !variant.deleted };
+	return { id: variant.id, name: variant.name, price: variant.price, quantity: variant.quantity, dayOffsets: variant.dayOffsets, selected: !variant.deleted, onlineSaleEnabled: variant.onlineSaleEnabled };
 }
 function categoryDraft(category: TicketCategory): CategoryDraft
 {
@@ -44,9 +44,9 @@ export function catalogChanges(draft: CategoryDraft[], original: TicketCategory[
 				if (old && !old.deleted) result.typeChanges.push({ action: "delete", id: old.id });
 				continue;
 			}
-			if (!old || old.deleted) result.typeChanges.push({ action: "add", categoryRef, dayOffsets: variant.dayOffsets, name: variant.name, price: variant.price, quantity: variant.quantity });
-			if (old && (variant.name != old.name || variant.price != old.price || variant.quantity != old.quantity))
-				result.typeChanges.push({ action: "update", id: old.id, ...(variant.name != old.name ? { name: variant.name } : {}), ...(variant.price != old.price ? { price: variant.price } : {}), ...(variant.quantity != old.quantity ? { quantity: variant.quantity } : {}) });
+			if (!old || old.deleted) result.typeChanges.push({ action: "add", categoryRef, dayOffsets: variant.dayOffsets, name: variant.name, price: variant.price, quantity: variant.quantity, onlineSaleEnabled: variant.onlineSaleEnabled });
+			if (old && (variant.name != old.name || variant.price != old.price || variant.quantity != old.quantity || variant.onlineSaleEnabled != old.onlineSaleEnabled))
+				result.typeChanges.push({ action: "update", id: old.id, ...(variant.name != old.name ? { name: variant.name } : {}), ...(variant.price != old.price ? { price: variant.price } : {}), ...(variant.quantity != old.quantity ? { quantity: variant.quantity } : {}), ...(variant.onlineSaleEnabled != old.onlineSaleEnabled ? { onlineSaleEnabled: variant.onlineSaleEnabled } : {}) });
 		}
 	}
 	return result;
@@ -86,12 +86,12 @@ export default function EditTicketTypesForm({ eventId, event, open, close }: Edi
 		else
 		{
 			const suffix = offsets.length > 1 ? "оба" : event.days.find(day => day.dayOffset == offsets[0])?.date.slice(-2) ?? String(offsets[0] + 1);
-			patchCategory(category.key, { variants: [...category.variants, { name: `${category.name} ${suffix}`.trim(), price: null, quantity: null, dayOffsets: offsets, selected: true }] });
+			patchCategory(category.key, { variants: [...category.variants, { name: `${category.name} ${suffix}`.trim(), price: null, quantity: null, dayOffsets: offsets, selected: true, onlineSaleEnabled: false }] });
 		}
 	}
 	function add()
 	{
-		draft.set(previous => [...previous, { key: newRequestId(), name: "", removed: false, variants: multiday ? [] : [{ name: "", price: null, quantity: null, dayOffsets: [0], selected: true }] }]);
+		draft.set(previous => [...previous, { key: newRequestId(), name: "", removed: false, variants: multiday ? [] : [{ name: "", price: null, quantity: null, dayOffsets: [0], selected: true, onlineSaleEnabled: false }] }]);
 	}
 	let rowNumber = 0;
 	return <Popup open={open} close={close} title="Изменение видов билетов">
@@ -118,6 +118,7 @@ export default function EditTicketTypesForm({ eventId, event, open, close }: Edi
 							<label className={styles.typeField}><span>Лимит</span><input aria-label={`Количество вида билета ${number}`} title="Пусто — без лимита" type="number" min={0} step={1} placeholder="без лимита" value={variant.quantity ?? ""} disabled={busy} onChange={e => patchVariant(category.key, index, { quantity: e.target.value == "" ? null : Number(e.target.value) })} /></label>
 							<button type="button" className={`button ${styles.removeButton}`} aria-label={`Удалить вид билета ${number}`} disabled={busy} onClick={() => patchVariant(category.key, index, { selected: false })}>×</button>
 						</div>
+						<label className="check-label"><input type="checkbox" aria-label={`В продаже: ${variant.name || `вид билета ${number}`}`} title="Новые онлайн-покупки" checked={variant.onlineSaleEnabled} disabled={busy} onChange={e => patchVariant(category.key, index, { onlineSaleEnabled: e.target.checked })} /><span>В продаже</span><small className="muted">Новые онлайн-покупки</small></label>
 						{multiday && <small className={styles.variantDates}>Действует: <TicketDates dates={variant.dayOffsets.flatMap(offset => event.days.filter(day => day.dayOffset == offset).map(day => day.date))} /></small>}
 					</div>;
 				})}

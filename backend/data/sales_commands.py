@@ -403,7 +403,7 @@ def expire_order(order_id: int, *, now: datetime | None = None) -> bool:
         if order.expiresAt > instant:
             return False
         if attempt is not None or order.paymentState != PaymentState.not_started:
-            BackgroundJob.enqueue(JobKind.reconcile_payment, order.id, now=instant, db_sess=session)
+            BackgroundJob.enqueue(JobKind.reconcile_payment, order.id, now=instant, preserve_retry=True, db_sess=session)
             return False
         previous_reservation, previous_payment = order.reservationState, order.paymentState
         order.reservationState = ReservationState.released

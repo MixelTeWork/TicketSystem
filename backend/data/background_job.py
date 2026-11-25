@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from enum import Enum
 from uuid import uuid4
 
-from bafser import IdMixin, SqlAlchemyBase
+from bafser import IdMixin, SqlAlchemyBase, get_datetime_utc
 from sqlalchemy import CheckConstraint, DateTime, Index, Integer, String, and_, case, or_, select
 from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.dialects.mysql import insert as mysql_insert
@@ -39,6 +39,15 @@ class JobLease:
     token: str
     generation: int
     lease_until: datetime
+
+
+def _clock(now: datetime | None) -> datetime:
+    return as_utc_naive(now if now is not None else get_datetime_utc())
+
+
+def _schedule(now: datetime) -> datetime:
+    # DATETIME(0) must never round a retry backwards across its requested floor.
+    return now.replace(microsecond=0) + timedelta(seconds=bool(now.microsecond))
 
 
 class BackgroundJob(SqlAlchemyBase, IdMixin):
@@ -75,14 +84,23 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
     lastErrorCode: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
 
     @staticmethod
-    def enqueue(kind: JobKind, referenceId: int, *, now: datetime, run_after: datetime | None = None, db_sess: Session) -> BackgroundJob:
-        """Coalesce a durable signal without committing or taking a financial lock."""
-        if not isinstance(kind, JobKind) or type(referenceId) is not int or referenceId < 1:
+    def enqueue(
+        kind: JobKind, referenceId: int, *, now: datetime, run_after: datetime | None = None, preserve_retry: bool = False, db_sess: Session
+    ) -> BackgroundJob:
+        """Coalesce a signal; untrusted repeats cannot reset retries or revive failures."""
+        if not isinstance(kind, JobKind) or type(referenceId) is not int or referenceId < 1 or type(preserve_retry) is not bool:
             raise ValueError("Invalid background job reference")
         now = as_utc_naive(now)
-        scheduled = as_utc_naive(run_after) if run_after is not None else now
+        scheduled = _schedule(as_utc_naive(run_after) if run_after is not None else now)
         key = f"{kind.value}:{referenceId}"
-        values = dict(kind=kind, referenceId=referenceId, dedupeKey=key, runAfter=scheduled, createdAt=now, updatedAt=now)
+        values = dict(
+            kind=kind,
+            referenceId=referenceId,
+            dedupeKey=key,
+            runAfter=scheduled,
+            createdAt=now.replace(microsecond=0),
+            updatedAt=now.replace(microsecond=0),
+        )
         updates = dict(
             runAfter=case(
                 (BackgroundJob.state == JobState.done, scheduled),
@@ -92,9 +110,26 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
             generation=BackgroundJob.generation + 1,
             attempts=0,
             lastErrorCode=None,
-            updatedAt=now,
+            updatedAt=now.replace(microsecond=0),
             state=case((BackgroundJob.state == JobState.leased, JobState.leased), else_=JobState.ready),
         )
+        if preserve_retry:
+            failed = and_(BackgroundJob.state == JobState.done, BackgroundJob.lastErrorCode.is_not(None))
+            succeeded = and_(BackgroundJob.state == JobState.done, BackgroundJob.lastErrorCode.is_(None))
+            updates = dict(
+                runAfter=case(
+                    (failed, BackgroundJob.runAfter),
+                    (succeeded, scheduled),
+                    (BackgroundJob.lastErrorCode.is_not(None), BackgroundJob.runAfter),
+                    (BackgroundJob.runAfter < scheduled, BackgroundJob.runAfter),
+                    else_=scheduled,
+                ),
+                generation=case((failed, BackgroundJob.generation), else_=BackgroundJob.generation + 1),
+                attempts=case((succeeded, 0), else_=BackgroundJob.attempts),
+                lastErrorCode=BackgroundJob.lastErrorCode,
+                updatedAt=case((failed, BackgroundJob.updatedAt), else_=now.replace(microsecond=0)),
+                state=case((failed, JobState.done), (BackgroundJob.state == JobState.leased, JobState.leased), else_=JobState.ready),
+            )
         dialect = db_sess.get_bind().dialect.name
         if dialect == "mysql":
             # MySQL evaluates assignments left to right: scheduling must see the old state.
@@ -108,14 +143,20 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
         return result
 
     @staticmethod
-    def claim(*, now: datetime, lease_seconds: int = 120, kinds: tuple[JobKind, ...] | None = None, db_sess: Session) -> JobLease | None:
+    def claim(
+        *,
+        now: datetime | None = None,
+        lease_seconds: int = 120,
+        kinds: tuple[JobKind, ...] | None = None,
+        db_sess: Session,
+    ) -> JobLease | None:
         """Stage a short lease. Commit and close this transaction before running the job."""
         if type(lease_seconds) is not int or lease_seconds < 1:
             raise ValueError("Invalid job lease duration")
-        now = as_utc_naive(now)
+        instant = _clock(now)
         eligible = or_(
-            and_(BackgroundJob.state == JobState.ready, BackgroundJob.runAfter <= now),
-            and_(BackgroundJob.state == JobState.leased, BackgroundJob.leaseUntil <= now),
+            and_(BackgroundJob.state == JobState.ready, BackgroundJob.runAfter <= instant),
+            and_(BackgroundJob.state == JobState.leased, BackgroundJob.leaseUntil <= instant),
         )
         candidates = select(BackgroundJob.id).where(eligible)
         if kinds is not None:
@@ -131,53 +172,117 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
                 query = query.filter(BackgroundJob.kind.in_(kinds))
             job = query.with_for_update(skip_locked=True).populate_existing().first()
             if job is not None:
-                break
+                instant = _clock(now)
+                if (
+                    job.state == JobState.ready
+                    and job.runAfter <= instant
+                    or job.state == JobState.leased
+                    and job.leaseUntil is not None
+                    and job.leaseUntil <= instant
+                ):
+                    break
+                job = None
         if job is None:
             return None
         job.state = JobState.leased
-        token, lease_until = str(uuid4()), now + timedelta(seconds=lease_seconds)
+        token, lease_until = str(uuid4()), (instant + timedelta(seconds=lease_seconds)).replace(microsecond=0)
         job.leaseToken = token
         job.leaseUntil = lease_until
         job.claimedGeneration = job.generation
-        job.updatedAt = now
+        job.updatedAt = instant.replace(microsecond=0)
         job.attempts += 1
         db_sess.flush()
         return JobLease(job.id, job.kind, job.referenceId, token, job.generation, lease_until)
 
     @staticmethod
-    def complete(lease: JobLease, *, now: datetime, db_sess: Session) -> bool:
+    def complete(lease: JobLease, *, now: datetime | None = None, db_sess: Session) -> bool:
         """A stale worker cannot acknowledge a new lease or a newer producer generation."""
         return BackgroundJob._finish(lease, now=now, retry_after=None, error_code=None, db_sess=db_sess)
 
     @staticmethod
-    def retry(lease: JobLease, *, now: datetime, retry_after: int, error_code: str, db_sess: Session) -> bool:
+    def retry(
+        lease: JobLease,
+        *,
+        now: datetime | None = None,
+        retry_after: int,
+        error_code: str,
+        preserve_delay: bool = False,
+        db_sess: Session,
+    ) -> bool:
         if type(retry_after) is not int or retry_after < 1 or re.fullmatch(r"[a-z0-9_]{1,64}", error_code) is None:
             raise ValueError("Invalid job retry metadata")
-        return BackgroundJob._finish(lease, now=now, retry_after=retry_after, error_code=error_code, db_sess=db_sess)
+        return BackgroundJob._finish(lease, now=now, retry_after=retry_after, error_code=error_code, preserve_delay=preserve_delay, db_sess=db_sess)
 
     @staticmethod
-    def _finish(lease: JobLease, *, now: datetime, retry_after: int | None, error_code: str | None, db_sess: Session) -> bool:
-        now = as_utc_naive(now)
+    def defer(lease: JobLease, *, retry_after: int, now: datetime | None = None, preserve_delay: bool = True, db_sess: Session) -> bool:
+        """Schedule healthy polling/progress without counting it as a failed attempt."""
+        if type(retry_after) is not int or retry_after < 1:
+            raise ValueError("Invalid job polling interval")
+        return BackgroundJob._finish(
+            lease, now=now, retry_after=retry_after, error_code=None, preserve_delay=preserve_delay, reset_attempts=True, db_sess=db_sess
+        )
+
+    @staticmethod
+    def fail(lease: JobLease, *, error_code: str, now: datetime | None = None, db_sess: Session) -> bool:
+        """Keep an exhausted/permanent error visible; untrusted hints cannot revive it."""
+        if re.fullmatch(r"[a-z0-9_]{1,64}", error_code) is None:
+            raise ValueError("Invalid job error code")
+        return BackgroundJob._finish(lease, now=now, retry_after=None, error_code=error_code, final_error=True, db_sess=db_sess)
+
+    @staticmethod
+    def postpone_retry(lease: JobLease, *, retry_after: int, error_code: str, now: datetime | None = None, db_sess: Session) -> bool:
+        """Keep failure history when a cooldown prevented another external attempt."""
+        if type(retry_after) is not int or retry_after < 1 or re.fullmatch(r"[a-z0-9_]{1,64}", error_code) is None:
+            raise ValueError("Invalid deferred retry metadata")
+        return BackgroundJob._finish(
+            lease, now=now, retry_after=retry_after, error_code=error_code, preserve_delay=True, refund_attempt=True, db_sess=db_sess
+        )
+
+    @staticmethod
+    def _finish(
+        lease: JobLease,
+        *,
+        now: datetime | None,
+        retry_after: int | None,
+        error_code: str | None,
+        preserve_delay: bool = False,
+        reset_attempts: bool = False,
+        final_error: bool = False,
+        refund_attempt: bool = False,
+        db_sess: Session,
+    ) -> bool:
         job = BackgroundJob.get(lease.job_id, for_update=True, db_sess=db_sess)
+        instant = _clock(now)
         if (
             job is None
             or job.state != JobState.leased
             or job.leaseToken != lease.token
             or job.claimedGeneration != lease.generation
             or job.leaseUntil is None
-            or job.leaseUntil <= now
+            or job.leaseUntil <= instant
         ):
             return False
         changed = job.generation != lease.generation
+        # A trusted new intent resets attempts to zero; preserve-retry hints don't.
+        # Exhaustion may discard only the latter, never a new producer's work.
+        if final_error and job.attempts > 0:
+            changed = False
         job.state = JobState.ready if changed or retry_after is not None else JobState.done
         if changed:
-            job.runAfter = min(job.runAfter, now)
+            if preserve_delay and retry_after is not None:
+                job.runAfter = max(job.runAfter, _schedule(instant + timedelta(seconds=retry_after)))
+            else:
+                job.runAfter = min(job.runAfter, _schedule(instant))
         elif retry_after is not None:
-            job.runAfter = now + timedelta(seconds=retry_after)
+            job.runAfter = _schedule(instant + timedelta(seconds=retry_after))
+        if reset_attempts:
+            job.attempts = 0
+        elif refund_attempt:
+            job.attempts = max(0, job.attempts - 1)
         job.leaseToken = None
         job.leaseUntil = None
         job.claimedGeneration = None
-        job.updatedAt = now
+        job.updatedAt = instant.replace(microsecond=0)
         job.lastErrorCode = error_code
         db_sess.flush()
         return True

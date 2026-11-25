@@ -14,7 +14,7 @@ export const queryKeyCatalog = (id: ItemId) => ["ticket_catalog", `${id}`];
 
 export function parseTicketType(type: TicketType): TicketType
 {
-	if (!type || !Array.isArray(type.dayOffsets) || !Array.isArray(type.validDates) || type.validDates.some(date => !isCalendarDate(date)) || !Number.isInteger(type.categoryId) || !(type.quantity === null || Number.isInteger(type.quantity)) || !(type.price === null || typeof type.price == "number")) throw new ApiError("Некорректный ответ вида билета");
+	if (!type || typeof type.onlineSaleEnabled != "boolean" || !Array.isArray(type.dayOffsets) || !Array.isArray(type.validDates) || type.validDates.some(date => !isCalendarDate(date)) || !Number.isInteger(type.categoryId) || !(type.quantity === null || Number.isInteger(type.quantity)) || !(type.price === null || typeof type.price == "number")) throw new ApiError("Некорректный ответ вида билета");
 	return type;
 }
 export function parseTicketCatalog(catalog: TicketCatalog): TicketCatalog
@@ -109,5 +109,5 @@ export interface TicketType
 	dayOffsets: number[],
 	validDates: string[],
 	quantity: number | null,
-	onlineSaleEnabled?: boolean,
+	onlineSaleEnabled: boolean,
 }

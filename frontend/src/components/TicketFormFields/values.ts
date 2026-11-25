@@ -1,4 +1,4 @@
-import type { Ticket, UpdateTicketData } from "../../api/tickets";
+import type { Ticket, NewTicketData } from "../../api/tickets";
 
 export interface TicketFormValues
 {
@@ -20,7 +20,7 @@ export function ticketFormValues(ticket?: Ticket | null): TicketFormValues
 	};
 }
 
-export function ticketFormData(values: TicketFormValues): UpdateTicketData
+export function ticketFormData(values: TicketFormValues): Pick<NewTicketData, "typeId" | "personName" | "personLink" | "promocode" | "price">
 {
 	return { ...values, price: values.price == "" ? null : parseInt(values.price, 10) };
 }

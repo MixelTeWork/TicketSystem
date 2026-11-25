@@ -55,6 +55,7 @@ class TicketData(TypedDict):
     promocode: str | None
     authOnPltf: bool
     price: int | None
+    onlinePurchase: bool
     dayOffsets: list[int]
     validDates: list[str]
     checkins: list[TicketCheckinData]
@@ -545,10 +546,14 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         date = str(eventDate.year)[-1] + f"{eventDate.month:02d}{eventDate.day:02d}"
         self.code = f"{self.eventId:03d}-{date}-{randint(0, 99):02d}-{type_number:02d}-{last_ticket_number + 1:04d}"
 
-    def update(self, actor: User, typeId: int, personName: str, personLink: str, promocode: str, price: int | None = None) -> None:
-        """Stage ticket details and their audit log in the caller's transaction."""
-        if self.orderItemId is not None and (typeId != self.typeId or promocode != self.promocode or price != self.price):
+    def check_financial_terms(self, typeId: int, promocode: str | None, price: int | None) -> None:
+        """Reject paid-term changes before callers offer a variant quota override."""
+        if self.orderItemId is not None and (price is None or typeId != self.typeId or promocode != self.promocode or price != self.price):
             raise OnlineTicketImmutableError("Цена, промокод и разновидность оплаченного билета неизменяемы")
+
+    def update(self, actor: User, typeId: int, personName: str, personLink: str, promocode: str | None, price: int | None = None) -> None:
+        """Stage ticket details and their audit log in the caller's transaction."""
+        self.check_financial_terms(typeId, promocode, price)
         now = get_datetime_utc()
 
         event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=self.db_sess) if typeId != self.typeId else None
@@ -592,6 +597,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         )
         res["type"] = self.type.name
         res["typeDeleted"] = self.type.deleted
+        res["onlinePurchase"] = self.orderItemId is not None
         res["dayOffsets"] = self.type.day_offsets
         res["validDates"] = self.type.valid_dates
         res["checkins"] = [checkin.get_dict() for checkin in sorted(self.checkins, key=lambda checkin: checkin.day.dayOffset)]

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { dateToString, datetimeToString, isCalendarDate, parseUtcDate } from "./dates";
+import { dateToString, datetimeToString, isCalendarDate, moscowDateTimeInput, parseMoscowDateTimeInput, parseUtcDate } from "./dates";
 import getTicketPrefix from "./getTicketPrefix";
 import { parseEventResponse } from "../api/events";
 import { eventFixture } from "../test/fixtures";
@@ -25,6 +25,16 @@ test("UTC instants display in Moscow time across midnight", () =>
 	const date = new Date("2026-12-31T22:15:17Z");
 	expect(datetimeToString(date, true)).toBe("01.01.2027 01:15:17");
 	expect(dateToString(date, true)).toBe("2027.01.01");
+});
+
+test("promo expiry inputs keep Moscow seconds across UTC date boundaries", () =>
+{
+	const date = new Date("2026-12-31T22:15:17Z");
+	expect(moscowDateTimeInput(date)).toBe("2027-01-01T01:15:17");
+	expect(parseMoscowDateTimeInput("2027-01-01T01:15:17")).toEqual(date);
+	expect(parseMoscowDateTimeInput("2027-01-01T01:15:17.000")).toEqual(date);
+	expect(parseMoscowDateTimeInput("2027-01-01T01:15").toISOString()).toBe("2026-12-31T22:15:00.000Z");
+	expect(() => parseMoscowDateTimeInput("2026-02-30T12:00")).toThrow();
 });
 
 test.each(["endDate", "dayCount", "days"])("rejects missing event %s", field =>

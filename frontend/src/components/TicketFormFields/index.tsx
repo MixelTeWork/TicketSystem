@@ -5,7 +5,7 @@ import type { TicketFormValues } from "./values";
 import TicketDates from "../TicketDates";
 import { calendarDayLabel } from "../../utils/multiday";
 
-export default function TicketFormFields({ values, ticketTypes, resetPriceOnTypeChange = false, pricePlaceholder }: TicketFormFieldsProps)
+export default function TicketFormFields({ values, ticketTypes, resetPriceOnTypeChange = false, pricePlaceholder, financialReadonly = false }: TicketFormFieldsProps)
 {
 	function change(patch: Partial<TicketFormValues>)
 	{
@@ -19,7 +19,7 @@ export default function TicketFormFields({ values, ticketTypes, resetPriceOnType
 				const typeId = Number(e.target.value);
 				const type = ticketTypes?.find(type => type.id == typeId);
 				change({ typeId, ...(resetPriceOnTypeChange && type ? { price: `${type.price ?? ""}` } : {}) });
-			}} disabled={ticketTypes?.length == 0} required>
+			}} disabled={financialReadonly || ticketTypes?.length == 0} required>
 				{ticketTypes?.map(type => <option key={type.id} value={type.id}>{type.name}{type.validDates.length ? ` · ${type.validDates.map(calendarDayLabel).join(", ")}` : ""}</option>)}
 			</select>
 			<TicketDates dates={ticketTypes?.find(type => type.id == values.v.typeId)?.validDates} />
@@ -32,14 +32,14 @@ export default function TicketFormFields({ values, ticketTypes, resetPriceOnType
 			<input value={values.v.personLink} onChange={e => change({ personLink: e.target.value })} type="text" />
 		</FormField>
 		<FormField label="Промокод">
-			<input value={values.v.promocode} onChange={e => change({ promocode: e.target.value })} type="text" />
+			<input value={values.v.promocode} onChange={e => change({ promocode: e.target.value })} type="text" readOnly={financialReadonly} />
 		</FormField>
 		<FormField label="Цена (в рублях)">
 			<input value={values.v.price} placeholder={pricePlaceholder} onChange={e =>
 			{
 				const price = parseInt(e.target.value, 10);
 				change({ price: isFinite(price) ? `${price}` : "" });
-			}} type="text" />
+			}} type="text" readOnly={financialReadonly} />
 		</FormField>
 	</>;
 }
@@ -50,4 +50,5 @@ interface TicketFormFieldsProps
 	ticketTypes?: TicketType[];
 	resetPriceOnTypeChange?: boolean;
 	pricePlaceholder?: string;
+	financialReadonly?: boolean;
 }

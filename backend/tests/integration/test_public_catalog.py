@@ -156,14 +156,20 @@ def test_publish_is_atomic_public_readable_and_marks_confirmed_version(db_sessio
     "{broken",
     '{"schemaVersion":1,"event":' + "[" * 1200 + "0" + "]" * 1200 + "}",
 ], ids=["missing", "malformed", "deeply_nested"])
-def test_missing_or_corrupt_public_file_is_repaired(public_catalog_context: PublicCatalogContext, contents: str | None):
+def test_missing_or_corrupt_public_file_is_repaired(
+    db_session: Session, public_catalog_context: PublicCatalogContext, contents: str | None,
+):
     context = public_catalog_context
     assert publish_catalog(context.sale.id, config=context.config, now=NOW)
+    original = json.loads(context.path.read_text(encoding="utf-8"))["catalogVersion"]
     if contents is not None:
         context.path.write_text(contents, encoding="utf-8")
     else:
         context.path.unlink()
     assert publish_catalog(context.sale.id, config=context.config, now=NOW)
+    db_session.rollback()
+    db_session.refresh(context.sale)
+    assert context.sale.catalogVersion == original + 1
     assert json.loads(context.path.read_text(encoding="utf-8"))["catalogVersion"] == context.sale.catalogVersion
     assert publish_catalog(context.sale.id, config=context.config, now=NOW)
     assert json.loads(context.path.read_text(encoding="utf-8")) == build_catalog(context.sale.id, config=context.config, now=NOW)

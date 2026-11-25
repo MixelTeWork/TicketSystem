@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from bafser import IdMixin, SqlAlchemyBase
-from sqlalchemy import BINARY, CheckConstraint, DateTime, Integer, LargeBinary, case
+from sqlalchemy import BINARY, CheckConstraint, DateTime, Integer, LargeBinary, case, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Mapped, Session, mapped_column
@@ -38,3 +38,30 @@ class RateLimitBucket(SqlAlchemyBase, IdMixin):
             raise ValueError("Rate buckets require MySQL or SQLite")
         db_sess.execute(statement)
         return RateLimitBucket.query(for_update=True, db_sess=db_sess).filter_by(bucketKey=bucket_key).one().count
+
+    @staticmethod
+    def purge_expired(*, now: datetime, limit: int = 1000, db_sess: Session) -> int:
+        """Delete a bounded expired batch without resetting any live request window."""
+        if type(limit) is not int or not 1 <= limit <= 10000:
+            raise ValueError("Invalid rate bucket cleanup limit")
+        instant = as_utc_naive(now)
+        identifiers = (
+            db_sess.execute(
+                select(RateLimitBucket.id)
+                .where(RateLimitBucket.expiresAt <= instant)
+                .order_by(RateLimitBucket.expiresAt, RateLimitBucket.id)
+                .limit(limit),
+            )
+            .scalars()
+            .all()
+        )
+        if not identifiers:
+            return 0
+        return (
+            RateLimitBucket.query(db_sess=db_sess)
+            .filter(
+                RateLimitBucket.id.in_(identifiers),
+                RateLimitBucket.expiresAt <= instant,
+            )
+            .delete(synchronize_session=False)
+        )

@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { parseTicketCatalog, parseTicketType } from "./ticketTypes";
 import { ticketTypeFixture } from "../test/fixtures";
 
-test.each(["dayOffsets", "validDates", "categoryId", "price", "quantity"])("rejects missing variant %s", field =>
+test.each(["onlineSaleEnabled", "dayOffsets", "validDates", "categoryId", "price", "quantity"])("rejects missing variant %s", field =>
 {
 	const type = ticketTypeFixture();
 	Reflect.deleteProperty(type, field);

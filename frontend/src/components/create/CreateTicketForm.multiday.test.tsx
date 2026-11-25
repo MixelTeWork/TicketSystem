@@ -12,7 +12,7 @@ function setup(userId = 1)
 	const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
 	clients.push(client);
 	client.setQueryData(["user"], { auth: true, id: userId, operations: [] });
-	client.setQueryData(["ticket_types", "7"], [{ id: 9, categoryId: 3, name: "Оба дня", price: 0, quantity: 0, imageId: null, pattern: null, dayOffsets: [0, 1], validDates: ticket.validDates }]);
+	client.setQueryData(["ticket_types", "7"], [{ id: 9, categoryId: 3, name: "Оба дня", price: 0, quantity: 0, imageId: null, pattern: null, dayOffsets: [0, 1], validDates: ticket.validDates, onlineSaleEnabled: false }]);
 	client.setQueryData(["tickets", "7"], []);
 	const close = vi.fn();
 	const element = <QueryClientProvider client={client}><CreateTicketForm open eventId={7} close={close} setTicket={vi.fn()} /></QueryClientProvider>;
@@ -211,7 +211,7 @@ test("a resumed quota draft survives cancellation and a background catalog refre
 	fireEvent.click(await screen.findByRole("button", { name: "Продолжить незавершённое создание билета" }));
 	fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
 	fireEvent.change(screen.getByLabelText("Посетитель"), { target: { value: "Исправленный черновик" } });
-	await act(async () => { client.setQueryData(["ticket_types", "7"], [{ id: 9, categoryId: 3, name: "Обновлённый вид", price: 900, quantity: 10, imageId: null, pattern: null, dayOffsets: [0, 1], validDates: ticket.validDates }]); });
+	await act(async () => { client.setQueryData(["ticket_types", "7"], [{ id: 9, categoryId: 3, name: "Обновлённый вид", price: 900, quantity: 10, imageId: null, pattern: null, dayOffsets: [0, 1], validDates: ticket.validDates, onlineSaleEnabled: false }]); });
 	await screen.findByRole("option", { name: /Обновлённый вид/ });
 	expect((screen.getByLabelText("Посетитель") as HTMLInputElement).value).toBe("Исправленный черновик");
 	expect((screen.getByLabelText("Цена (в рублях)") as HTMLInputElement).value).toBe("0");

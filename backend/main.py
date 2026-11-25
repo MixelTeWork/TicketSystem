@@ -7,6 +7,7 @@ import bafser_config
 from bafser import AppConfig, create_app
 
 from data.sales_config import SalesConfig
+from data.sales_worker import WorkerConfig
 from scripts.init_dev_values import init_dev_values
 
 app, run = create_app(
@@ -48,6 +49,9 @@ if bafser_config.sales_enabled and not app.config["SALES_CONFIG"].configured:
 
 # The real merchant profile is installed only after the separate bank/fiscal qualification.
 app.extensions["sales_gateway"] = None
+app.extensions["sales_mail_transport"] = None
+app.config["SALES_DELIVERY_CONFIG"] = None
+app.config["SALES_WORKER_CONFIG"] = WorkerConfig()
 if bafser_config.sales_enabled and not app.testing:
     raise ValueError("Real payment profile qualification is required before enabling public sales")
 

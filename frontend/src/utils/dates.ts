@@ -47,6 +47,18 @@ export function datetimeToString(date: Date, seconds = false, reverseDate = fals
 	return dateToString(date, reverseDate) + " " + timeToString(date, seconds);
 }
 
+export function moscowDateTimeInput(date: Date)
+{
+	return new Date(date.getTime() + moscowOffset).toISOString().slice(0, 19);
+}
+
+export function parseMoscowDateTimeInput(value: string)
+{
+	if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?$/.test(value) || !isCalendarDate(value.slice(0, 10)))
+		throw new ApiError("Укажите дату и время по МСК");
+	return parseUtcDate(`${value.length == 16 ? value + ":00" : value}+03:00`);
+}
+
 export function relativeDate(date: Date, nowBreak: "second" | "minute" | "hour" | "day" = "second")
 {
 	const now = new Date();

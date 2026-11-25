@@ -111,3 +111,31 @@ test("initializes the type when its response arrives after the form opens", asyn
 	});
 	expect((screen.getByLabelText("Посетитель") as HTMLInputElement).value).toBe("Draft");
 });
+
+test("clearing a manual ticket price sends explicit null", async () =>
+{
+	const client = createClient();
+	const fetchMock = mockSave();
+	const close = vi.fn();
+	render(<QueryClientProvider client={client}><EditTicketForm eventId={7} ticket={ticket} close={close} setTicket={vi.fn()} /></QueryClientProvider>);
+	fireEvent.change(screen.getByLabelText("Цена (в рублях)"), { target: { value: "" } });
+	fireEvent.click(screen.getAllByRole("button", { name: "Подтвердить" })[0]);
+	await waitFor(() => expect(close).toHaveBeenCalledOnce());
+	expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ price: null });
+});
+
+test("an online ticket locks its financial fields and saves only visitor corrections", async () =>
+{
+	const client = createClient();
+	const fetchMock = mockSave();
+	const close = vi.fn();
+	render(<QueryClientProvider client={client}><EditTicketForm eventId={7} ticket={{ ...ticket, onlinePurchase: true }} close={close} setTicket={vi.fn()} /></QueryClientProvider>);
+	expect((screen.getByLabelText("Тип билета") as HTMLSelectElement).disabled).toBe(true);
+	expect((screen.getByLabelText("Промокод") as HTMLInputElement).readOnly).toBe(true);
+	expect((screen.getByLabelText("Цена (в рублях)") as HTMLInputElement).readOnly).toBe(true);
+	fireEvent.change(screen.getByLabelText("Посетитель"), { target: { value: "Исправленное имя" } });
+	fireEvent.change(screen.getByLabelText("Ссылка на посетителя"), { target: { value: "https://example.org/guest" } });
+	fireEvent.click(screen.getAllByRole("button", { name: "Подтвердить" })[0]);
+	await waitFor(() => expect(close).toHaveBeenCalledOnce());
+	expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ personName: "Исправленное имя", personLink: "https://example.org/guest" });
+});

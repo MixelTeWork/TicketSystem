@@ -5,13 +5,17 @@ from uuid import UUID
 from bafser import (
     Constants,
     JsonObj,
+    JsonOpt,
     PublicError,
+    RequestPolicy,
     TJson,
+    UD,
     doc_api,
     get_datetime_utc,
     get_json_values_from_req,
     jsonify_list,
     protected_route,
+    request_policy,
     response_msg,
     response_not_found,
 )
@@ -25,6 +29,7 @@ from data.event import Event
 from data.request_operation import RequestOperation
 from data.ticket import Ticket, TicketData, TicketPageData, TicketPageJson, TicketStatsData
 from data.ticket_checkin import TicketCheckin
+from data.ticket_purchase import TicketPurchaseData, get_ticket_purchase
 from data.ticket_type import TicketType
 from data.user import User
 from utils import access_required_by_eventId
@@ -48,7 +53,12 @@ class NewTicketJson(TicketDetailsJson):
     allowOverLimit: bool = JsonObj.field(default=False)
 
 
-class UpdateTicketJson(TicketDetailsJson):
+class UpdateTicketJson(JsonObj):
+    typeId: JsonOpt[int] = JsonObj.field(min_value=1)
+    personName: str = JsonObj.field(max_length=256)
+    personLink: str = JsonObj.field(max_length=256)
+    promocode: JsonOpt[str] = JsonObj.field(max_length=64)
+    price: JsonOpt[int | None] = JsonObj.field(min_value=0, max_value=Constants.INT32_MAX)
     allowOverLimit: bool = JsonObj.field(default=False)
 
 
@@ -97,6 +107,20 @@ def tickets(eventId: int):
 def tickets_page(eventId: int):
     params = TicketPageJson.get_from_req()
     return jsonify(Ticket.page_for_event(eventId, params))
+
+
+@bp.get("/api/tickets/<int:ticketId>/purchase")
+@doc_api(res=TicketPurchaseData | None, desc="Сведения о покупке билета")
+@request_policy(RequestPolicy(log_body=False, log_query=False))
+@protected_route(perms=Operations.page_events)
+def ticket_purchase(ticketId: int):
+    user = User.current
+    ticket = Ticket.get(ticketId, db_sess=user.db_sess)
+    if ticket is None:
+        abort(404)
+    if not user.has_access(ticket.eventId):
+        abort(403)
+    return jsonify(get_ticket_purchase(ticket))
 
 
 @bp.post("/api/tickets")
@@ -212,17 +236,21 @@ def update_ticket(ticketId: int):
     ticket = Ticket.get(ticketId, for_update=True)
     if event is None or ticket is None:
         return response_not_found("ticket", ticketId)
-    ttype = TicketType.get(data.typeId, includeDeleted=True, for_update=True)
+    type_id = UD(data.typeId, ticket.typeId)
+    promocode = UD(data.promocode, ticket.promocode)
+    price = UD(data.price, ticket.price)
+    ticket.check_financial_terms(type_id, promocode, price)
+    ttype = TicketType.get(type_id, includeDeleted=True, for_update=True)
     if ttype is None:
-        return response_not_found("ticketType", data.typeId)
+        return response_not_found("ticketType", type_id)
     if ttype.eventId != ticket.eventId:
-        raise PublicError(f"TicketType with 'typeId={data.typeId}' is for another event")
+        raise PublicError(f"TicketType with 'typeId={type_id}' is for another event")
     ttype.refresh_current_relations(event)
-    if data.typeId != ticket.typeId:
+    if type_id != ticket.typeId:
         if not ttype.available:
             raise PublicError("Разновидность недоступна для выдачи", code="variant_unavailable", status=409)
         check_quota(event, ttype, data.allowOverLimit)
-    ticket.update(user, data.typeId, data.personName, data.personLink, data.promocode, data.price)
+    ticket.update(user, type_id, data.personName, data.personLink, promocode, price)
     session.commit()
     return ticket.get_dict()
 

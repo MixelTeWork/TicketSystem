@@ -4,6 +4,7 @@ from bafser import TablesBase
 class Tables(TablesBase):
     BackgroundJob = "BackgroundJob"
     BugReport = "BugReport"
+    DeliveryPart = "DeliveryPart"
     Event = "Event"
     EventDay = "EventDay"
     Font = "Font"

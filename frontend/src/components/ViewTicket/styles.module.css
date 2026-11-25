@@ -30,3 +30,35 @@
 	height: auto;
 	margin-bottom: 12px;
 }
+
+.purchase {
+	margin-top: 16px;
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+	overflow-wrap: anywhere;
+}
+
+.purchase dl {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: 8px 16px;
+}
+
+.purchase dt {
+	color: var(--muted);
+}
+
+.purchase dd {
+	margin: 0;
+}
+
+@media (max-width: 480px) {
+	.purchase dl {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 4px;
+	}
+
+	.purchase dd {
+		margin-bottom: 8px;
+	}
+}

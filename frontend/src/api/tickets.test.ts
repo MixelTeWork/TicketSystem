@@ -16,7 +16,7 @@ test("retains historical unknown times and actors", () =>
 	expect(ticket.checkins[0].checkedAt).toBeNull();
 	expect(ticket.checkins[0].checkedBy).toBeNull();
 });
-test.each(["typeDeleted", "checkins", "dayOffsets", "validDates", "merchIssuedAt", "merchIssuedById", "merchIssuedBy"])("rejects a missing required %s instead of inventing a value", field =>
+test.each(["onlinePurchase", "typeDeleted", "checkins", "dayOffsets", "validDates", "merchIssuedAt", "merchIssuedById", "merchIssuedBy"])("rejects a missing required %s instead of inventing a value", field =>
 {
 	const response = ticketResponseFixture();
 	Reflect.deleteProperty(response, field);

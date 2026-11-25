@@ -5,6 +5,7 @@ import { fetchJsonPost } from "../utils/fetch";
 import { queryListAddItem, queryListDeleteItem, queryListUpdateItem, queryInvalidate, itemQuery, type ItemId } from "../utils/query";
 import { stdMutation, stdMutationNoRes } from "../utils/mutations";
 import { ApiError } from "./dataTypes";
+import { queryKeyTicketPurchase } from "./ticketPurchases";
 
 const url = "/api/tickets";
 export const queryKey = (id: ItemId) => ["tickets", `${id}`];
@@ -61,7 +62,7 @@ export function useTicketPage(eventId: ItemId, filters: TicketFilters, page: num
 
 export function parseTicketResponse(responseTicket: ResponseTicket): Ticket
 {
-	if (!responseTicket || typeof responseTicket.typeDeleted != "boolean" || !Array.isArray(responseTicket.checkins) || !Array.isArray(responseTicket.dayOffsets) || !Array.isArray(responseTicket.validDates) || responseTicket.dayOffsets.some(day => !Number.isInteger(day) || day < 0) || responseTicket.validDates.some(day => !isCalendarDate(day)) || !(responseTicket.merchIssuedAt === null || typeof responseTicket.merchIssuedAt == "string") || !(responseTicket.merchIssuedById === null || Number.isInteger(responseTicket.merchIssuedById)) || !(responseTicket.merchIssuedBy === null || typeof responseTicket.merchIssuedBy == "string"))
+	if (!responseTicket || typeof responseTicket.onlinePurchase != "boolean" || typeof responseTicket.typeDeleted != "boolean" || !Array.isArray(responseTicket.checkins) || !Array.isArray(responseTicket.dayOffsets) || !Array.isArray(responseTicket.validDates) || responseTicket.dayOffsets.some(day => !Number.isInteger(day) || day < 0) || responseTicket.validDates.some(day => !isCalendarDate(day)) || !(responseTicket.merchIssuedAt === null || typeof responseTicket.merchIssuedAt == "string") || !(responseTicket.merchIssuedById === null || Number.isInteger(responseTicket.merchIssuedById)) || !(responseTicket.merchIssuedBy === null || typeof responseTicket.merchIssuedBy == "string"))
 		throw new ApiError("Некорректный ответ билета");
 	return { ...responseTicket, createdDate: parseUtcDate(responseTicket.createdDate), checkins: responseTicket.checkins.map(parseCheckinResponse), merchIssuedAt: responseTicket.merchIssuedAt === null ? null : parseUtcDate(responseTicket.merchIssuedAt) };
 }
@@ -85,7 +86,7 @@ export const useTicketStats = itemQuery<TicketStats[], TicketStats[]>(queryKeySt
 export function updateTicketCache(client: QueryClient, ticket: Ticket)
 {
 	queryListUpdateItem(client, queryKey(ticket.eventId), ticket);
-	return Promise.all([queryInvalidate(client, queryKeyStats(ticket.eventId)), queryInvalidate(client, queryKeyPages(ticket.eventId), false)]);
+	return Promise.all([queryInvalidate(client, queryKeyStats(ticket.eventId)), queryInvalidate(client, queryKeyPages(ticket.eventId), false), queryInvalidate(client, queryKeyTicketPurchase(ticket.id), false)]);
 }
 export const useMutationNewTicket = stdMutation<NewTicketData, ResponseTicket, Ticket>(url, (client, data) =>
 {
@@ -101,6 +102,8 @@ export function useMutationDeleteTicket(eventId: ItemId, onSuccess?: (id: ItemId
 	const useDelete = stdMutationNoRes<ItemId>(id => `${url}/${id}`, (client, id) =>
 	{
 		queryListDeleteItem(client, queryKey(eventId), id);
+		void client.cancelQueries({ queryKey: queryKeyTicketPurchase(id) });
+		client.removeQueries({ queryKey: queryKeyTicketPurchase(id) });
 		return Promise.all([queryInvalidate(client, queryKeyStats(eventId)), queryInvalidate(client, queryKeyPages(eventId), false), queryInvalidate(client, ["events"])]);
 	}, () => undefined, "DELETE");
 	return useDelete(onSuccess);
@@ -108,14 +111,14 @@ export function useMutationDeleteTicket(eventId: ItemId, onSuccess?: (id: ItemId
 
 export interface UpdateTicketData
 {
-	typeId: number;
+	typeId?: number;
 	personName: string;
 	personLink: string;
-	promocode: string;
+	promocode?: string;
 	price?: number | null;
 	allowOverLimit?: boolean;
 }
-export interface NewTicketData extends UpdateTicketData { eventId: number; code: string; requestId: string; }
+export interface NewTicketData extends UpdateTicketData { eventId: number; typeId: number; promocode: string; code: string; requestId: string; }
 interface UpdateTicketParams { ticketId: ItemId; data: UpdateTicketData; }
 
 type ScanResult<TTicket, TCheckin, TSuccessCheckin = TCheckin> =
@@ -137,6 +140,7 @@ export interface Ticket
 	code: string,
 	type: string,
 	typeDeleted: boolean,
+	onlinePurchase: boolean,
 	typeId: number,
 	eventId: number,
 	createdDate: Date,

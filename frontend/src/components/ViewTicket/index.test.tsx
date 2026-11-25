@@ -72,11 +72,93 @@ test("keeps the designed viewer and switches away from a previous plain ticket",
 {
 	const { client, view, form } = setup(null);
 	await screen.findByRole("button", { name: "Сохранить PNG" });
-	client.setQueryData(["ticket_type", "10"], ticketTypeFixture({ id: 10, imageId: 42 }));
+	client.setQueryData(["ticket_type", "10"], ticketTypeFixture({ id: 10, imageId: 42, pattern: { width: 500, height: 300, objects: [] } }));
 	view.rerender(form({ ...ticket, id: 2, typeId: 10, code: "DESIGN-2" }));
 	expect(await screen.findByText("Макет DESIGN-2")).toBeTruthy();
 	expect(screen.queryByText(/макет не задан/)).toBeNull();
 	expect(screen.queryByAltText("Билет QR-1")).toBeNull();
 	view.rerender(form(null));
 	await waitFor(() => expect(document.querySelectorAll('[data-popup-open="true"]')).toHaveLength(0));
+});
+
+test.each([false, true])("shows protected purchase details outside the PNG for a designed ticket: %s", async designed =>
+{
+	const details = { orderRef: "ORDER-1", buyerEmail: "buyer@example.org", bankOrderId: "BANK-SECRET", bankPosition: 2, basePrice: 1000, discountAmount: 200, finalPrice: 800, promoCode: "ONLINE-SALE" };
+	const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(details)));
+	vi.stubGlobal("fetch", fetchMock);
+	const { client, view, form } = setup(null);
+	await act(async () =>
+	{
+		client.setQueryData(["user"], { auth: true, id: 1, roles: ["manager"], operations: ["page_events"] });
+		if (designed) client.setQueryData(["ticket_type", "9"], ticketTypeFixture({ id: 9, imageId: 42, pattern: { width: 500, height: 300, objects: [] } }));
+	});
+	view.rerender(form({ ...ticket, onlinePurchase: true }));
+	expect(await screen.findByText(details.buyerEmail)).toBeTruthy();
+	expect(screen.getByText(details.bankOrderId)).toBeTruthy();
+	expect(screen.getByText("Куплен со скидкой")).toBeTruthy();
+	expect(screen.getByText("200 ₽ от 1000 ₽")).toBeTruthy();
+	expect(fetchMock).toHaveBeenCalledWith(`/api/tickets/${ticket.id}/purchase`, expect.objectContaining({ method: "GET" }));
+	if (!designed)
+	{
+		await screen.findByRole("button", { name: "Сохранить PNG" });
+		for (const [element] of mocks.render.mock.calls)
+		{
+			expect(element.textContent).not.toContain(details.buyerEmail);
+			expect(element.textContent).not.toContain(details.bankOrderId);
+			expect(element.textContent).not.toContain("Куплен со скидкой");
+		}
+	}
+	view.rerender(form(null));
+	await waitFor(() => expect(screen.queryByText(details.buyerEmail)).toBeNull());
+});
+
+test("purchase failure keeps the ticket and its QR usable", async () =>
+{
+	vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ msg: "Сведения о покупке недоступны", code: "purchase_data_unavailable" }), { status: 409 })));
+	const { client, view, form } = setup(null);
+	await act(async () => { client.setQueryData(["user"], { auth: true, operations: ["page_events"] }); });
+	view.rerender(form({ ...ticket, onlinePurchase: true }));
+	expect(await screen.findByText("Сведения о покупке недоступны")).toBeTruthy();
+	expect(await screen.findByRole("button", { name: "Сохранить PNG" })).toBeTruthy();
+	expect(screen.getByText("Посетитель: Гость")).toBeTruthy();
+});
+
+test("a historical promo string alone does not mark an online ticket as discounted", async () =>
+{
+	const details = { orderRef: "ORDER-1", buyerEmail: "buyer@example.org", bankOrderId: "BANK-1", bankPosition: 1, basePrice: 1000, discountAmount: 0, finalPrice: 1000, promoCode: null };
+	vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(details))));
+	const { client, view, form } = setup(null);
+	await act(async () => { client.setQueryData(["user"], { auth: true, operations: ["page_events"] }); });
+	view.rerender(form({ ...ticket, onlinePurchase: true, promocode: "LEGACY" }));
+	await screen.findByText(details.buyerEmail);
+	expect(screen.queryByText("Куплен со скидкой")).toBeNull();
+});
+
+test("archived ticket types use the standard QR preview without requesting an archived design", async () =>
+{
+	const fetchMock = vi.fn();
+	vi.stubGlobal("fetch", fetchMock);
+	const { view, form } = setup(null);
+	view.rerender(form({ ...ticket, typeDeleted: true }));
+	expect(await screen.findByRole("button", { name: "Сохранить PNG" })).toBeTruthy();
+	expect(mocks.viewer).not.toHaveBeenCalled();
+	expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test("a missing ticket design falls back to a standard QR preview", async () =>
+{
+	vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ msg: "Не найдено" }), { status: 404 })));
+	setup(undefined);
+	expect(await screen.findByRole("button", { name: "Сохранить PNG" })).toBeTruthy();
+	expect(mocks.viewer).not.toHaveBeenCalled();
+});
+
+test("the designed preview offers a standard QR fallback when its resources are unavailable", async () =>
+{
+	const { client, view, form } = setup(null);
+	await act(async () => { client.setQueryData(["ticket_type", "10"], ticketTypeFixture({ id: 10, imageId: 42, pattern: { width: 500, height: 300, objects: [] } })); });
+	view.rerender(form({ ...ticket, id: 2, typeId: 10, code: "DESIGN-2" }));
+	fireEvent.click(await screen.findByRole("button", { name: "Показать билет с QR-кодом" }));
+	expect(await screen.findByRole("button", { name: "Сохранить PNG" })).toBeTruthy();
+	expect(screen.queryByText("Макет DESIGN-2")).toBeNull();
 });

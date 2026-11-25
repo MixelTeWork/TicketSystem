@@ -3,8 +3,8 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
-from datetime import datetime
-from typing import ClassVar, Literal, TypedDict
+from datetime import datetime, timezone
+from typing import ClassVar, Literal, TypedDict, cast
 
 from bafser import Constants, IdMixin, Log, PublicError, SqlAlchemyBase, get_datetime_utc, get_db_session
 from sqlalchemy import BINARY, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, LargeBinary, String, UniqueConstraint, event, or_, select
@@ -15,7 +15,7 @@ from data._roles import Roles
 from data._tables import Tables
 from data.event import Event
 from data.user import User
-from utils.dates import as_utc_naive
+from utils.dates import as_moscow, as_utc_naive
 
 PromoKind = Literal["percent", "fixed"]
 _CODE_PATTERN = re.compile(r"[A-Za-zА-Яа-яЁё0-9_-]{1,64}\Z")
@@ -25,6 +25,19 @@ class PromoUsage(TypedDict):
     paid: int
     held: int
     remaining: int
+
+
+class PromoCodeData(TypedDict):
+    id: int
+    eventId: int
+    code: str
+    kind: PromoKind
+    value: int
+    maxUses: int
+    expiresAt: str
+    enabled: bool
+    version: int
+    usage: PromoUsage
 
 
 def normalize_promo_code(value: str) -> tuple[str, str, bytes]:
@@ -73,6 +86,20 @@ class PromoCode(SqlAlchemyBase, IdMixin):
             raise PublicError("Некорректный лимит использований промокода")
 
     @staticmethod
+    def _normalize_expiry(value: datetime) -> datetime:
+        """Keep deadlines portable to SQL and the Moscow editor; naive inputs are UTC."""
+        message = "Срок действия промокода должен быть между 1000 и 9999 годами по UTC и МСК"
+        try:
+            expiry = as_utc_naive(value)
+            as_moscow(expiry)
+        except (OverflowError, ValueError):
+            raise PublicError(message, status=400) from None
+        if expiry.year < 1000:
+            raise PublicError(message, status=400)
+        # Floor fractions before persistence so DATETIME(0) cannot extend the deadline.
+        return expiry.replace(microsecond=0)
+
+    @staticmethod
     def _check_actor(actor: User, event: Event) -> Session:
         event.require_for_update()
         if actor.get_session() is not event.get_session():
@@ -84,10 +111,34 @@ class PromoCode(SqlAlchemyBase, IdMixin):
         return event.db_sess
 
     @staticmethod
+    def all_for_event(actor: User, event: Event) -> list[PromoCode]:
+        """Load all settings, including expired/disabled codes, for current usage reads."""
+        session = PromoCode._check_actor(actor, event)
+        return PromoCode.query(for_update=True, db_sess=session).filter_by(eventId=event.id).order_by(PromoCode.id).all()
+
+    def get_dict(self, usage: PromoUsage | None = None) -> PromoCodeData:
+        """Expose editable terms and counts without historical aliases or binary hashes."""
+        if usage is None:
+            raise ValueError("Current promo usage is required for serialization")
+        return {
+            "id": self.id,
+            "eventId": self.eventId,
+            "code": self.code,
+            "kind": cast(PromoKind, self.kind),
+            "value": self.value,
+            "maxUses": self.maxUses,
+            "expiresAt": as_utc_naive(self.expiresAt).replace(tzinfo=timezone.utc).isoformat(),
+            "enabled": self.enabled,
+            "version": self.version,
+            "usage": usage,
+        }
+
+    @staticmethod
     def add(actor: User, event: Event, code: str, kind: PromoKind, value: int, maxUses: int, expiresAt: datetime) -> PromoCode:
         """Stage settings and their permanent name claim under the caller's Event lock."""
         session = PromoCode._check_actor(actor, event)
         PromoCode._validate_terms(kind, value, maxUses)
+        expiry = PromoCode._normalize_expiry(expiresAt)
         display, normalized, digest = normalize_promo_code(code)
         promo = PromoCode(
             eventId=event.id,
@@ -97,7 +148,7 @@ class PromoCode(SqlAlchemyBase, IdMixin):
             kind=kind,
             value=value,
             maxUses=maxUses,
-            expiresAt=as_utc_naive(expiresAt),
+            expiresAt=expiry,
             createdAt=as_utc_naive(get_datetime_utc()),
         )
         session.add(promo)
@@ -147,14 +198,13 @@ class PromoCode(SqlAlchemyBase, IdMixin):
         if self.eventId != event.id or self.get_session() is not session:
             raise ValueError("Promo belongs to another Event/session")
         self._validate_terms(kind, value, maxUses)
+        expiry = self._normalize_expiry(expiresAt)
 
         usage = self.usage(event)
         if maxUses < usage["paid"] + usage["held"]:
             raise PublicError("Лимит меньше оплаченных и удерживаемых использований", code="promo_limit_in_use", status=409)
 
         display, normalized, digest = normalize_promo_code(code)
-        expiry = as_utc_naive(expiresAt)
-
         new_values = (display, normalized, digest, kind, value, maxUses, expiry, enabled)
         if new_values == (self.code, self.normalizedCode, self.codeHash, self.kind, self.value, self.maxUses, self.expiresAt, self.enabled):
             return

@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+import builtins
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import subprocess
+import sys
+from types import ModuleType
+
+import pytest
+
+from scripts.sales_worker import main
+
+
+@pytest.mark.parametrize("command", [[], ["run"], ["list"], ["retry"], ["order"], ["reconcile"], ["delivery"]])
+def test_help_exits_before_importing_application_or_reading_secrets(monkeypatch, capsys, command: list[str]):
+    original_import = builtins.__import__
+
+    def guarded_import(name, *args, **kwargs):
+        assert name != "main", "CLI help must not import the configured application"
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    with pytest.raises(SystemExit) as stopped:
+        main([*command, "--help"])
+    assert stopped.value.code == 0
+    assert "usage:" in capsys.readouterr().out
+
+
+def test_python_module_help_works_with_no_application_environment():
+    backend = Path(__file__).resolve().parents[2]
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.sales_worker", "--help"], cwd=backend,
+        env={"PYTHONPATH": str(backend)}, capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert all(command in result.stdout for command in ("run", "list", "retry", "order", "reconcile", "delivery"))
+    assert "Traceback" not in result.stderr
+
+
+def test_worker_cleanup_limit_matches_both_maintenance_consumers():
+    from data.sales_worker import WorkerConfig
+
+    assert WorkerConfig(cleanup_limit=10000).cleanup_limit == 10000
+    with pytest.raises(ValueError, match="Invalid sales worker limits"):
+        WorkerConfig(cleanup_limit=10001)
+
+
+@pytest.mark.parametrize("arguments", [["paid", "5"], ["retry", "5", "--force-paid"]])
+def test_cli_has_no_command_or_retry_option_to_declare_payment_paid(monkeypatch, arguments: list[str]):
+    original_import = builtins.__import__
+
+    def guarded_import(name, *args, **kwargs):
+        assert name != "main", "Invalid commands must fail before opening the application"
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    with pytest.raises(SystemExit) as stopped:
+        main(arguments)
+    assert stopped.value.code == 2
+
+
+@pytest.mark.parametrize("arguments,expected_call,result", [
+    (["run"], ("run", 5, 1, 9), {"processed": 2, "busy": False}),
+    (["run", "--budget-seconds", "3"], ("run", 3, 1, 9), {"processed": 2, "busy": False}),
+    (["run", "--max-jobs", "2"], ("run", 5, 2, 9), {"processed": 2, "busy": False}),
+    (["run", "--budget-seconds", "12.5", "--max-jobs", "3"], ("run", 12.5, 3, 9), {"processed": 2, "busy": False}),
+    (["list", "--all", "--limit", "7"], ("list", 7, False), [{"id": 7, "errorCode": "bank_timeout"}]),
+    (["retry", "7"], ("retry", 7), {"queued": True}),
+    (["order", "9"], ("order", 9), {"id": 9, "paymentState": "unknown"}),
+    (["reconcile", "9"], ("reconcile", 9), {"confirmed": False}),
+    (["delivery", "9"], ("delivery", 9, False), {"queued": True}),
+    (["delivery", "9", "--resend"], ("delivery", 9, True), {"queued": True}),
+])
+def test_cli_dispatches_inside_the_runtime_context_without_running_setup(
+    monkeypatch, capsys, arguments: list[str], expected_call: tuple, result,
+):
+    from dataclasses import dataclass
+
+    import data.order_delivery as delivery
+    import data.payment_commands as payments
+    import data.sales_worker as worker
+    from data.sales_worker import WorkerConfig
+    import utils.sales_gateway as gateways
+
+    calls = []
+    entered = {"active": False}
+    gateway = object()
+
+    class Application:
+        config = {"SALES_WORKER_CONFIG": WorkerConfig(budget_seconds=5, max_jobs=1, lease_seconds=20, max_attempts=9)}
+
+        @contextmanager
+        def app_context(self):
+            assert not entered["active"]
+            entered["active"] = True
+            try:
+                yield
+            finally:
+                entered["active"] = False
+
+    @dataclass
+    class Report:
+        processed: int = 2
+        busy: bool = False
+
+    def run(*, config):
+        assert entered["active"]
+        calls.append(("run", config.budget_seconds, config.max_jobs, config.max_attempts))
+        return Report()
+
+    def list_jobs(*, limit, problem_only):
+        assert entered["active"]
+        calls.append(("list", limit, problem_only))
+        return [{"id": 7, "errorCode": "bank_timeout"}]
+
+    def retry_job(identifier):
+        assert entered["active"]
+        calls.append(("retry", identifier))
+        return True
+
+    def inspect_order(identifier):
+        assert entered["active"]
+        calls.append(("order", identifier))
+        return {"id": identifier, "paymentState": "unknown"}
+
+    def get_gateway():
+        assert entered["active"]
+        return gateway
+
+    def reconcile_order_payment(identifier, *, gateway):
+        assert entered["active"] and gateway is gateways.get_sales_gateway()
+        calls.append(("reconcile", identifier))
+        return False
+
+    def retry_order_delivery(identifier, *, resend_sent):
+        assert entered["active"]
+        calls.append(("delivery", identifier, resend_sent))
+        return True
+
+    runtime = ModuleType("main")
+    runtime.app = Application()
+    monkeypatch.setitem(sys.modules, "main", runtime)
+    monkeypatch.setattr(worker, "run_worker", run)
+    monkeypatch.setattr(worker, "list_jobs", list_jobs)
+    monkeypatch.setattr(worker, "retry_job", retry_job)
+    monkeypatch.setattr(worker, "inspect_order", inspect_order)
+    monkeypatch.setattr(gateways, "get_sales_gateway", get_gateway)
+    monkeypatch.setattr(payments, "reconcile_order_payment", reconcile_order_payment)
+    monkeypatch.setattr(delivery, "retry_order_delivery", retry_order_delivery)
+    capsys.readouterr()
+
+    assert main(arguments) == 0
+    assert calls == [expected_call] and not entered["active"]
+    assert json.loads(capsys.readouterr().out) == result

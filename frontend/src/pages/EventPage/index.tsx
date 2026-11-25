@@ -16,6 +16,7 @@ import Icon from "../../components/Icon";
 import { CopyLink, DataTable, EmptyState, PageHeading, Section } from "../../components/Page";
 import PopupConfirmDeletion from "../../components/PopupConfirmDeletion";
 import PopupQrCode from "../../components/PopupQrCode";
+import PromoCodes from "../../components/PromoCodes";
 import Spinner from "../../components/Spinner";
 import TicketTypeEditor from "../../components/TicketEditor";
 import ViewTicket from "../../components/ViewTicket";
@@ -46,6 +47,7 @@ export default function EventPage()
 	const canStaffEdit = useHasPermission("change_staff_event");
 	const canDelete = useHasPermission("delete_event");
 	const canScan = useHasPermission("scan_tickets");
+	const canPromoCodes = useHasPermission("get_promo_codes");
 	const event = useEvent(eventId);
 	const ticketTypes = useTicketTypes(eventId);
 	const staff = useStaffEvent(eventId, { enabled: canStaff });
@@ -85,6 +87,7 @@ export default function EventPage()
 					</tbody></DataTable>}
 				</Section>}
 			</div>
+			{canPromoCodes && <PromoCodes key={eventId} eventId={eventId} />}
 			{canDelete && <div className="danger-zone"><button className="button button_danger" onClick={deleteFormOpen.setT}>Удалить мероприятие</button></div>}
 			<CreateTicketForm eventId={eventId} open={createFormOpen.v} close={createFormOpen.setF} setTicket={ticketOpen.set} />
 			<ViewTicket ticket={ticketOpen.v} event={event.data} close={() => ticketOpen.set(null)} />
