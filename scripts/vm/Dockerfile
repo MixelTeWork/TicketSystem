@@ -3,6 +3,7 @@ WORKDIR /frontend
 COPY frontend/package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
+COPY backend/resources/fonts/PTSans-Regular.ttf /backend/resources/fonts/PTSans-Regular.ttf
 ARG BUILD_COMMIT
 RUN BUILD_COMMIT="$BUILD_COMMIT" npm run build
 

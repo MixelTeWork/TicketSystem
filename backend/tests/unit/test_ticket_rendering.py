@@ -170,13 +170,13 @@ def test_fingerprint_imports_no_imaging_or_orm_libraries(ticket, design, monkeyp
     assert len(ticket_render_fingerprint(ticket, design)) == 64
 
 
-@pytest.mark.parametrize("pattern", [None, {}, "{", {"objects": []}, {"objects": [{"type": "unknown"}]}])
+@pytest.mark.parametrize("pattern", [None, {}, "{", {"objects": [{"type": "unknown"}]}])
 def test_missing_or_malformed_design_uses_standard_ticket(ticket, design, pattern):
     assert png_size(render_ticket_png(ticket, replace(design, pattern=pattern)).png) == (1200, 700)
 
 
 @pytest.mark.parametrize("geometry", [
-    {"w": 0}, {"h": -10}, {"x": float("nan")}, {"x": float("inf")},
+    {"w": -1}, {"h": -10}, {"x": float("nan")}, {"x": float("inf")},
     {"w": 1_000_000},
 ])
 def test_structurally_invalid_qr_uses_standard_ticket_for_legacy_design(ticket, design, geometry):
@@ -194,6 +194,28 @@ def test_cosmetic_qr_problems_preserve_custom_design(ticket, design, geometry):
     assert png_size(render_ticket_png(ticket, changed).png) == (1280, 720)
     _, messages = preview_ticket_png(ticket, changed)
     assert messages
+
+
+@pytest.mark.parametrize("missing", ["all", "qr", "name", "code", "promo", "price", "zero_sized"])
+def test_missing_elements_preserve_custom_design_and_warn(ticket, design, missing):
+    if missing == "all":
+        objects = []
+    elif missing == "zero_sized":
+        objects = [dict(obj, w=0, h=0) for obj in design.pattern["objects"]]
+    else:
+        objects = [obj for obj in design.pattern["objects"] if obj["type"] != missing]
+    pattern = {**design.pattern, "objects": objects}
+    validate_ticket_pattern(pattern)
+    resources = replace(design, pattern=pattern)
+    rendered, messages = preview_ticket_png(ticket, resources)
+    assert png_size(rendered.png) == (1280, 720)
+    assert render_ticket_png(ticket, resources).png == rendered.png
+    assert messages and not any("стандартный" in message for message in messages)
+    if missing in ("all", "qr", "zero_sized"):
+        assert any("QR-код не размещён" in message for message in messages)
+    if missing in ("all", "zero_sized"):
+        with Image.open(BytesIO(rendered.png)) as image, Image.open(design.image_path) as original:
+            assert image.convert("RGB").tobytes() == original.convert("RGB").tobytes()
 
 
 def test_low_contrast_background_preserves_custom_design_and_warns_on_preview(ticket, design):
@@ -300,7 +322,7 @@ def test_preview_checks_glyphs_only_for_text_present_in_the_saved_design(ticket,
 
     preview, messages = preview_ticket_png(changed, resources)
 
-    assert messages == []
+    assert messages == ["Не размещены: имя посетителя, номер билета, промокод, цена. Эти данные не будут напечатаны на билете."]
     assert preview.png == render_ticket_png(changed, resources).png
 
 

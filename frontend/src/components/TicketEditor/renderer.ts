@@ -1,6 +1,7 @@
 import type { Ticket } from "../../api/tickets";
 import type { TicketPattern, EditorRenderState } from "./types";
 import { unwrapRect } from "./geometry";
+import { fallbackFontFamily } from "./font";
 
 export function drawTicket(ctx: CanvasRenderingContext2D, image: HTMLImageElement, pattern: TicketPattern, qr: HTMLImageElement | null, ticket: Ticket | null, state: EditorRenderState)
 {
@@ -12,7 +13,7 @@ export function drawTicket(ctx: CanvasRenderingContext2D, image: HTMLImageElemen
 	ctx.drawImage(image, 0, 0);
 
 	const texts = {
-		name: ticket?.personName ?? "Иванов Иван Иванович 太阳",
+		name: ticket?.personName ?? "Лёша (Alex_7)",
 		promo: ticket?.promocode ?? "Неутомимый",
 		code: ticket?.code ?? "23-31224-34-07-4321",
 		price: ticket ? `${ticket.price ?? ""}` : "1200",
@@ -32,7 +33,7 @@ export function drawTicket(ctx: CanvasRenderingContext2D, image: HTMLImageElemen
 		}
 		else if (obj.type == "name" || obj.type == "promo" || obj.type == "code" || obj.type == "price")
 		{
-			const font = obj.f < 0 ? "Arial" : `font_${obj.f}, Arial`;
+			const font = obj.f < 0 ? `"${fallbackFontFamily}"` : `font_${obj.f}, "${fallbackFontFamily}"`;
 			ctx.font = `${obj.h}px ${font}`;
 			ctx.fillText(texts[obj.type], obj.x, obj.y + obj.h * 0.8, obj.w);
 		}

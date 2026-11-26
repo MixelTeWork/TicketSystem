@@ -119,6 +119,19 @@ def test_invalid_design_does_not_replace_image_or_create_a_file(design: DesignCo
     assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
 
 
+@pytest.mark.parametrize("objects", [[], [{"type": "name", "x": 0, "y": 0, "w": 0, "h": 0, "c": "#000", "f": -1}]])
+def test_absent_elements_can_be_saved_without_replacing_the_background(design: DesignContext, db_session: Session, objects):
+    from data.ticket_type import TicketType
+
+    client, variant_id, image_id, _ = design
+    pattern = {"width": 10, "height": 20, "objects": objects}
+    response = client.post(f"/api/ticket_types/{variant_id}", json={"img": None, "pattern": pattern})
+    assert response.status_code == 200, response.get_json()
+    db_session.rollback()
+    variant = TicketType.get(variant_id, db_sess=db_session)
+    assert variant.pattern == pattern and variant.imageId == image_id
+
+
 def test_preview_is_an_ephemeral_sample_and_never_issues_a_ticket(design: DesignContext, db_session: Session):
     from bafser import Log
     from data.ticket import Ticket

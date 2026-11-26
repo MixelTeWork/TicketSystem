@@ -27,6 +27,8 @@ export class TicketEditor
 	private listenerResize = () => this.draw();
 	private listenerKeydown = (event: KeyboardEvent) =>
 	{
+		const popup = Array.from(document.querySelectorAll('[data-popup-open="true"]')).at(-1);
+		if (popup && !popup.contains(this.canvas)) return;
 		if (event.key == "Delete" && this.interaction?.deleteSelectedObj()) this.draw();
 	};
 	private listenerMouseDown = (event: MouseEvent) => { if (this.interaction?.mouseDown(event.offsetX, event.offsetY, event.button)) this.draw(); };
@@ -39,7 +41,7 @@ export class TicketEditor
 		if (this.interaction?.wheel(event.offsetX, event.offsetY, event.deltaY)) this.draw();
 	};
 
-	constructor(private viewMode = false) {}
+	constructor(private viewMode = false) { }
 
 	public static renderQRCode = renderQRCode;
 	public get error() { return this.resources.error; }

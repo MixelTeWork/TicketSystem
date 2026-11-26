@@ -173,7 +173,7 @@ def _normalize_pattern(pattern: Mapping[str, object] | str | None, limits: Rende
         if not isinstance(pattern, Mapping):
             return None
         objects = pattern.get("objects")
-        if not isinstance(objects, (list, tuple)) or not 1 <= len(objects) <= limits.max_objects:
+        if not isinstance(objects, (list, tuple)) or len(objects) > limits.max_objects:
             return None
         result = []
         for obj in objects:
@@ -183,15 +183,18 @@ def _normalize_pattern(pattern: Mapping[str, object] | str | None, limits: Rende
             if any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
                 return None
             x, y, width, height = map(float, values)
-            if max(abs(x), abs(y), width, height) > limits.max_image_dimension or width <= 0 or height <= 0:
+            if max(abs(x), abs(y), width, height) > limits.max_image_dimension or width < 0 or height < 0:
                 return None
             if width * height > limits.max_image_pixels or obj["type"] in TEXT_TYPES and height > limits.max_font_size:
                 return None
             font = obj.get("f", -1)
             if type(font) is not int or font < -1 or font > 2_147_483_647:
                 return None
-            result.append(_Object(obj["type"], x, y, width, height, _color(obj.get("c")), font))
-        if sum(obj.type == "qr" for obj in result) != 1:
+            color = _color(obj.get("c"))
+            # The editor keeps zero-sized placeholders for elements not placed yet.
+            if width > 0 and height > 0:
+                result.append(_Object(obj["type"], x, y, width, height, color, font))
+        if sum(obj.type == "qr" for obj in result) > 1:
             return None
         if len({obj.font for obj in result if obj.type in TEXT_TYPES and obj.font >= 0}) > limits.max_fonts:
             return None
@@ -201,7 +204,7 @@ def _normalize_pattern(pattern: Mapping[str, object] | str | None, limits: Rende
 
 
 def validate_ticket_pattern(pattern: object, *, limits: RenderLimits = RenderLimits()) -> None:
-    """Validate stored drawing instructions; placement and contrast are warnings."""
+    """Validate safe drawing instructions; missing elements and placement only warn."""
     try:
         if not isinstance(pattern, Mapping) or len(json.dumps(pattern, ensure_ascii=True, allow_nan=False)) > limits.max_pattern_chars:
             raise ValueError("Invalid pattern")
@@ -293,7 +296,11 @@ def _read_file(path: str | Path | None, roots: tuple[str | Path, ...], extension
 def _snapshot(ticket: TicketRenderData, resources: TicketRenderResources, limits: RenderLimits) -> _Snapshot:
     _validate_ticket(ticket, limits)
     objects = _normalize_pattern(resources.pattern, limits)
-    image = _read_file(resources.image_path, resources.allowed_roots, IMAGE_EXTENSIONS, limits.max_image_bytes) if objects else _FileData("unused")
+    image = (
+        _read_file(resources.image_path, resources.allowed_roots, IMAGE_EXTENSIONS, limits.max_image_bytes)
+        if objects is not None
+        else _FileData("unused")
+    )
     fallback_path = resources.fallback_font_path if resources.fallback_font_path is not None else FALLBACK_FONT_PATH
     fallback_roots = resources.allowed_roots if resources.fallback_font_path is not None else (FALLBACK_FONT_PATH.parent,)
     fallback = _read_file(fallback_path, fallback_roots, FONT_EXTENSIONS, limits.max_font_bytes)
@@ -310,7 +317,7 @@ def _snapshot(ticket: TicketRenderData, resources: TicketRenderResources, limits
     document = {
         "version": RENDERER_VERSION,
         "ticket": asdict(ticket),
-        "objects": [asdict(obj) for obj in objects] if objects else None,
+        "objects": [asdict(obj) for obj in objects] if objects is not None else None,
         "image": (image.status, image.digest),
         "fonts": {key: (value.status, value.digest) for key, value in fonts.items()},
         "fallback": (fallback.status, fallback.digest),
@@ -724,8 +731,15 @@ def preview_ticket_png(ticket: TicketRenderData, resources: TicketRenderResource
             objects = batch._standard_objects()
         else:
             objects = snapshot.objects
-            if not batch._qr_safe(background, snapshot.objects, batch._qr_matrix(ticket.code)):
+            placed = {obj.type for obj in objects}
+            if "qr" not in placed:
+                messages.append("QR-код не размещён. Билет нельзя будет проверить сканером.")
+            elif not batch._qr_safe(background, objects, batch._qr_matrix(ticket.code)):
                 messages.append("Проверьте размер, положение и контраст QR-кода. Сделайте пробное сканирование с телефона.")
+            labels = (("name", "имя посетителя"), ("code", "номер билета"), ("promo", "промокод"), ("price", "цена"))
+            missing = [label for kind, label in labels if kind not in placed]
+            if missing:
+                messages.append("Не размещены: " + ", ".join(missing) + ". Эти данные не будут напечатаны на билете.")
             if any(obj.x < 0 or obj.y < 0 or obj.x + obj.w > background.width or obj.y + obj.h > background.height for obj in snapshot.objects):
                 messages.append("Часть элементов выходит за границы билета. Макет сохранён без изменения координат.")
         font_warning = batch._font_warning(_ticket_texts(ticket), objects, snapshot)

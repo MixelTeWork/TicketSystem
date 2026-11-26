@@ -250,7 +250,7 @@ def ticket_type_preview(typeId: int):
     sample = TicketRenderData(
         ticket_id=1,
         code="000-000000-0-00-0000",
-        person_name="Образец: Александра Константинопольская — Alexandra Example — 太阳",
+        person_name="Лёша (Alex_7)",
         promocode="ПРИМЕР2026",
         price=ttype.price,
         event_name=ttype.event.name,

@@ -55,7 +55,7 @@ export function Inspector({ editor, fonts }: InspectorProps)
 				<label className={styles.fontInput}>
 					<span>Шрифт:</span>
 					<select value={obj.v?.f ?? -1} onChange={e => editor.inspectorInput("f", Number(e.target.value))}>
-						<option value={-1}>Arial</option>
+						<option value={-1}>PT Sans (стандартный)</option>
 						{fonts.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
 					</select>
 				</label>

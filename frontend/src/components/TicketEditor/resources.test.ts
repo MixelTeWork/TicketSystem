@@ -1,9 +1,14 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { EditorResources } from "./resources";
 import { normalizePattern } from "./pattern";
 
 const originalFonts = Object.getOwnPropertyDescriptor(document, "fonts");
+beforeEach(() =>
+{
+	Object.defineProperty(document, "fonts", { value: { add: vi.fn(), delete: vi.fn() }, configurable: true });
+	vi.stubGlobal("FontFace", vi.fn(function () { return { load: () => Promise.resolve() }; }));
+});
 afterEach(() =>
 {
 	vi.unstubAllGlobals();
@@ -91,6 +96,7 @@ test("font loading failures block export, allow retry, and ignore completion aft
 	Object.defineProperty(document, "fonts", { value: fontSet, configurable: true });
 	let finishLoad!: () => void;
 	const load = vi.fn()
+		.mockResolvedValueOnce(undefined) // The bundled fallback loads first.
 		.mockRejectedValueOnce(new Error("Font failed"))
 		.mockResolvedValueOnce(undefined)
 		.mockImplementationOnce(() => new Promise<void>(resolve => { finishLoad = resolve; }));
@@ -117,4 +123,25 @@ test("font loading failures block export, allow retry, and ignore completion aft
 	await Promise.resolve();
 	expect(changed).not.toHaveBeenCalled();
 	expect(resources.ready).toBe(false);
+});
+
+test("the bundled server fallback is loaded before export, including when every element uses a custom font", async () =>
+{
+	let finish!: () => void;
+	vi.stubGlobal("FontFace", vi.fn(function (family: string, source: string)
+	{
+		return { family, source, load: () => family == "Ticket PT Sans" ? new Promise<void>(resolve => { finish = resolve; }) : Promise.resolve() };
+	}));
+	const { resources, images } = setup();
+	resources.setFontTypes({ 1: "ttf" }, normalizePattern({ objects: [{ type: "name", f: 1 }] }));
+	resources.setImage(7);
+	images[0].dispatchEvent(new Event("load"));
+	resources.setQr("ticket", "#000");
+	await Promise.resolve();
+	expect(resources.loading).toBe(true);
+	expect(resources.ready).toBe(false);
+	finish();
+	await waitFor(() => expect(resources.ready).toBe(true));
+	expect(FontFace).toHaveBeenCalledWith("Ticket PT Sans", expect.stringContaining("PTSans-Regular.ttf"));
+	resources.reset();
 });

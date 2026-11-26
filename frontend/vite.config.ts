@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import autoprefixer from "autoprefixer";
 import browserslistToEsbuild from "browserslist-to-esbuild";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const configDirectory = new URL(".", import.meta.url);
 
@@ -33,6 +34,7 @@ export default defineConfig({
 	css: { postcss: { plugins: [autoprefixer()] } },
 	server: {
 		proxy: { "/api": "http://127.0.0.1:5001" },
+		fs: { allow: [fileURLToPath(configDirectory), fileURLToPath(new URL("../backend/resources/fonts/", configDirectory))] },
 	},
 	build: {
 		outDir: "build",

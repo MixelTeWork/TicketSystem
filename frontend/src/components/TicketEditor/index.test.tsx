@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { ticketTypeFixture } from "../../test/fixtures";
 import TicketTypeEditor from "./index";
@@ -8,11 +8,22 @@ import { TicketEditor } from "./editor";
 import type { UpdateTicketTypeData } from "../../api/ticketTypes";
 
 const clients: QueryClient[] = [];
-afterEach(() => { cleanup(); clients.splice(0).forEach(client => client.clear()); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+const originalFonts = Object.getOwnPropertyDescriptor(document, "fonts");
+afterEach(() =>
+{
+	cleanup();
+	clients.splice(0).forEach(client => client.clear());
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+	if (originalFonts) Object.defineProperty(document, "fonts", originalFonts);
+	else Reflect.deleteProperty(document, "fonts");
+});
 
 function setup(qrError = false, strict = false)
 {
 	vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+	vi.stubGlobal("FontFace", vi.fn(function () { return { load: () => Promise.resolve() }; }));
+	Object.defineProperty(document, "fonts", { value: { add: vi.fn(), delete: vi.fn() }, configurable: true });
 	const qr = vi.spyOn(TicketEditor, "renderQRCode");
 	if (qrError) qr.mockRejectedValue(new Error("QR failed"));
 	else qr.mockImplementation(() => new Promise(() => {}));
@@ -69,10 +80,36 @@ test("closing and repeated saves are blocked throughout preparation and sending"
 	expect(fetchMock).toHaveBeenCalledOnce();
 	await act(async () => { finishRequest(new Response(JSON.stringify(ticketTypeFixture({ id: 9, name: "Type" })))); });
 	expect(await screen.findByAltText("Проверочный билет сохранённого макета")).toBeTruthy();
-	expect(screen.getByText("Проверьте контраст QR-кода")).toBeTruthy();
+	const preview = screen.getByRole("dialog", { name: "Проверочный билет" });
+	expect(within(preview).getByRole("alert").textContent).toContain("Проверьте контраст QR-кода");
+	expect(within(preview).getByAltText("Проверочный билет сохранённого макета")).toBeTruthy();
+	expect(within(screen.getByRole("dialog", { name: "Редактор билета" })).queryByRole("img")).toBeNull();
+	fireEvent.keyDown(document, { key: "Escape" });
+	expect(screen.queryByRole("dialog", { name: "Проверочный билет" })).toBeNull();
 	expect(close).not.toHaveBeenCalled();
 	fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
 	expect(close).toHaveBeenCalledOnce();
+});
+
+test("closing the preview while loading cancels it and ignores a late response", async () =>
+{
+	let finishPreview!: (response: Response) => void;
+	let signal: AbortSignal | null | undefined;
+	vi.spyOn(TicketEditor.prototype, "getData").mockResolvedValue(data);
+	vi.stubGlobal("fetch", vi.fn((url: RequestInfo | URL, options?: RequestInit) =>
+	{
+		if (!String(url).endsWith("/preview")) return Promise.resolve(new Response(JSON.stringify(ticketTypeFixture({ id: 9 }))));
+		signal = options?.signal;
+		return new Promise<Response>(resolve => { finishPreview = resolve; });
+	}));
+	const { close } = setup();
+	fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+	await screen.findByText("Готовим проверочный билет…");
+	fireEvent.click(screen.getByRole("button", { name: "Вернуться к редактированию" }));
+	expect(signal?.aborted).toBe(true);
+	await act(async () => { finishPreview(new Response(JSON.stringify({ image: "data:image/png;base64,LATE", warnings: [] }))); });
+	expect(screen.queryByRole("dialog", { name: "Проверочный билет" })).toBeNull();
+	expect(close).not.toHaveBeenCalled();
 });
 
 test.each(["preparation", "request"])("a %s failure unlocks closing and allows retry", async stage =>

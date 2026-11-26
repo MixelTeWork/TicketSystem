@@ -1,5 +1,6 @@
 import QRCode from "qrcode";
 import { newFontFace } from "../../utils/useFont";
+import { fallbackFontFamily, fallbackFontUrl } from "./font";
 import type { FontTypes, TicketPattern } from "./types";
 
 type Resource<T> = { status: "idle" } | { status: "loading" } | { status: "ready", value: T } | { status: "error", message: string };
@@ -39,7 +40,7 @@ export class EditorResources
 	private imageUrl: string | null = null;
 	public imageFile: File | null = null;
 
-	constructor(private onChange: (resource: "image" | "qr" | "fonts") => void, private renderQr: QrRenderer = renderQRCode) {}
+	constructor(private onChange: (resource: "image" | "qr" | "fonts") => void, private renderQr: QrRenderer = renderQRCode) { }
 
 	public get image() { return this.imageState.status == "ready" ? this.imageState.value : null; }
 	public get qr() { return this.qrState.status == "ready" ? this.qrState.value : null; }
@@ -117,10 +118,10 @@ export class EditorResources
 		if (!this.fontTypes) return;
 		for (const object of pattern.objects)
 			if (object.f >= 0 && !this.fontTypes[object.f]) object.f = -1;
-		const required = new Set(pattern.objects.map(object => object.f));
+		const required = new Set([-1, ...pattern.objects.filter(object => object.type != "qr").map(object => object.f)]);
 		for (const [id, font] of this.fonts)
 		{
-			if (!required.has(id) || font.type != this.fontTypes[id] || font.state.status == "error")
+			if (!required.has(id) || font.type != (id < 0 ? "ttf" : this.fontTypes[id]) || font.state.status == "error")
 			{
 				document.fonts.delete(font.face);
 				this.fonts.delete(id);
@@ -128,9 +129,11 @@ export class EditorResources
 		}
 		for (const id of required)
 		{
-			const type = this.fontTypes[id];
-			if (id < 0 || !type || this.fonts.has(id)) continue;
-			const face = newFontFace(`font_${id}`, id, type);
+			const type = id < 0 ? "ttf" : this.fontTypes[id];
+			if (!type || this.fonts.has(id)) continue;
+			const face = id < 0
+				? new FontFace(fallbackFontFamily, `url("${fallbackFontUrl}") format("truetype")`)
+				: newFontFace(`font_${id}`, id, type);
 			const font: LoadedFont = { face, type, state: { status: "loading" } };
 			this.fonts.set(id, font);
 			document.fonts.add(face);

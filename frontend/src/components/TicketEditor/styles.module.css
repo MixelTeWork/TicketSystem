@@ -4,6 +4,35 @@
 	gap: 12px;
 }
 
+.preview {
+	width: min(1000px, calc(100vw - 80px));
+	display: grid;
+	gap: 16px;
+}
+
+.preview img {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+
+.preview__buttons {
+	display: flex;
+	justify-content: space-between;
+}
+
+.warnings {
+	padding: 14px 16px;
+	border: 2px solid var(--accent);
+	border-radius: var(--radius);
+	background: var(--soft);
+}
+
+.warnings ul {
+	margin: 8px 0 0;
+	padding-left: 20px;
+}
+
 .imagePrompt {
 	padding: 16px;
 	border: 1px solid var(--line);

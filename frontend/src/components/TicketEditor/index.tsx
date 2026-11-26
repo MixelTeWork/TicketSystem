@@ -34,6 +34,14 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 	const { reset } = mutation;
 	const tryClose = close ? () => { if (!savingRef.current) close(); } : undefined;
 
+	function closePreview()
+	{
+		previewRequest.current?.abort();
+		previewRequest.current = null;
+		preview.setNull();
+		previewLoading.setF();
+	}
+
 	async function showPreview(savedTypeId: number)
 	{
 		previewRequest.current?.abort();
@@ -147,61 +155,72 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 	</label>;
 
 	return (
-		<Popup open={open} close={tryClose} closeDisabled={saving.v} title="Редактор билета">
-			{displayError(ttype)}
-			{displayError(fonts)}
-			{displayError({ isError: saveError.v != null, error: saveError.v })}
-			{resourceError && <p className="danger-text" role="alert">{resourceError}</p>}
-			{ttype.isLoading && <Spinner />}
-			{fonts.isLoading && <Spinner />}
-			{saving.v && <Spinner />}
-			{previewLoading.v && <p role="status">Макет сохранён. Готовим проверочный билет…</p>}
-			{preview.v && <section aria-label="Проверочный билет сохранённого макета">
-				<p>Макет сохранён. Проверьте данные и читаемость QR-кода на образце.</p>
-				{preview.v.warnings.length > 0 && <ul>{preview.v.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>}
-				{preview.v.image && <img src={preview.v.image} alt="Проверочный билет сохранённого макета" style={{ maxWidth: "100%", height: "auto" }} />}
-			</section>}
-			<div className={styles.root}>
-				{needsImage && <div className={styles.imagePrompt}>
-					<p>Загрузите фон билета, затем разместите QR-код и данные посетителя.</p>
-					{imagePicker}
-				</div>}
-				<div className={`${styles.canvas} ${needsImage ? styles.emptyCanvas : ""}`}>
-					<canvas ref={refCanvas} />
-					<Inspector editor={editor} fonts={fonts.data || []} />
-				</div>
-				<div className={styles.panel}>
-					<span>Разместить на билете:</span>
-					<button className="button" onClick={() => editor.drawObject("qr")}>QR-код</button>
-					<button className="button" onClick={() => editor.drawObject("code")}>Код</button>
-					<button className="button" onClick={() => editor.drawObject("name")}>Имя посетителя</button>
-					<button className="button" onClick={() => editor.drawObject("promo")}>Промокод</button>
-					<button className="button" onClick={() => editor.drawObject("price")}>Цена</button>
-					<span className={styles.br}></span>
-					<button className="button button_icon" aria-label="Вписать макет в окно" onClick={() => editor.fitZoom()}><Icon icon="fit_screen" /></button>
-					<button className="button" title="Масштаб 100%" onClick={() => editor.resetZoom()}>1:1</button>
-				</div>
-				<div className={styles.footer}>
-					<div>
-						{!needsImage && (imageSelection.v ? <>
-							{!noImage && <button className="button" onClick={imageSelection.setF}>Отмена</button>}
-							{imagePicker}
-						</> : <>
-							<button className="button" onClick={imageSelection.setT}>Изменить картинку</button>
-							{isNewImage.v && !noImage && <button className="button" onClick={() =>
-							{
-								isNewImage.set(false);
-								editor.setImage(ttype.data?.imageId ?? null);
-							}}>Отменить изменение картинки</button>}
-						</>)}
+		<>
+			<Popup open={open} close={tryClose} closeDisabled={saving.v} title="Редактор билета">
+				{displayError(ttype)}
+				{displayError(fonts)}
+				{displayError({ isError: saveError.v != null, error: saveError.v })}
+				{resourceError && <p className="danger-text" role="alert">{resourceError}</p>}
+				{ttype.isLoading && <Spinner />}
+				{fonts.isLoading && <Spinner />}
+				{saving.v && <Spinner />}
+				<div className={styles.root}>
+					{needsImage && <div className={styles.imagePrompt}>
+						<p>Загрузите фон билета, затем разместите QR-код и данные посетителя.</p>
+						{imagePicker}
+					</div>}
+					<div className={`${styles.canvas} ${needsImage ? styles.emptyCanvas : ""}`}>
+						<canvas ref={refCanvas} />
+						<Inspector editor={editor} fonts={fonts.data || []} />
 					</div>
-					<div>
-						<button className="button" onClick={tryClose} disabled={saving.v}>Отмена</button>
-						<button className="button" onClick={save} disabled={saving.v || !ttype.isSuccess}>Сохранить</button>
+					<div className={styles.panel}>
+						<span>Разместить на билете:</span>
+						<button className="button" onClick={() => editor.drawObject("qr")}>QR-код</button>
+						<button className="button" onClick={() => editor.drawObject("code")}>Код</button>
+						<button className="button" onClick={() => editor.drawObject("name")}>Имя посетителя</button>
+						<button className="button" onClick={() => editor.drawObject("promo")}>Промокод</button>
+						<button className="button" onClick={() => editor.drawObject("price")}>Цена</button>
+						<span className={styles.br}></span>
+						<button className="button button_icon" aria-label="Вписать макет в окно" onClick={() => editor.fitZoom()}><Icon icon="fit_screen" /></button>
+						<button className="button" title="Масштаб 100%" onClick={() => editor.resetZoom()}>1:1</button>
+					</div>
+					<div className={styles.footer}>
+						<div>
+							{!needsImage && (imageSelection.v ? <>
+								{!noImage && <button className="button" onClick={imageSelection.setF}>Отмена</button>}
+								{imagePicker}
+							</> : <>
+								<button className="button" onClick={imageSelection.setT}>Изменить картинку</button>
+								{isNewImage.v && !noImage && <button className="button" onClick={() =>
+								{
+									isNewImage.set(false);
+									editor.setImage(ttype.data?.imageId ?? null);
+								}}>Отменить изменение картинки</button>}
+							</>)}
+						</div>
+						<div>
+							<button className="button" onClick={tryClose} disabled={saving.v}>Отмена</button>
+							<button className="button" onClick={save} disabled={saving.v || !ttype.isSuccess}>Сохранить</button>
+						</div>
 					</div>
 				</div>
-			</div>
-		</Popup>
+			</Popup>
+			{open && (previewLoading.v || preview.v) && <Popup open close={closePreview} title="Проверочный билет">
+				<div className={styles.preview}>
+					<p>Макет сохранён. Проверьте данные и читаемость QR-кода на образце.</p>
+					{previewLoading.v && <p role="status">Готовим проверочный билет…</p>}
+					{preview.v && preview.v.warnings.length > 0 && <div className={styles.warnings} role="alert">
+						<strong>Обратите внимание на оформление билета</strong>
+						<ul>{preview.v.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+					</div>}
+					{preview.v?.image && <img src={preview.v.image} alt="Проверочный билет сохранённого макета" />}
+					<div className={styles.preview__buttons}>
+						<button className="button" onClick={closePreview}>Вернуться к редактированию</button>
+						<button className="button" onClick={() => { closePreview(); tryClose?.(); }} disabled={saving.v}>Закрыть</button>
+					</div>
+				</div>
+			</Popup>}
+		</>
 	);
 }
 

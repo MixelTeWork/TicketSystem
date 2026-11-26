@@ -216,7 +216,7 @@ class TicketType(SqlAlchemyBase, ObjMixin):
             validate_ticket_pattern(pattern)
         except RenderError:
             raise PublicError(
-                "Некорректный макет: проверьте элементы, размеры, цвета и наличие одного QR-кода",
+                "Некорректный макет: проверьте типы элементов, размеры, цвета и отсутствие повторяющихся QR-кодов",
                 code="invalid_ticket_pattern",
             ) from None
         if image is not None:
