@@ -25,7 +25,7 @@ def attachments() -> tuple[PngAttachment, ...]:
 
 @pytest.fixture
 def mail_config() -> MailConfig:
-    return MailConfig("tickets@example.org", "support@example.org")
+    return MailConfig("tickets@example.org", "support@example.org", 20 * 1024 * 1024)
 
 
 @pytest.fixture
@@ -71,6 +71,27 @@ def test_size_limit_applies_to_final_mime_bytes_not_just_png_sum(mail_config: Ma
     assert_safe_error(error, "delivery_part_too_large")
 
 
+@pytest.mark.parametrize("batch_number", [1, 2])
+def test_derived_single_png_budget_fits_long_valid_addresses_including_resend(batch_number: int):
+    domain = "b" * 63 + "." + "c" * 63 + "." + "d" * 61
+    sender, support, buyer = (local * 64 + "@" + domain for local in ("s", "r", "a"))
+    assert all(len(address) == 254 for address in (sender, support, buyer))
+    config = MailConfig(sender, support, 2 * 1024 * 1024)
+    png = b"\x89PNG\r\n\x1a\n" + b"\0" * (config.png_budget - 8)
+    value = MailPartData(
+        "12345678-1234-4123-8123-123456789abc", buyer,
+        "<12345678123441238123123456789abc@tickets.invalid>", NOW, 1, 1, batch_number,
+    )
+    files = (PngAttachment(2_147_483_647, "023-031224-3-07-4321", png),)
+
+    raw = build_ticket_message(value, files, config=config)
+
+    assert len(raw) <= config.max_message_bytes
+    message = BytesParser(policy=SMTP).parsebytes(raw)
+    assert next(message.iter_attachments()).get_payload(decode=True) == png
+    assert str(message["To"]) == buyer
+
+
 @pytest.mark.parametrize("changes", [
     {"recipient_email": "buyer@example.org\r\nBcc: hidden@example.org"}, {"message_id": "<x>\nprivate"},
     {"part_number": True}, {"part_count": 0}, {"batch_number": 0}, {"order_ref": "x\ny"},
@@ -95,13 +116,13 @@ def test_invalid_or_duplicate_attachment_is_never_silently_dropped(mail_config: 
 ])
 def test_sender_and_support_addresses_are_validated(address: str):
     with pytest.raises(ValueError):
-        MailConfig(address, "support@example.org")
+        MailConfig(address, "support@example.org", 20 * 1024 * 1024)
     with pytest.raises(ValueError):
-        MailConfig("tickets@example.org", address)
+        MailConfig("tickets@example.org", address, 20 * 1024 * 1024)
 
 
 def test_address_domain_normalization_matches_non_smtputf8_buyer_contract():
-    config = MailConfig("tickets@ПРИМЕР.РФ", "support@example.org")
+    config = MailConfig("tickets@ПРИМЕР.РФ", "support@example.org", 20 * 1024 * 1024)
     assert config.sender_email == "tickets@xn--e1afmkfd.xn--p1ai"
 
 

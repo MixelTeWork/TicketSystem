@@ -72,6 +72,7 @@ def test_new_event_grants_creator_access(db_session: Session, admin: User):
         "endDate": "2026-09-26",
         "dayCount": 1,
         "days": [{"id": event.days[0].id, "dayOffset": 0, "date": "2026-09-26"}],
+        "onlineSalesConfigured": False,
     }
     event.active = False
     assert event.get_dict()["active"] is False

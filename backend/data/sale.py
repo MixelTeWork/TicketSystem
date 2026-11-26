@@ -45,8 +45,8 @@ class Sale(SqlAlchemyBase, IdMixin):
             raise ValueError("Sale participants must belong to the Event session")
         if actor.deleted or not actor.is_admin():
             raise PublicError("Настройка продажи доступна администратору", status=403)
-        if event.deleted or seller.deleted or not seller.has_any_role((Roles.owner,)):
-            raise PublicError("Для продажи нужен действующий продавец с ролью Владыка")
+        if event.deleted or seller.deleted or not seller.has_any_role((Roles.manager, Roles.owner)):
+            raise PublicError("Для продажи нужен действующий организатор")
         existing = Sale.query(for_update=True, db_sess=session).filter_by(eventId=event.id).first()
         if existing is not None:
             if existing.sellerId != seller.id:

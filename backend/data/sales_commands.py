@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from typing import TypeVar
 from uuid import uuid4
 
-from bafser import Log, PublicError, UserRole, db_session, get_datetime_utc
+from bafser import Log, PublicError, UserRole, db_session, get_datetime_utc, run_transaction
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
@@ -29,7 +29,7 @@ from data.pricing import DiscountTerms, PricedItem, PriceInput, PricingResult, c
 from data.promo_code import PromoCode
 from data.sale import Sale
 from data.sales_config import SalesConfig, get_sales_config
-from data.sales_contracts import CartInput, OrderData, OrderIntent, OrderStatusData, QuoteData, validate_cart, validate_intent
+from data.sales_contracts import CartJson, OrderData, OrderIntent, OrderStatusData, QuoteData, validate_cart, validate_intent
 from data.sales_states import PaymentState, ReservationState
 from data.ticket_category import TicketCategory
 from data.ticket_type import TicketType
@@ -55,19 +55,8 @@ def _not_found() -> PublicError:
 
 
 def retry_sales_transaction(operation: Callable[[Session], _Result]) -> _Result:
-    """Retry only a completely rolled back DB command, never an external effect."""
-    for attempt in range(3):
-        with db_session.create_session() as session:
-            try:
-                result = operation(session)
-                session.commit()
-                return result
-            except OperationalError as error:
-                session.rollback()
-                code = error.orig.args[0] if error.orig is not None and error.orig.args else None
-                if code not in (1205, 1213) or attempt == 2:
-                    raise
-    raise RuntimeError("Unreachable transaction retry")
+    """Retry DB work before COMMIT; commands recover uncertain acknowledgements by ID."""
+    return run_transaction(operation, attempts=3)
 
 
 def _locked_sale(session: Session, key: str) -> tuple[Sale, Event]:
@@ -90,17 +79,20 @@ def _require_open(sale: Sale, event: Event, config: SalesConfig) -> None:
     # A shared scalar read is current under RR and compatible with checkin FK
     # reads of this same user when the seller also works as a scanner.
     seller = event.db_sess.execute(select(User.id).where(User.id == sale.sellerId, User.deleted.is_(False)).with_for_update(read=True)).first()
-    owner_role = event.db_sess.execute(
-        select(UserRole.roleId).where(UserRole.userId == sale.sellerId, UserRole.roleId == Roles.owner).with_for_update(read=True)
+    seller_role = event.db_sess.execute(
+        select(UserRole.roleId)
+        .where(UserRole.userId == sale.sellerId, UserRole.roleId.in_((Roles.manager, Roles.owner)))
+        .limit(1)
+        .with_for_update(read=True)
     ).first()
-    if seller is None or owner_role is None:
+    if seller is None or seller_role is None:
         raise PublicError("Продажа сейчас закрыта", status=409, code="sales_closed")
 
 
 def _price_cart(
     sale: Sale,
     event: Event,
-    cart: CartInput,
+    cart: CartJson,
     config: SalesConfig,
     now: datetime | None,
 ) -> tuple[PricingResult, dict[int, tuple[TicketType, list[int]]], datetime]:
@@ -164,7 +156,7 @@ def _price_cart(
     # Event, seller, variants, tickets and promo usage can all wait for a lock.
     # Resolve the business instant only after these reads, on every retry.
     instant = _now(now)
-    if promo is not None and promo.expiresAt <= instant:
+    if promo is not None and promo.expiresAt is not None and promo.expiresAt <= instant:
         raise PublicError("Промокод недоступен или истёк", status=409, code="promo_unavailable")
     inputs = []
     for item in cart.items:
@@ -272,7 +264,7 @@ def _request_hash(intent: OrderIntent) -> str:
     return hashlib.sha256(json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def quote_cart(sale_key: str, cart: CartInput, *, config: SalesConfig | None = None, now: datetime | None = None) -> QuoteData:
+def quote_cart(sale_key: str, cart: CartJson, *, config: SalesConfig | None = None, now: datetime | None = None) -> QuoteData:
     config = config or get_sales_config()
     cart = validate_cart(cart, max_items=config.max_tickets)
 
@@ -363,19 +355,26 @@ def reserve_order_result(
         queue_catalog_update(event, now=instant)
         return ReservationResult(_order_data(order), created=True)
 
-    try:
-        return retry_sales_transaction(reserve)
-    except DBAPIError as error:
-        if not error.connection_invalidated:
-            raise
-        # COMMIT may have succeeded. A fresh Event lock waits for the old transaction
-        # before reading its immutable key; a plain snapshot lookup is insufficient.
-        with db_session.create_session() as session:
-            sale, _event = _locked_sale(session, sale_key)
-            existing = Order.query(for_update=True, db_sess=session).filter_by(saleId=sale.id, requestId=intent.requestId).first()
-            if existing is not None:
-                return replay(existing)
-        raise PublicError("Результат запроса не подтверждён. Повторите тот же заказ", status=503, code="order_retry_required") from error
+    for acknowledgement in range(2):
+        try:
+            return retry_sales_transaction(reserve)
+        except DBAPIError as error:
+            code = error.orig.args[0] if error.orig is not None and error.orig.args else None
+            conflict_hint = isinstance(error, OperationalError) and not error.connection_invalidated and code in (1205, 1213)
+            if not error.connection_invalidated and not conflict_hint:
+                raise
+            # The current Event lock waits for the old transaction before reading
+            # its stable key. A plain snapshot cannot establish the commit result.
+            with db_session.create_session() as session:
+                sale, _event = _locked_sale(session, sale_key)
+                existing = Order.query(for_update=True, db_sess=session).filter_by(saleId=sale.id, requestId=intent.requestId).first()
+                if existing is not None:
+                    return replay(existing)
+            if conflict_hint and not acknowledgement:
+                # This same intent can be repriced/rechecked in a fresh transaction.
+                continue
+            raise PublicError("Результат запроса не подтверждён. Повторите тот же заказ", status=503, code="order_retry_required") from error
+    raise RuntimeError("Unreachable reservation acknowledgement recovery")
 
 
 def get_order_status(order_ref: str, access_token: str, *, config: SalesConfig | None = None, now: datetime | None = None) -> OrderStatusData:

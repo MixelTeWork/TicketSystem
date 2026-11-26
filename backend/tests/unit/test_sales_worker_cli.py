@@ -13,7 +13,9 @@ import pytest
 from scripts.sales_worker import main
 
 
-@pytest.mark.parametrize("command", [[], ["run"], ["list"], ["retry"], ["order"], ["reconcile"], ["delivery"]])
+@pytest.mark.parametrize("command", [
+    [], ["run"], ["list"], ["retry"], ["orders"], ["order"], ["reconcile"], ["delivery"], ["close-unpaid"], ["resolve-review"],
+])
 def test_help_exits_before_importing_application_or_reading_secrets(monkeypatch, capsys, command: list[str]):
     original_import = builtins.__import__
 
@@ -68,10 +70,22 @@ def test_cli_has_no_command_or_retry_option_to_declare_payment_paid(monkeypatch,
     (["run", "--budget-seconds", "12.5", "--max-jobs", "3"], ("run", 12.5, 3, 9), {"processed": 2, "busy": False}),
     (["list", "--all", "--limit", "7"], ("list", 7, False), [{"id": 7, "errorCode": "bank_timeout"}]),
     (["retry", "7"], ("retry", 7), {"queued": True}),
+    (["orders", "buyer@example.test", "--attention", "--limit", "3"], ("orders", "buyer@example.test", True, 3), [{"id": 9}]),
     (["order", "9"], ("order", 9), {"id": 9, "paymentState": "unknown"}),
-    (["reconcile", "9"], ("reconcile", 9), {"confirmed": False}),
+    (["reconcile", "9"], ("reconcile", 9), {
+        "status": "pending", "payment_state": None, "reservation_state": None, "fulfillment_state": None, "reason": None,
+    }),
     (["delivery", "9"], ("delivery", 9, False), {"queued": True}),
     (["delivery", "9", "--resend"], ("delivery", 9, True), {"queued": True}),
+    (["close-unpaid", "9", "--merchant-order-id", "a" * 32, "--operator", "Developer",
+      "--evidence", "registration_absent", "--evidence-reference", "Bank case 123"],
+     ("close-unpaid", 9, "a" * 32, "Developer", "registration_absent", "Bank case 123"), {
+         "status": "closed", "payment_state": None, "reservation_state": None, "fulfillment_state": None, "reason": None,
+     }),
+    (["resolve-review", "9", "--merchant-order-id", "a" * 32, "--operator", "Developer", "--evidence-reference", "Bank case 456"],
+     ("resolve-review", 9, "a" * 32, "Developer", "Bank case 456"), {
+         "status": "paid", "payment_state": None, "reservation_state": None, "fulfillment_state": None, "reason": None,
+     }),
 ])
 def test_cli_dispatches_inside_the_runtime_context_without_running_setup(
     monkeypatch, capsys, arguments: list[str], expected_call: tuple, result,
@@ -115,13 +129,20 @@ def test_cli_dispatches_inside_the_runtime_context_without_running_setup(
         calls.append(("list", limit, problem_only))
         return [{"id": 7, "errorCode": "bank_timeout"}]
 
-    def retry_job(identifier):
+    def retry_job(identifier, *, operator):
         assert entered["active"]
+        assert operator == "console"
         calls.append(("retry", identifier))
         return True
 
-    def inspect_order(identifier):
+    def find_orders(query, *, attention_only, limit):
         assert entered["active"]
+        calls.append(("orders", query, attention_only, limit))
+        return [{"id": 9}]
+
+    def inspect_order(identifier, *, history, history_limit):
+        assert entered["active"]
+        assert history is False and history_limit == 50
         calls.append(("order", identifier))
         return {"id": identifier, "paymentState": "unknown"}
 
@@ -132,10 +153,21 @@ def test_cli_dispatches_inside_the_runtime_context_without_running_setup(
     def reconcile_order_payment(identifier, *, gateway):
         assert entered["active"] and gateway is gateways.get_sales_gateway()
         calls.append(("reconcile", identifier))
-        return False
+        return payments.ReconcileResult(payments.ReconcileStatus.pending)
 
-    def retry_order_delivery(identifier, *, resend_sent):
+    def close_order(identifier, *, merchant_order_id, operator, evidence_type, evidence_reference):
         assert entered["active"]
+        calls.append(("close-unpaid", identifier, merchant_order_id, operator, evidence_type, evidence_reference))
+        return payments.ReconcileResult(payments.ReconcileStatus.closed)
+
+    def resolve_review(identifier, *, merchant_order_id, operator, evidence_reference, gateway):
+        assert entered["active"] and gateway is gateways.get_sales_gateway()
+        calls.append(("resolve-review", identifier, merchant_order_id, operator, evidence_reference))
+        return payments.ReconcileResult(payments.ReconcileStatus.paid)
+
+    def retry_order_delivery(identifier, *, resend_sent, operator):
+        assert entered["active"]
+        assert operator == "console"
         calls.append(("delivery", identifier, resend_sent))
         return True
 
@@ -145,9 +177,12 @@ def test_cli_dispatches_inside_the_runtime_context_without_running_setup(
     monkeypatch.setattr(worker, "run_worker", run)
     monkeypatch.setattr(worker, "list_jobs", list_jobs)
     monkeypatch.setattr(worker, "retry_job", retry_job)
+    monkeypatch.setattr(worker, "find_orders", find_orders)
     monkeypatch.setattr(worker, "inspect_order", inspect_order)
     monkeypatch.setattr(gateways, "get_sales_gateway", get_gateway)
     monkeypatch.setattr(payments, "reconcile_order_payment", reconcile_order_payment)
+    monkeypatch.setattr(payments, "confirm_unpaid_closure", close_order)
+    monkeypatch.setattr(payments, "resolve_payment_review", resolve_review)
     monkeypatch.setattr(delivery, "retry_order_delivery", retry_order_delivery)
     capsys.readouterr()
 

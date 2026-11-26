@@ -34,6 +34,15 @@ afterEach(() =>
 	cleanup(); clients.splice(0).forEach(client => client.clear()); vi.unstubAllGlobals();
 });
 
+test("a perpetual promo displays without converting a missing date", async () =>
+{
+	setup([{ ...code, expiresAt: null }]);
+	expect(await screen.findByText("Бессрочно")).toBeTruthy();
+	fireEvent.click(screen.getByRole("button", { name: `Изменить промокод ${code.code}` }));
+	expect((screen.getByLabelText("Без ограничения срока") as HTMLInputElement).checked).toBe(true);
+	expect(screen.queryByLabelText("Действует до (МСК)")).toBeNull();
+});
+
 test("shows server paid and held usage, expired and disabled codes, including an exhausted zero limit", async () =>
 {
 	setup([code, { ...code, id: 2, code: "СТАРЫЙ", expiresAt: "2020-01-01T00:00:00Z" }, { ...code, id: 3, code: "ВЫКЛ", enabled: false }, { ...code, id: 4, code: "НОЛЬ", maxUses: 0, usage: { paid: 0, held: 0, remaining: 0 } }]);

@@ -5,7 +5,7 @@ import type { TicketType } from "../api/ticketTypes";
 export function eventFixture(overrides: Partial<EventData> = {}): EventData
 {
 	const date = overrides.date ?? "2026-10-26";
-	return { id: 7, name: "Event", active: true, date, endDate: date, dayCount: 1, days: [{ id: 1, dayOffset: 0, date }], ...overrides };
+	return { id: 7, name: "Event", active: true, date, endDate: date, dayCount: 1, days: [{ id: 1, dayOffset: 0, date }], onlineSalesConfigured: false, ...overrides };
 }
 export function ticketTypeFixture(overrides: Partial<TicketType> = {}): TicketType
 {

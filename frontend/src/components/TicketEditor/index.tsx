@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useFonts } from "../../api/fonts";
-import { useMutationUpdateTicketType, useTicketType } from "../../api/ticketTypes";
+import { getTicketPreview, useMutationUpdateTicketType, useTicketType, type TicketPreview } from "../../api/ticketTypes";
 import displayError from "../../utils/displayError";
 import useStateBool from "../../utils/useStateBool";
 import { useStateObjNull } from "../../utils/useStateObj";
@@ -15,7 +15,7 @@ import type { FontTypes } from "./types";
 export default function TicketTypeEditor({ typeId, eventId, open, close }: EditTicketTypeFormProps)
 {
 	const editor = useEditor();
-	const mutation = useMutationUpdateTicketType(typeId, close);
+	const mutation = useMutationUpdateTicketType(typeId);
 	const ttype = useTicketType(typeId);
 	const fonts = useFonts();
 	const refCanvas = useRef<HTMLCanvasElement>(null);
@@ -25,11 +25,43 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 	const needsImage = ttype.isSuccess && noImage && !isNewImage.v;
 	const saving = useStateBool(false);
 	const saveError = useStateObjNull<unknown>();
+	const preview = useStateObjNull<TicketPreview>();
+	const previewLoading = useStateBool(false);
+	const previewRequest = useRef<AbortController | null>(null);
 	const savingRef = useRef(false);
 	const initializedFor = useRef<number | null>(null);
 	const resourceError = useSyncExternalStore(editor.subscribeDraw, () => editor.error);
 	const { reset } = mutation;
 	const tryClose = close ? () => { if (!savingRef.current) close(); } : undefined;
+
+	async function showPreview(savedTypeId: number)
+	{
+		previewRequest.current?.abort();
+		const controller = new AbortController();
+		previewRequest.current = controller;
+		preview.setNull();
+		previewLoading.setT();
+		const timeout = window.setTimeout(() => controller.abort(), 20000);
+		try
+		{
+			const result = await getTicketPreview(savedTypeId, controller.signal);
+			if (previewRequest.current == controller && initializedFor.current == savedTypeId) preview.set(result);
+		}
+		catch
+		{
+			if (previewRequest.current == controller && initializedFor.current == savedTypeId)
+				preview.set({ image: null, warnings: ["Макет сохранён. Не удалось получить проверочный билет; сохраните макет ещё раз, чтобы повторить проверку."] });
+		}
+		finally
+		{
+			window.clearTimeout(timeout);
+			if (previewRequest.current == controller)
+			{
+				previewRequest.current = null;
+				previewLoading.setF();
+			}
+		}
+	}
 
 	async function save()
 	{
@@ -41,6 +73,7 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 		{
 			const data = await editor.getData(`ticket_${typeId}`, eventId);
 			await mutation.mutateAsync(data);
+			void showPreview(typeId);
 		}
 		catch (error) { saveError.set(error); }
 		finally
@@ -52,7 +85,12 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 
 	useEffect(() =>
 	{
-		return () => { initializedFor.current = null; };
+		return () =>
+		{
+			initializedFor.current = null;
+			previewRequest.current?.abort();
+			previewRequest.current = null;
+		};
 	}, [editor]);
 
 	useEffect(() =>
@@ -60,8 +98,14 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 		const setImageSelection = imageSelection.set;
 		const setIsNewImage = isNewImage.set;
 		const clearSaveError = saveError.setNull;
+		const clearPreview = preview.setNull;
+		const stopPreviewLoading = previewLoading.setF;
 		if (!open)
 		{
+			previewRequest.current?.abort();
+			previewRequest.current = null;
+			clearPreview();
+			stopPreviewLoading();
 			initializedFor.current = null;
 			reset();
 			clearSaveError();
@@ -71,13 +115,17 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 		}
 		else if (ttype.data && initializedFor.current != typeId)
 		{
+			previewRequest.current?.abort();
+			previewRequest.current = null;
+			clearPreview();
+			stopPreviewLoading();
 			editor.setData(ttype.data.imageId, structuredClone(ttype.data.pattern));
 			setImageSelection(ttype.data.imageId == null);
 			setIsNewImage(false);
 			clearSaveError();
 			initializedFor.current = typeId;
 		}
-	}, [open, typeId, ttype.data, editor, reset, imageSelection.set, isNewImage.set, saveError.setNull]);
+	}, [open, typeId, ttype.data, editor, reset, imageSelection.set, isNewImage.set, saveError.setNull, preview.setNull, previewLoading.setF]);
 
 	useEffect(() =>
 	{
@@ -107,6 +155,12 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 			{ttype.isLoading && <Spinner />}
 			{fonts.isLoading && <Spinner />}
 			{saving.v && <Spinner />}
+			{previewLoading.v && <p role="status">Макет сохранён. Готовим проверочный билет…</p>}
+			{preview.v && <section aria-label="Проверочный билет сохранённого макета">
+				<p>Макет сохранён. Проверьте данные и читаемость QR-кода на образце.</p>
+				{preview.v.warnings.length > 0 && <ul>{preview.v.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>}
+				{preview.v.image && <img src={preview.v.image} alt="Проверочный билет сохранённого макета" style={{ maxWidth: "100%", height: "auto" }} />}
+			</section>}
 			<div className={styles.root}>
 				{needsImage && <div className={styles.imagePrompt}>
 					<p>Загрузите фон билета, затем разместите QR-код и данные посетителя.</p>

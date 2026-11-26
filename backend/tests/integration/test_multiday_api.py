@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 import base64
 from datetime import datetime
+from io import BytesIO
 from uuid import uuid4
 
 import pytest
@@ -388,13 +389,19 @@ def test_transfer_quota_only_on_changed_type_and_history_preserved(multiday: Mul
 
 
 def test_restore_image_rolls_back_with_next_catalog_error(multiday: MultidayContext, db_session: Session):
+    from PIL import Image as PillowImage
+
     from data.img import Image
     from data.ticket_type import TicketType
 
     client, event, category, variants = multiday
     variant = variants["First"]
-    encoded = base64.b64encode(b"\x89PNG\r\n\x1a\nmultiday-background").decode("ascii")
-    designed = client.post(f"/api/ticket_types/{variant['id']}", json={"pattern": {"width": 600, "height": 300, "objects": []},
+    with BytesIO() as output, PillowImage.new("RGB", (600, 300), "white") as background:
+        background.save(output, format="PNG")
+        encoded = base64.b64encode(output.getvalue()).decode("ascii")
+    designed = client.post(f"/api/ticket_types/{variant['id']}", json={"pattern": {"width": 600, "height": 300, "objects": [
+        {"type": "qr", "x": 20, "y": 20, "w": 240, "h": 240, "c": "#000"},
+    ]},
         "img": {"name": "Background", "data": "data:image/png;base64," + encoded, "accessEventId": event["id"]}})
     assert designed.status_code == 200
     image_id = designed.get_json()["imageId"]

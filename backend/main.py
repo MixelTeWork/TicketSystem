@@ -4,32 +4,13 @@ import sys
 import bafser_config
 # isort: on
 
-from bafser import AppConfig, create_app
+from bafser import AppConfig, ImageProcessingConfig, TrustedClientIP, create_app
 
 from data.sales_config import SalesConfig
 from data.sales_worker import WorkerConfig
 from scripts.init_dev_values import init_dev_values
 
-app, run = create_app(
-    __name__,
-    AppConfig(
-        FRONTEND_FOLDER=bafser_config.frontend_folder,
-        CACHE_MAX_AGE=31536000,
-        MESSAGE_TO_FRONTEND="",
-        DEV_MODE=bafser_config.dev_mode,
-        DELAY_MODE="delay" in sys.argv,
-        JWT_COOKIE_CSRF_PROTECT=True,
-        JWT_COOKIE_SAMESITE="Lax",
-        JWT_COOKIE_SECURE=not bafser_config.dev_mode,
-        AUTO_SETUP=bafser_config.dev_mode,
-        MULTIPROCESS_LOGGING=not bafser_config.dev_mode,
-    )
-    .add_data_folder("FONTS_FOLDER", bafser_config.storage_path + "/fonts")
-    .add_secret_key_rnd("API_SECRET_KEY", bafser_config.storage_path + "/secret_key_api.txt")
-    .add_secret_key_rnd("SALES_SECRET_KEY", bafser_config.storage_path + "/secret_key_sales.txt"),
-)
-
-app.config["SALES_CONFIG"] = SalesConfig(
+sales_config = SalesConfig(
     enabled=bafser_config.sales_enabled,
     seller_id=bafser_config.sales_seller_id,
     public_origin=bafser_config.sales_public_origin,
@@ -44,6 +25,38 @@ app.config["SALES_CONFIG"] = SalesConfig(
     payment_rate=bafser_config.sales_payment_rate,
     callback_rate=bafser_config.sales_callback_rate,
 )
+
+config = AppConfig(
+    FRONTEND_FOLDER=bafser_config.frontend_folder,
+    CACHE_MAX_AGE=31536000,
+    MESSAGE_TO_FRONTEND="",
+    DEV_MODE=bafser_config.dev_mode,
+    DELAY_MODE="delay" in sys.argv,
+    JWT_COOKIE_CSRF_PROTECT=True,
+    JWT_COOKIE_SAMESITE="Lax",
+    JWT_COOKIE_SECURE=not bafser_config.dev_mode,
+    AUTO_SETUP=bafser_config.dev_mode,
+    MULTIPROCESS_LOGGING=not bafser_config.dev_mode,
+    HEALTH_ROUTE=True,
+    MAX_IMAGE_BYTES=20 * 1024 * 1024,
+    IMAGE_PROCESSING=ImageProcessingConfig(resize=False, max_width=8192, max_height=8192),
+    CLIENT_IP=TrustedClientIP(
+        header=bafser_config.client_ip_header,
+        trusted_networks=bafser_config.client_ip_networks,
+        proxies=bafser_config.client_ip_proxies,
+    )
+    if bafser_config.client_ip_header is not None
+    else None,
+)
+config.add_data_folder("FONTS_FOLDER", bafser_config.storage_path + "/fonts", mode=0o700)
+config.add_secret_key_rnd("API_SECRET_KEY", bafser_config.storage_path + "/secret_key_api.txt")
+config.add_secret_key_rnd("RATE_LIMIT_SECRET_KEY", bafser_config.storage_path + "/rate_limit_secret_key.txt")
+config.add("SALES_CONFIG", sales_config)
+if sales_config.configured:
+    config.add_data_folder("SALES_PRIVATE_DIR", str(sales_config.private_dir), mode=0o700)
+    config.add_data_folder("SALES_CATALOG_DIR", str(sales_config.catalog_dir), mode=0o755)
+
+app, run = create_app(__name__, config)
 if bafser_config.sales_enabled and not app.config["SALES_CONFIG"].configured:
     raise ValueError("Enabled sales require seller, public origin and an absolute persistent catalog directory")
 

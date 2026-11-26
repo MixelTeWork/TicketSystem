@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
+from enum import Enum
 
 from bafser import Log, get_datetime_utc
 from sqlalchemy import select
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
 from data.background_job import BackgroundJob, JobKind
@@ -19,6 +21,27 @@ from data.sales_states import FulfillmentState, PaymentState, ReservationState
 from data.ticket import Ticket
 from data.ticket_type import TicketType
 from utils.dates import as_utc_naive
+
+
+class IssueStatus(str, Enum):
+    issued = "issued"
+    already_issued = "already_issued"
+    not_found = "not_found"
+    not_ready = "not_ready"
+    manual_review = "manual_review"
+
+
+@dataclass(frozen=True)
+class IssueResult:
+    status: IssueStatus
+    reason: str | None = None
+
+    @property
+    def issued(self) -> bool:
+        return self.status in (IssueStatus.issued, IssueStatus.already_issued)
+
+    def __bool__(self) -> bool:
+        raise TypeError("Use IssueResult.status or issued explicitly")
 
 
 def _now(value: datetime | None) -> datetime:
@@ -81,7 +104,7 @@ def _confirmed_issue(event: Event, order: Order, session: Session) -> bool:
     return _complete_links(event, items, _tickets(items, session))
 
 
-def _review(order: Order, code: str, session: Session, now: datetime | None) -> bool:
+def _review(order: Order, code: str, session: Session, now: datetime | None) -> IssueResult:
     changes: list[tuple[str, object, object]] = []
     if order.fulfillmentState != FulfillmentState.manual_review:
         previous = order.fulfillmentState
@@ -93,7 +116,7 @@ def _review(order: Order, code: str, session: Session, now: datetime | None) -> 
     if changes:
         changes.append(("source", None, "paid_fulfillment"))
         Log.updated(order, None, changes=changes, now=_now(now), commit=False, db_sess=session)
-    return False
+    return IssueResult(IssueStatus.manual_review, order.attentionCode or code)
 
 
 def _verified_payment(order: Order, attempts: list[PaymentAttempt]) -> bool:
@@ -109,6 +132,7 @@ def _verified_payment(order: Order, attempts: list[PaymentAttempt]) -> bool:
         and attempt.expectedAmountKopecks == expected
         and attempt.paidAmountKopecks == expected
         and attempt.refundedAmountKopecks == 0
+        and not attempt.disputed
     )
 
 
@@ -129,24 +153,24 @@ def _valid_promise(event: Event, item: OrderItem, variant: TicketType) -> bool:
     )
 
 
-def issue_order(order_id: int, *, now: datetime | None = None) -> bool:
-    """Atomically issue a complete paid hold; True also confirms an intact historical replay."""
+def issue_order(order_id: int, *, now: datetime | None = None) -> IssueResult:
+    """Atomically issue a paid hold, distinguishing replay, not-ready and review."""
     if type(order_id) is not int or order_id < 1:
-        return False
+        return IssueResult(IssueStatus.not_found)
 
-    def issue(session: Session) -> bool:
+    def issue(session: Session) -> IssueResult:
         locked = _locked_order(session, order_id)
         if locked is None:
-            return False
+            return IssueResult(IssueStatus.not_found)
         event, order = locked
-        if order.fulfillmentState == FulfillmentState.manual_review:
-            return False
+        if order.fulfillmentState == FulfillmentState.manual_review or order.issuedAt is not None and order.attentionCode is not None:
+            return IssueResult(IssueStatus.manual_review, order.attentionCode)
         if order.issuedAt is not None or order.fulfillmentState == FulfillmentState.issued:
             if _confirmed_issue(event, order, session):
-                return True
+                return IssueResult(IssueStatus.already_issued)
             return _review(order, "fulfillment_inconsistent", session, now)
         if order.paidAt is None:
-            return False
+            return IssueResult(IssueStatus.not_ready)
         if order.reservationState != ReservationState.held or order.fulfillmentState != FulfillmentState.pending:
             return _review(order, "fulfillment_inconsistent", session, now)
 
@@ -195,18 +219,24 @@ def issue_order(order_id: int, *, now: datetime | None = None) -> bool:
         order.issuedAt = instant
         BackgroundJob.enqueue(JobKind.deliver_order, order.id, now=instant, db_sess=session)
         queue_catalog_update(event, now=instant)
-        return True
+        return IssueResult(IssueStatus.issued)
 
-    try:
-        return retry_sales_transaction(issue)
-    except DBAPIError as error:
-        if not error.connection_invalidated:
-            raise
+    for acknowledgement in range(2):
+        try:
+            return retry_sales_transaction(issue)
+        except DBAPIError as error:
+            code = error.orig.args[0] if error.orig is not None and error.orig.args else None
+            conflict_hint = isinstance(error, OperationalError) and not error.connection_invalidated and code in (1205, 1213)
+            if not error.connection_invalidated and not conflict_hint:
+                raise
 
-        def recovered(session: Session) -> bool:
-            locked = _locked_order(session, order_id)
-            return locked is not None and _confirmed_issue(locked[0], locked[1], session)
+            def recovered(session: Session) -> bool:
+                locked = _locked_order(session, order_id)
+                return locked is not None and _confirmed_issue(locked[0], locked[1], session)
 
-        if retry_sales_transaction(recovered):
-            return True
-        raise
+            if retry_sales_transaction(recovered):
+                return IssueResult(IssueStatus.already_issued)
+            if not conflict_hint or acknowledgement:
+                raise
+            # Retry only this same order after its current locked proof was read.
+    raise RuntimeError("Unreachable issuance acknowledgement recovery")

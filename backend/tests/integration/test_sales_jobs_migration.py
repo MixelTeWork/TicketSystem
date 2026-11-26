@@ -1,5 +1,7 @@
 """Keep occupied sales/legacy schemas intact and refuse removal of unfinished work."""
 
+from parallel_databases import migration_database_name
+
 import json
 import os
 from datetime import date, datetime, timedelta
@@ -26,7 +28,7 @@ def test_sales_jobs_migration_preserves_data_and_guards_pending_work(app, tmp_pa
         path = os.environ.get("TEST_MYSQL_MIGRATION_DBPATH")
         assert path and path != os.environ.get("TEST_MYSQL_DBPATH")
         url = get_mysql_url(path)
-        assert url.database == "ticketsystem_migration_test"
+        assert url.database == migration_database_name()
     else:
         url = sa.URL.create("sqlite", database=str(tmp_path / "jobs-migration.db"))
     config = Config()

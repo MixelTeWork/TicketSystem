@@ -9,6 +9,7 @@ if TYPE_CHECKING:
 
 
 EXPECTED_API_ROUTES = {
+    ("GET", "/api/health"),
     ("POST", "/api/public/sales/v1/<sale_key>/quotes"),
     ("POST", "/api/public/sales/v1/<sale_key>/orders"),
     ("GET", "/api/public/sales/v1/orders/<order_ref>"),
@@ -64,6 +65,7 @@ EXPECTED_API_ROUTES = {
     ("POST", "/api/staff/<int:staffId>/reset_password"),
     ("POST", "/api/staff/<int:staffId>/access"),
     ("GET", "/api/ticket_types/<int:typeId>"),
+    ("GET", "/api/ticket_types/<int:typeId>/preview"),
     ("POST", "/api/ticket_types/<int:typeId>"),
     ("POST", "/api/tickets"),
     ("POST", "/api/tickets/<int:ticketId>"),

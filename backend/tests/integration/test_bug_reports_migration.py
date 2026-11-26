@@ -1,3 +1,5 @@
+from parallel_databases import migration_database_name
+
 import os
 from pathlib import Path
 
@@ -18,7 +20,7 @@ def test_bug_reports_upgrade_preserves_data_and_can_be_reapplied(app, tmp_path):
         path = os.environ.get("TEST_MYSQL_MIGRATION_DBPATH")
         assert path and path != os.environ.get("TEST_MYSQL_DBPATH")
         url = get_mysql_url(path)
-        assert url.database == "ticketsystem_migration_test"
+        assert url.database == migration_database_name()
     else:
         url = sa.URL.create("sqlite", database=str(tmp_path / "reports.db"))
     config = Config()

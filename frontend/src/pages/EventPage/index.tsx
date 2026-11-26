@@ -87,7 +87,7 @@ export default function EventPage()
 					</tbody></DataTable>}
 				</Section>}
 			</div>
-			{canPromoCodes && <PromoCodes key={eventId} eventId={eventId} />}
+			{canPromoCodes && event.data.onlineSalesConfigured && <PromoCodes key={eventId} eventId={eventId} />}
 			{canDelete && <div className="danger-zone"><button className="button button_danger" onClick={deleteFormOpen.setT}>Удалить мероприятие</button></div>}
 			<CreateTicketForm eventId={eventId} open={createFormOpen.v} close={createFormOpen.setF} setTicket={ticketOpen.set} />
 			<ViewTicket ticket={ticketOpen.v} event={event.data} close={() => ticketOpen.set(null)} />

@@ -32,10 +32,10 @@ def events():
     return jsonify(
         [
             {
-                **event.get_dict(),
-                **({"ticketCount": counts.get(event.id, 0)} if can_manage else {}),
+                **event_data,
+                **({"ticketCount": counts.get(event_data["id"], 0)} if can_manage else {}),
             }
-            for event in events
+            for event_data in Event.get_dicts(events)
         ]
     )
 

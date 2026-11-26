@@ -37,15 +37,9 @@ test("wrong-event response preserves calendar dates", () =>
 	const result = parseCheckTicketResponse({ operation: "entry", success: false, errorCode: "event", ticket, event: eventFixture(), checkin: null });
 	expect(result.event?.date).toBe("2026-10-26");
 });
-test("rejects missing fields and impossible success combinations", () =>
+test("a different scanner operation cannot replace the requested operation", () =>
 {
 	const response: ResponseCheckTicket = { operation: "entry", success: true, errorCode: null, ticket, event: null, checkin };
-	for (const field of ["operation", "checkin"])
-	{
-		const malformed = { ...response };
-		Reflect.deleteProperty(malformed, field);
-		expect(() => parseCheckTicketResponse(malformed)).toThrow();
-	}
 	expect(() => parseCheckTicketResponse(response, "merch")).toThrow();
 	expect(() => parseCheckTicketResponse({ ...response, checkin: { ...checkin, checkedAt: "" } })).toThrow();
 });

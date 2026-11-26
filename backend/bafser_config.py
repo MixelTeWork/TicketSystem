@@ -51,6 +51,16 @@ api_url = "/api/"
 blueprints_package = "blueprints"
 data_tables_package = "data"
 
+# Set these only after checking the proxy chain on the hosting account.
+client_ip_header = os.environ.get("TICKETSYSTEM_CLIENT_IP_HEADER") or None
+client_ip_networks = tuple(value.strip() for value in os.environ.get("TICKETSYSTEM_CLIENT_IP_NETWORKS", "").split(",") if value.strip())
+client_ip_proxy_value = os.environ.get("TICKETSYSTEM_CLIENT_IP_PROXIES", "1")
+if not client_ip_proxy_value.isascii() or not client_ip_proxy_value.isdecimal() or int(client_ip_proxy_value) < 1:
+    raise ValueError("TICKETSYSTEM_CLIENT_IP_PROXIES must be a positive integer")
+client_ip_proxies = int(client_ip_proxy_value)
+if client_ip_header is None and client_ip_networks:
+    raise ValueError("Set TICKETSYSTEM_CLIENT_IP_HEADER together with trusted networks")
+
 
 @overload
 def _sales_integer(name: str, default: int) -> int: ...

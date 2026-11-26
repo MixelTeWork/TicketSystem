@@ -1,4 +1,5 @@
-from typing import Literal
+import base64
+from typing import Literal, TypedDict
 
 from bafser import (
     Constants,
@@ -14,17 +15,24 @@ from bafser import (
     protected_route,
     response_not_found,
 )
-from flask import Blueprint, abort, jsonify
+from flask import Blueprint, abort, current_app, jsonify
 
 from data._operations import Operations
 from data.event import Event
+from data.font import Font
 from data.img import Image
 from data.ticket_category import TicketCatalogData, TicketCategory
 from data.ticket_type import TicketType, TicketTypeData
 from data.user import User
 from utils import access_required_by_eventId
+from utils.ticket_rendering import RenderError, TicketRenderData, TicketRenderResources, preview_ticket_png
 
 bp = Blueprint("ticket_types", __name__)
+
+
+class TicketDesignPreviewData(TypedDict):
+    image: str | None
+    warnings: list[str]
 
 
 class CategoryIdRefJson(JsonObj):
@@ -213,3 +221,46 @@ def change_ticket_type(typeId: int):
     user.db_sess.commit()
 
     return ttype.get_dict()
+
+
+@bp.get("/api/ticket_types/<int:typeId>/preview")
+@doc_api(res=TicketDesignPreviewData, desc="Проверить сохранённое оформление на тестовом билете")
+@protected_route(perms=Operations.change_ticket_types)
+def ticket_type_preview(typeId: int):
+    user = User.current
+    ttype = TicketType.get(typeId)
+    if ttype is None:
+        return response_not_found("ticketType", typeId)
+    if not user.has_access(ttype.eventId):
+        abort(403)
+
+    pattern = ttype.pattern
+    font_ids: set[int] = set()
+    if isinstance(pattern, dict) and isinstance(pattern.get("objects"), list):
+        for obj in pattern["objects"][:64]:
+            if isinstance(obj, dict) and type(obj.get("f")) is int and 0 <= obj["f"] <= 2_147_483_647:
+                font_ids.add(obj["f"])
+    fonts = Font.query().filter(Font.id.in_(font_ids)).all() if font_ids else []
+    resources = TicketRenderResources(
+        image_path=ttype.image.get_path() if ttype.image is not None and not ttype.image.deleted else None,
+        pattern=pattern,
+        font_paths={font.id: font.get_path() for font in fonts},
+        allowed_roots=(current_app.config["IMAGES_FOLDER"], current_app.config["FONTS_FOLDER"]),
+    )
+    sample = TicketRenderData(
+        ticket_id=1,
+        code="000-000000-0-00-0000",
+        person_name="Образец: Александра Константинопольская — Alexandra Example — 太阳",
+        promocode="ПРИМЕР2026",
+        price=ttype.price,
+        event_name=ttype.event.name,
+        type_name=ttype.name,
+        valid_dates=tuple(ttype.valid_dates),
+    )
+    # Keep rendering outside the read transaction, including optional JWT locks.
+    user.db_sess.rollback()
+    try:
+        rendered, messages = preview_ticket_png(sample, resources)
+    except (RenderError, ImportError, MemoryError, OSError, ValueError):
+        return {"image": None, "warnings": ["Не удалось построить образец. Проверьте фон, шрифты и размеры элементов."]}
+    return {"image": "data:image/png;base64," + base64.b64encode(rendered.png).decode("ascii"), "warnings": messages}

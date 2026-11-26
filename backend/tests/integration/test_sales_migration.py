@@ -1,5 +1,7 @@
 """Exercise the additive release on occupied historical schemas, including rollback refusal."""
 
+from parallel_databases import migration_database_name
+
 import json
 import os
 from datetime import date, datetime, timedelta
@@ -26,7 +28,7 @@ def test_online_sales_migration_preserves_legacy_data_and_refuses_loss(app, tmp_
         path = os.environ.get("TEST_MYSQL_MIGRATION_DBPATH")
         assert path and path != os.environ.get("TEST_MYSQL_DBPATH")
         url = get_mysql_url(path)
-        assert url.database == "ticketsystem_migration_test"
+        assert url.database == migration_database_name()
     else:
         url = sa.URL.create("sqlite", database=str(tmp_path / "sales-migration.db"))
     config = Config()

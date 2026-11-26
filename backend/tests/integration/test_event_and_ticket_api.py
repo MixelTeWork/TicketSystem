@@ -84,11 +84,13 @@ def test_event_create_update_and_delete_contract(manager_context: ManagerContext
     deleted = client.delete("/api/events/{}".format(event_id))
 
     assert created.status_code == 200
-    assert set(created.get_json()) == {"id", "name", "date", "active", "endDate", "dayCount", "days"}
+    assert set(created.get_json()) == {"id", "name", "date", "active", "endDate", "dayCount", "days", "onlineSalesConfigured"}
     assert created.get_json()["active"] is True
+    assert created.get_json()["onlineSalesConfigured"] is False
     assert updated.status_code == 200
     assert updated.get_json()["name"] == "Renamed"
     assert updated.get_json()["active"] is True
+    assert updated.get_json()["onlineSalesConfigured"] is False
     assert deleted.status_code == 200
     assert deleted.get_json() == {"msg": "ok"}
     missing = client.get("/api/events/{}".format(event_id))
@@ -363,7 +365,7 @@ def test_ticket_type_list_batch_update_and_design(manager_context: ManagerContex
     designed = client.post(
         "/api/ticket_types/{}".format(vip["id"]),
         json={
-            "pattern": {"width": 1280, "height": 720, "objects": []},
+            "pattern": {"width": 1280, "height": 720, "objects": [{"type": "qr", "x": 0, "y": 0, "w": 100, "h": 100, "c": "#000"}]},
             "img": {
                 "name": "background",
                 "data": "data:image/png;base64," + image,
@@ -377,7 +379,7 @@ def test_ticket_type_list_batch_update_and_design(manager_context: ManagerContex
     replaced = client.post(
         "/api/ticket_types/{}".format(vip["id"]),
         json={
-            "pattern": {"width": 640, "height": 360, "objects": []},
+            "pattern": {"width": 640, "height": 360, "objects": [{"type": "qr", "x": 0, "y": 0, "w": 100, "h": 100, "c": "#000"}]},
             "img": {
                 "name": "replacement",
                 "data": "data:image/png;base64," + image,

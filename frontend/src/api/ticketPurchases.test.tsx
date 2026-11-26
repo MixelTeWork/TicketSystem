@@ -82,8 +82,9 @@ test("scanner permission alone does not request purchase metadata", () =>
 	expect(fetchMock).not.toHaveBeenCalled();
 });
 
-test("manual purchase null is valid while inconsistent amounts are rejected", () =>
+test("purchase data is displayed according to the backend contract without recalculating money", () =>
 {
 	expect(parseTicketPurchase(null)).toBeNull();
-	expect(() => parseTicketPurchase({ ...purchase, finalPrice: 900 })).toThrow("Некорректный ответ покупки");
+	const data = { ...purchase, finalPrice: 900 };
+	expect(parseTicketPurchase(data)).toBe(data);
 });

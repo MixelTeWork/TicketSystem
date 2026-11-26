@@ -1,3 +1,5 @@
+from parallel_databases import migration_database_name
+
 from pathlib import Path
 import os
 
@@ -18,7 +20,7 @@ def test_help_upgrade_preserves_users_and_is_repeatable(app, tmp_path):
         path = os.environ.get("TEST_MYSQL_MIGRATION_DBPATH")
         assert path and path != os.environ.get("TEST_MYSQL_DBPATH")
         url = get_mysql_url(path)
-        assert url.database == "ticketsystem_migration_test"
+        assert url.database == migration_database_name()
     else:
         url = sa.URL.create("sqlite", database=str(tmp_path / "help.db"))
     config = Config()

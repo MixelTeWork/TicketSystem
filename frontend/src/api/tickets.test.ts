@@ -16,20 +16,14 @@ test("retains historical unknown times and actors", () =>
 	expect(ticket.checkins[0].checkedAt).toBeNull();
 	expect(ticket.checkins[0].checkedBy).toBeNull();
 });
-test.each(["onlinePurchase", "typeDeleted", "checkins", "dayOffsets", "validDates", "merchIssuedAt", "merchIssuedById", "merchIssuedBy"])("rejects a missing required %s instead of inventing a value", field =>
-{
-	const response = ticketResponseFixture();
-	Reflect.deleteProperty(response, field);
-	expect(() => parseTicketResponse(response)).toThrow("Некорректный ответ билета");
-});
 test("rejects malformed known timestamps", () =>
 {
 	expect(() => parseTicketResponse(ticketResponseFixture({ createdDate: "invalid" }))).toThrow();
 });
 
-test.each(["byDay", "checkinCount", "merchIssued", "name"])("rejects missing statistics %s", field =>
+test("keeps statistics without duplicating backend calculations", () =>
 {
 	const row = statsFixture();
-	Reflect.deleteProperty(row, field);
-	expect(() => parseTicketStats([row])).toThrow("Некорректный ответ статистики");
+	const rows = [row];
+	expect(parseTicketStats(rows)).toBe(rows);
 });

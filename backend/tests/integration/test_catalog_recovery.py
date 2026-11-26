@@ -264,14 +264,14 @@ def test_unchanged_pending_target_does_not_revive_exhausted_publication_job(
     assert recover_catalogs(config=context.config, now=NOW) == 1
     db_session.execute(update(BackgroundJob).where(
         BackgroundJob.kind == JobKind.publish_catalog, BackgroundJob.referenceId == context.sale_id,
-    ).values(state=JobState.done, attempts=5, lastErrorCode="catalog_unavailable"))
+    ).values(state=JobState.failed, attempts=5, lastErrorCode="catalog_unavailable"))
     db_session.commit()
     exhausted = _metadata(context)
     assert exhausted[-1] == 5
     assert recover_catalogs(config=context.config, now=NOW) == 0
     assert _metadata(context) == exhausted
     job = db_session.query(BackgroundJob).filter_by(kind=JobKind.publish_catalog, referenceId=context.sale_id).one()
-    assert job.state == JobState.done and job.lastErrorCode == "catalog_unavailable"
+    assert job.state == JobState.failed and job.lastErrorCode == "catalog_unavailable"
 
 
 @pytest.mark.parametrize("change_meaning", [False, True])

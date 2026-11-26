@@ -139,7 +139,7 @@ def _read_snapshot(sale_id: int, config: SalesConfig, now: datetime, *, session:
         or config.seller_id != sale.sellerId
         or seller is None
         or seller.deleted
-        or not seller.has_any_role((Roles.owner,))
+        or not seller.has_any_role((Roles.manager, Roles.owner))
     )
     variants = (
         TicketType.query(db_sess=session)

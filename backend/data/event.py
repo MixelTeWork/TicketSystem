@@ -33,6 +33,7 @@ class EventData(TypedDict):
     endDate: str
     dayCount: int
     days: list[EventDayData]
+    onlineSalesConfigured: bool
 
 
 class EventListData(EventData):
@@ -175,7 +176,7 @@ class Event(SqlAlchemyBase, ObjMixin):
         by_event = {}
         for event_id, user in access:
             by_event.setdefault(event_id, []).append(user.get_dict())
-        return [{**event.get_dict(), "deleted": event.deleted, "access": by_event.get(event.id, [])} for event in events]
+        return [{**data, "deleted": event.deleted, "access": by_event.get(event.id, [])} for event, data in zip(events, Event.get_dicts(events))]
 
     @staticmethod
     def all_for_user(user: User) -> list[Event]:
@@ -247,12 +248,36 @@ class Event(SqlAlchemyBase, ObjMixin):
         Log.updated(self, actor, changes=changes, commit=commit)
 
     def get_dict(self) -> EventData:
+        return Event.get_dicts([self])[0]
+
+    @staticmethod
+    def get_dicts(events: list[Event]) -> list[EventData]:
+        """Read sales capability once for the list without caching it on models."""
+        from data.sale import Sale
+        from data.sales_config import get_sales_config
+
+        if not events:
+            return []
+        from flask import has_app_context
+
+        seller_id = get_sales_config().seller_id if has_app_context() else None
+        connected: set[int] = set()
+        if seller_id is not None:
+            connected = set(
+                events[0]
+                .db_sess.execute(select(Sale.eventId).where(Sale.eventId.in_([event.id for event in events]), Sale.sellerId == seller_id))
+                .scalars()
+            )
+        return [event._get_dict(online_sales_configured=event.id in connected) for event in events]
+
+    def _get_dict(self, *, online_sales_configured: bool) -> EventData:
         return cast(
             EventData,
             {
                 **self.to_dict(only=("id", "name", "active", "date", "endDate")),
                 "dayCount": self.day_count,
                 "days": [day.get_dict() for day in self.days],
+                "onlineSalesConfigured": online_sales_configured,
             },
         )
 

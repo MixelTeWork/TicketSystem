@@ -13,13 +13,19 @@ from email.message import EmailMessage
 from email.parser import BytesHeaderParser
 from email.policy import SMTP
 from email.utils import format_datetime
-from typing import Protocol
+from functools import lru_cache
+from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from jinja2 import Template
 
 _EMAIL_LOCAL = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]{1,64}\Z")
 _DOMAIN_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 _MESSAGE_ID = re.compile(r"<[A-Za-z0-9._-]{1,128}@[A-Za-z0-9.-]{1,100}>\Z")
 _MAX_MESSAGE_BYTES = 128 * 1024 * 1024
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_SINGLE_PNG_MIME_RESERVE = 4096
 
 
 class MailError(Exception):
@@ -57,13 +63,20 @@ def _safe_text(value: str, maximum: int) -> bool:
 class MailConfig:
     sender_email: str = field(repr=False)
     support_email: str = field(repr=False)
-    max_message_bytes: int = 20 * 1024 * 1024
+    # Set from the qualified SMTP account limit, including MIME/base64 overhead.
+    max_message_bytes: int
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sender_email", _email_address(self.sender_email))
         object.__setattr__(self, "support_email", _email_address(self.support_email))
         if type(self.max_message_bytes) is not int or not 1 <= self.max_message_bytes <= _MAX_MESSAGE_BYTES:
             raise ValueError("Invalid mail size limit")
+
+    @property
+    def png_budget(self) -> int:
+        """Conservative single-PNG budget; final serialized bytes are still checked."""
+        # Include long From/To/Reply-To addresses, the refund text and resend headers.
+        return max(0, (self.max_message_bytes - _SINGLE_PNG_MIME_RESERVE) // 78 * 57)
 
 
 @dataclass(frozen=True)
@@ -112,6 +125,19 @@ class MailTransport(Protocol):
         ...
 
 
+@lru_cache(maxsize=1)
+def _mail_templates() -> tuple[Template, Template]:
+    from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+    environment = Environment(
+        loader=FileSystemLoader(Path(__file__).resolve().parent.parent / "resources" / "mail"),
+        autoescape=False,
+        undefined=StrictUndefined,
+        keep_trailing_newline=True,
+    )
+    return environment.get_template("subject.txt"), environment.get_template("body.txt")
+
+
 def build_ticket_message(part: MailPartData, attachments: tuple[PngAttachment, ...], *, config: MailConfig) -> bytes:
     """Build reproducible final MIME bytes; membership and Message-ID belong to the durable plan."""
     try:
@@ -153,15 +179,17 @@ def build_ticket_message(part: MailPartData, attachments: tuple[PngAttachment, .
         message["Reply-To"] = config.support_email
         message["Message-ID"] = part.message_id
         message["Date"] = format_datetime(created_at)
-        extra = "Дополнительная отправка. " if part.batch_number > 1 else ""
-        message["Subject"] = f"{extra}Билеты заказа {part.order_ref} — письмо {part.part_number} из {part.part_count}"
-        codes = ", ".join(attachment.ticket_code for attachment in attachments)
-        message.set_content(
-            f"{extra}Заказ {part.order_ref}. Письмо {part.part_number} из {part.part_count}.\n\n"
-            f"Билеты во вложениях: {codes}.\n\n"
-            f"Для возврата напишите на {config.support_email}, укажите номер заказа и номера возвращаемых билетов.\n",
-            charset="utf-8",
-        )
+        values = {
+            "repeated": part.batch_number > 1,
+            "order_ref": part.order_ref,
+            "part_number": part.part_number,
+            "part_count": part.part_count,
+            "ticket_codes": ", ".join(attachment.ticket_code for attachment in attachments),
+            "support_email": config.support_email,
+        }
+        subject, body = _mail_templates()
+        message["Subject"] = subject.render(**values).strip()
+        message.set_content(body.render(**values), charset="utf-8")
         for attachment in attachments:
             message.add_attachment(attachment.png, maintype="image", subtype="png", filename=f"ticket-{attachment.ticket_id}.png")
         # A fixed boundary also makes the exact size used for planning reproducible after restart.

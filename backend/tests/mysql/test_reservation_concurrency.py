@@ -15,7 +15,8 @@ from sqlalchemy import select
 
 from data.sales_commands import quote_cart, reserve_order
 from data.sales_config import SalesConfig
-from data.sales_contracts import CartInput, CartItemInput, OrderIntent
+from data.sales_contracts import CartJson, OrderIntent
+from sales_inputs import make_cart, make_visitor
 
 if TYPE_CHECKING:
     from flask import Flask
@@ -66,8 +67,8 @@ def concurrent_sale(db_session: Session, admin: User, user_factory: UserFactory,
     return context
 
 
-def _cart(context: ConcurrentSale, *, promo: str = "") -> CartInput:
-    return CartInput("buyer@example.test", (CartItemInput("visitor", context.type_id, "Visitor"),), promo)
+def _cart(context: ConcurrentSale, *, promo: str = "") -> CartJson:
+    return make_cart("buyer@example.test", (make_visitor("visitor", context.type_id, "Visitor"),), promo)
 
 
 def _intent(context: ConcurrentSale, *, promo: str = "") -> OrderIntent:

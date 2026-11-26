@@ -297,6 +297,8 @@ def test_only_complete_consistent_deposit_is_paid_and_decline_never_closes(
 def test_chargeback_preserves_money_for_manual_review(config: AlfaConfig):
     result = AlfaGateway(config, opener=BankOpener([response(status_body(chargeback=True))])).status(lookup())
     assert result.state == GatewayState.unknown and result.paid_amount_kopecks == 10_000
+    assert result.disputed is True and result.uncertainty_reason.value == "disputed"
+    assert (result.provider_order_status, result.provider_action_code, result.provider_payment_state) == (2, 0, "DEPOSITED")
 
 
 @pytest.mark.parametrize("changes", [

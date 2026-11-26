@@ -37,6 +37,8 @@ fi
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 DEPLOY_HEALTH_URL="${DEPLOY_HEALTH_URL:-}"
+DEPLOY_WORKER_WAIT_SECONDS="${DEPLOY_WORKER_WAIT_SECONDS:-180}"
+[[ "$DEPLOY_WORKER_WAIT_SECONDS" =~ ^[0-9]+$ ]] || { echo 'Invalid DEPLOY_WORKER_WAIT_SECONDS' >&2; exit 1; }
 
 # Setup и Apache используют один постоянный storage независимо от cwd/.env.
 # Значение также встраивается в WSGI: окружение deploy.sh не наследуется Apache.
@@ -68,6 +70,7 @@ cleanup() {
     if [[ "$NEXT_WRITTEN" == 1 ]]; then
         rm -f -- "$PUBLIC/index.wsgi.next" || true
     fi
+    rm -f -- "$BASE/current.next" || true
     [[ -z "$TMP" ]] || rm -rf -- "$TMP" || true
     # После переключения релиз сохраняем: старые процессы могут его использовать.
     if [[ "$RELEASE_CREATED" == 1 && "$ACTIVATED" == 0 ]]; then
@@ -95,6 +98,7 @@ tar -xzf "$TMP/source.tar.gz" -C "$TMP/source" --strip-components=1
 
 [[ -f "$TMP/source/main.py" ]] || fail "Missing main.py"
 [[ -f "$TMP/source/requirements.txt" ]] || fail "Missing requirements.txt"
+[[ -f "$TMP/source/worker.sh" && -f "$TMP/source/rollback.sh" ]] || fail "Missing worker/rollback launchers in the release"
 
 mkdir -- "$RELEASE"
 RELEASE_CREATED=1
@@ -117,6 +121,9 @@ ACTIVATE="$RELEASE/venv/bin/activate_this.py"
 # ВАЖНО: именно здесь явно выполняются Alembic (если use_alembic=True) и
 # init_database() внутри bafser. Production runtime использует AUTO_SETUP=False.
 # main.py НЕ запускает Flask-сервер, так как импортируется как модуль.
+# Cron uses a shared lock; wait for admitted work before touching the schema.
+exec 9>"$BASE/.release-switch.lock"
+flock -xw "$DEPLOY_WORKER_WAIT_SECONDS" 9 || fail "A sales worker is still running; setup was not started"
 echo "Preflight: initializing database and importing application"
 (
     cd -- "$RELEASE"
@@ -189,6 +196,27 @@ def application(environ, start_response):
         expected = os.path.realpath(os.path.join(BASE_DIR, "main.py"))
         loaded = os.path.realpath(getattr(main, "__file__", ""))
         healthy = loaded == expected
+        if healthy:
+            # Check the normal Flask health route, including the database.
+            from werkzeug.test import EnvironBuilder
+
+            probe = {}
+
+            def probe_response(status, headers, exc_info=None):
+                probe["status"] = status
+
+            builder = EnvironBuilder(path="/api/health", method="GET")
+            result = _flask_app(builder.get_environ(), probe_response)
+            try:
+                payload = b"".join(result)
+                import json
+                healthy = probe.get("status") == "200 OK" and json.loads(payload).get("status") == "ok"
+            except (ValueError, AttributeError):
+                healthy = False
+            finally:
+                if hasattr(result, "close"):
+                    result.close()
+                builder.close()
         body = (DEPLOY_SHA if healthy else "stale-python-modules").encode("ascii")
         start_response(
             "200 OK" if healthy else "503 Service Unavailable",
@@ -198,6 +226,10 @@ def application(environ, start_response):
                 ("Content-Length", str(len(body))),
             ],
         )
+        return [body]
+    if os.path.isfile(os.path.join(STORAGE_DIR, ".maintenance")):
+        body = b"Maintenance"
+        start_response("503 Service Unavailable", [("Content-Type", "text/plain"), ("Cache-Control", "no-store"), ("Retry-After", "60")])
         return [body]
     return _flask_app(environ, start_response)
 EOF
@@ -234,6 +266,36 @@ if [[ -f "$PUBLIC/index.wsgi" ]]; then
     cp -p -- "$PUBLIC/index.wsgi" "$BASE/index.wsgi.previous"
 fi
 
+# Bootstrap the previous pointer from an older generated WSGI when necessary.
+PREVIOUS=""
+if [[ -L "$BASE/current" ]]; then
+    PREVIOUS="$(readlink -f -- "$BASE/current")"
+elif [[ -f "$BASE/index.wsgi.previous" ]]; then
+    PREVIOUS="$("$PYTHON_BIN" - "$BASE/index.wsgi.previous" <<'PY'
+import ast
+import sys
+with open(sys.argv[1], encoding="utf-8") as stream:
+    tree = ast.parse(stream.read())
+for statement in tree.body:
+    if isinstance(statement, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "BASE_DIR" for target in statement.targets):
+        if isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str):
+            print(statement.value.value)
+            break
+PY
+)"
+fi
+if [[ -n "$PREVIOUS" ]]; then
+    case "$PREVIOUS" in "$BASE/releases/"*) ;; *) fail "Previous release is outside releases/" ;; esac
+    [[ -d "$PREVIOUS" ]] || fail "Previous release is missing"
+    ln -s -- "$PREVIOUS" "$BASE/current.next"
+    mv -Tf -- "$BASE/current.next" "$BASE/current.previous"
+fi
+cp -- "$RELEASE/worker.sh" "$BASE/worker.sh.next"
+cp -- "$RELEASE/rollback.sh" "$BASE/rollback.sh.next"
+chmod 700 -- "$BASE/worker.sh.next" "$BASE/rollback.sh.next"
+mv -f -- "$BASE/worker.sh.next" "$BASE/worker.sh"
+mv -f -- "$BASE/rollback.sh.next" "$BASE/rollback.sh"
+
 cp -- "$TMP/index.wsgi" "$PUBLIC/index.wsgi.next"
 NEXT_WRITTEN=1
 chmod 755 -- "$PUBLIC/index.wsgi.next"
@@ -241,7 +303,23 @@ chmod 755 -- "$PUBLIC/index.wsgi.next"
 echo "Activating $VERSION"
 # При аварии между mv и установкой флага нельзя удалять уже активный релиз.
 ACTIVATED=1
-mv -f -- "$PUBLIC/index.wsgi.next" "$PUBLIC/index.wsgi"
+ln -s -- "$RELEASE" "$BASE/current.next"
+CURRENT_BEFORE=""
+if [[ -L "$BASE/current" ]]; then CURRENT_BEFORE="$(readlink -f -- "$BASE/current")"; fi
+mv -Tf -- "$BASE/current.next" "$BASE/current"
+if ! mv -f -- "$PUBLIC/index.wsgi.next" "$PUBLIC/index.wsgi"; then
+    # A handled rename failure must not admit workers from a different release.
+    if [[ -n "$CURRENT_BEFORE" ]]; then
+        if ! { ln -s -- "$CURRENT_BEFORE" "$BASE/current.next" && mv -Tf -- "$BASE/current.next" "$BASE/current"; }; then
+            touch -- "$BASE/storage/.maintenance"
+            fail "WSGI activation and worker restoration failed; maintenance is enabled"
+        fi
+    elif ! rm -f -- "$BASE/current"; then
+        touch -- "$BASE/storage/.maintenance"
+        fail "WSGI activation and worker restoration failed; maintenance is enabled"
+    fi
+    fail "WSGI activation failed; the worker pointer was restored"
+fi
 NEXT_WRITTEN=0
 
 echo "WSGI updated: $VERSION"

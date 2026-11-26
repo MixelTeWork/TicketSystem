@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { ApiError } from "./dataTypes";
 import { useHasPermission } from "./operations";
 import { useSessionVersion } from "./session";
 import { fetchJsonGet } from "../utils/fetch";
@@ -21,9 +20,6 @@ export const queryKeyTicketPurchase = (ticketId: ItemId) => ["ticket_purchase", 
 
 export function parseTicketPurchase(data: TicketPurchaseData | null): TicketPurchaseData | null
 {
-	if (data === null) return null;
-	if (!data || typeof data.orderRef != "string" || typeof data.buyerEmail != "string" || typeof data.bankOrderId != "string" || !Number.isInteger(data.bankPosition) || data.bankPosition < 1 || !Number.isInteger(data.basePrice) || data.basePrice < 1 || !Number.isInteger(data.discountAmount) || data.discountAmount < 0 || !Number.isInteger(data.finalPrice) || data.finalPrice < 1 || data.basePrice - data.discountAmount != data.finalPrice || !(data.promoCode === null || typeof data.promoCode == "string"))
-		throw new ApiError("Некорректный ответ покупки");
 	return data;
 }
 

@@ -118,7 +118,7 @@ export default function EditTicketTypesForm({ eventId, event, open, close }: Edi
 							<label className={styles.typeField}><span>Лимит</span><input aria-label={`Количество вида билета ${number}`} title="Пусто — без лимита" type="number" min={0} step={1} placeholder="без лимита" value={variant.quantity ?? ""} disabled={busy} onChange={e => patchVariant(category.key, index, { quantity: e.target.value == "" ? null : Number(e.target.value) })} /></label>
 							<button type="button" className={`button ${styles.removeButton}`} aria-label={`Удалить вид билета ${number}`} disabled={busy} onClick={() => patchVariant(category.key, index, { selected: false })}>×</button>
 						</div>
-						<label className="check-label"><input type="checkbox" aria-label={`В продаже: ${variant.name || `вид билета ${number}`}`} title="Новые онлайн-покупки" checked={variant.onlineSaleEnabled} disabled={busy} onChange={e => patchVariant(category.key, index, { onlineSaleEnabled: e.target.checked })} /><span>В продаже</span><small className="muted">Новые онлайн-покупки</small></label>
+						{event?.onlineSalesConfigured && <label className="check-label"><input type="checkbox" aria-label={`В продаже: ${variant.name || `вид билета ${number}`}`} title="Новые онлайн-покупки" checked={variant.onlineSaleEnabled} disabled={busy} onChange={e => patchVariant(category.key, index, { onlineSaleEnabled: e.target.checked })} /><span>В продаже</span><small className="muted">Новые онлайн-покупки</small></label>}
 						{multiday && <small className={styles.variantDates}>Действует: <TicketDates dates={variant.dayOffsets.flatMap(offset => event.days.filter(day => day.dayOffset == offset).map(day => day.date))} /></small>}
 					</div>;
 				})}

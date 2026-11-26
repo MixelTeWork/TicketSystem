@@ -111,7 +111,7 @@ def test_manual_payment_recovery_audit_is_atomic_and_does_not_log_repeated_pendi
     case = payment_case
     _start(case)
     case.gateway.status_error = "bank_invalid_response"
-    assert commands.reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=1)) is False
+    assert commands.reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=1)).status.value == "manual_review"
     order = _order(db_session, case)
     assert order.paymentState.value == "manual_review" and order.paidAt is None
     assert Log.query(db_sess=db_session).filter_by(tableName=Order.__tablename__, recordId=case.order_id).count() == 1
@@ -131,7 +131,7 @@ def test_manual_payment_recovery_audit_is_atomic_and_does_not_log_repeated_pendi
         order = _order(db_session, case)
         assert order.paymentState.value == "manual_review" and order.attentionCode == "bank_invalid_response"
         assert Log.query(db_sess=db_session).filter_by(tableName=Order.__tablename__, recordId=case.order_id).count() == 1
-    assert commands.reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=2)) is False
+    assert commands.reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=2)).reconciliation_done is False
     order = _order(db_session, case)
     assert order.paymentState.value == "pending" and order.attentionCode is None and order.paidAt is None
     audit = Log.query(db_sess=db_session).filter_by(tableName=Order.__tablename__, recordId=case.order_id).order_by(Log.id).all()
@@ -140,7 +140,7 @@ def test_manual_payment_recovery_audit_is_atomic_and_does_not_log_repeated_pendi
         "paymentState": ("manual_review", "pending"), "attentionCode": ("bank_invalid_response", None), "source": (None, "bank_status"),
     }
     assert "buyer@example.test" not in repr(audit[-1].changes) and case.access_token not in repr(audit[-1].changes)
-    assert commands.reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=3)) is False
+    assert commands.reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=3)).reconciliation_done is False
     db_session.rollback()
     assert Log.query(db_sess=db_session).filter_by(tableName=Order.__tablename__, recordId=case.order_id).count() == 2
 
@@ -403,13 +403,13 @@ def test_unknown_registration_holds_places_and_never_registers_again(
     assert first["paymentUrl"] is None and first["reservationState"] == "held"
     merchant_id = _attempt(db_session, case).merchantOrderId
     assert _start(case)["reservationState"] == "held"
-    assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=21)) is False
+    assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=21)).reconciliation_done is False
     assert expire_order(case.order_id, now=NOW + timedelta(minutes=21)) is False
     assert _order(db_session, case).reservationState.value == "held"
     assert len(case.gateway.register_calls) == 1
     if lost_after_store:
         case.gateway.pay(merchant_id)
-        assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=22)) is True
+        assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=22)).reconciliation_done is True
         attempt = _attempt(db_session, case)
         assert attempt.bankOrderId == case.gateway.observation(merchant_id).bank_order_id
         assert attempt.paidAmountKopecks == case.total_kopecks
@@ -427,12 +427,12 @@ def test_verified_payment_queues_one_atomic_ticket_issue(db_session: Session, pa
     _start(case)
     merchant_id = _attempt(db_session, case).merchantOrderId
     case.gateway.pay(merchant_id)
-    assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=1)) is True
+    assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=1)).reconciliation_done is True
     assert _order(db_session, case).paidAt is not None
     assert Ticket.query(db_sess=db_session).count() == 0
     assert BackgroundJob.query(db_sess=db_session).filter_by(kind=JobKind.issue_order, referenceId=case.order_id).count() == 1
-    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)) is True
-    assert issue_order(case.order_id, now=NOW + timedelta(minutes=3)) is True
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)).issued is True
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=3)).issued is True
     order = _order(db_session, case)
     assert order.reservationState.value == "consumed" and order.fulfillmentState.value == "issued"
     tickets = Ticket.query(db_sess=db_session).order_by(Ticket.id).all()
@@ -474,7 +474,7 @@ def test_stale_unpaid_status_cannot_undo_confirmed_payment(db_session: Session, 
     assert _order(db_session, case).paidAt == paid_at
     attempt = _attempt(db_session, case)
     assert attempt.paidAmountKopecks == case.total_kopecks and attempt.state.value == "paid"
-    assert issue_order(case.order_id, now=NOW + timedelta(minutes=3)) is True
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=3)).issued is True
 
 
 def test_invalid_status_after_full_payment_preserves_money_and_blocks_unissued_tickets(
@@ -488,7 +488,7 @@ def test_invalid_status_after_full_payment_preserves_money_and_blocks_unissued_t
     _start(case)
     merchant_id = _attempt(db_session, case).merchantOrderId
     case.gateway.pay(merchant_id)
-    assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=1)) is True
+    assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=1)).reconciliation_done is True
     paid_at = _order(db_session, case).paidAt
     assert paid_at is not None
     # A later incomplete refund response is not proof that issuance remains safe.
@@ -498,7 +498,7 @@ def test_invalid_status_after_full_payment_preserves_money_and_blocks_unissued_t
     assert order.paidAt == paid_at and order.reservationState.value == "held"
     assert order.fulfillmentState.value == "manual_review" and order.attentionCode is not None
     assert _attempt(db_session, case).paidAmountKopecks == case.total_kopecks
-    assert issue_order(case.order_id, now=NOW + timedelta(minutes=3)) is False
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=3)).issued is False
     db_session.rollback()
     assert Ticket.query(db_sess=db_session).count() == 0
     assert len(case.gateway.register_calls) == 1 and len(case.gateway.status_calls) == 2
@@ -525,7 +525,7 @@ def test_inconsistent_bank_identity_or_money_cannot_issue_or_release(
     }[mismatch]
     case.gateway.set_observation(merchant_id, replace(case.gateway.observation(merchant_id), **changes))
     reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=1))
-    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)) is False
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)).issued is False
     order = _order(db_session, case)
     assert order.reservationState.value == "held" and order.attentionCode is not None
     attempt = _attempt(db_session, case)
@@ -546,7 +546,7 @@ def test_partial_deposit_and_unknown_positive_facts_require_manual_review(db_ses
     assert _attempt(db_session, case).paidAmountKopecks == 100
     order = _order(db_session, case)
     assert order.reservationState.value == "held" and order.attentionCode is not None
-    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)) is False
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)).issued is False
 
 
 @pytest.mark.parametrize("changes", [
@@ -573,7 +573,7 @@ def test_malformed_bank_facts_cannot_enter_financial_history(
     assert attempt.paidAmountKopecks == 0 and attempt.refundedAmountKopecks == 0
     order = _order(db_session, case)
     assert order.paidAt is None and order.reservationState.value == "held" and order.attentionCode is not None
-    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)) is False
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)).issued is False
     assert Ticket.query(db_sess=db_session).count() == 0
 
 
@@ -591,7 +591,7 @@ def test_unknown_full_deposit_is_recorded_but_cannot_issue(db_session: Session, 
     order = _order(db_session, case)
     assert order.paidAt is not None and order.reservationState.value == "held"
     assert order.fulfillmentState.value == "manual_review" and order.attentionCode is not None
-    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)) is False
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)).issued is False
 
 
 @pytest.mark.parametrize("full_refund", [False, True])
@@ -610,7 +610,7 @@ def test_refund_before_issue_keeps_financial_facts_but_blocks_tickets(
     reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=1))
     attempt = _attempt(db_session, case)
     assert attempt.paidAmountKopecks == case.total_kopecks and attempt.refundedAmountKopecks == refunded_kopecks
-    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)) is False
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)).issued is False
     order = _order(db_session, case)
     assert order.paidAt is not None and order.fulfillmentState.value == "manual_review"
     assert Ticket.query(db_sess=db_session).count() == 0
@@ -627,7 +627,7 @@ def test_refund_after_issue_does_not_delete_tickets_or_lose_refund_history(db_se
     case.gateway.pay(merchant_id)
     paid = case.gateway.observation(merchant_id)
     reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=1))
-    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)) is True
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)).issued is True
     case.gateway.pay(merchant_id, refunded_kopecks=100)
     reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=3))
     case.gateway.set_observation(merchant_id, paid)
@@ -647,7 +647,7 @@ def test_only_proven_unpayable_status_releases_a_dispatched_order(db_session: Se
     merchant_id = _attempt(db_session, case).merchantOrderId
     assert expire_order(case.order_id, now=NOW + timedelta(minutes=21)) is False
     case.gateway.close(merchant_id)
-    assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=21)) is True
+    assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=21)).reconciliation_done is True
     assert _order(db_session, case).reservationState.value == "released"
     event = Event.get(case.context.event_id, for_update=True, db_sess=db_session)
     assert all(count.reserved == 0 for count in get_capacity_counts(event, case.context.type_ids).values())
@@ -670,7 +670,7 @@ def test_paid_after_confirmed_release_is_recorded_without_reacquiring_places(db_
     assert order.paymentState.value in ("paid", "manual_review")
     assert order.fulfillmentState.value == "manual_review" and order.attentionCode is not None
     assert _attempt(db_session, case).paidAmountKopecks == case.total_kopecks
-    assert issue_order(case.order_id, now=NOW + timedelta(minutes=23)) is False
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=23)).issued is False
     assert Ticket.query(db_sess=db_session).count() == 0
 
 
@@ -769,13 +769,13 @@ def test_unknown_paid_fact_commit_does_not_repeat_bank_io_or_issue_twice(
         raise DBAPIError("COMMIT", None, RuntimeError("simulated lost paid acknowledgement"), connection_invalidated=True)
 
     state = _intercept_payment_commit(monkeypatch, "paidAmountKopecks", lose_acknowledgement, predicate=lambda value: value > 0)
-    assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=1)) is True
+    assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=1)).reconciliation_done is True
     assert state["injected"] and len(case.gateway.register_calls) == 1 and len(case.gateway.status_calls) == 1
     order = _order(db_session, case)
     assert order.paidAt is not None
     assert BackgroundJob.query(db_sess=db_session).filter_by(kind=JobKind.issue_order, referenceId=case.order_id).count() == 1
-    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)) is True
-    assert issue_order(case.order_id, now=NOW + timedelta(minutes=3)) is True
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)).issued is True
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=3)).issued is True
     # The earlier fixture job read pins an RR snapshot; inspect the committed
     # issuer result in a fresh reader transaction.
     db_session.rollback()

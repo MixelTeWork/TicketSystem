@@ -1,11 +1,11 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import EventStatistics, { EventTotals, totalStats } from ".";
-import { parseTicketStats, type TicketStats } from "../../api/tickets";
+import type { TicketStats } from "../../api/tickets";
 import type { EventData } from "../../api/events";
 
 afterEach(cleanup);
-const event: EventData = { id: 7, name: "Два дня", date: "2026-10-20", active: true, endDate: "2026-10-21", dayCount: 2, days: [{ id: 1, dayOffset: 0, date: "2026-10-20" }, { id: 2, dayOffset: 1, date: "2026-10-21" }] };
+const event: EventData = { onlineSalesConfigured: true, id: 7, name: "Два дня", date: "2026-10-20", active: true, endDate: "2026-10-21", dayCount: 2, days: [{ id: 1, dayOffset: 0, date: "2026-10-20" }, { id: 2, dayOffset: 1, date: "2026-10-21" }] };
 const rows: TicketStats[] = [
 	{ categoryId: 10, categoryName: "Стандартная категория", price: null, deleted: false, categoryDeleted: false, validDates: [], typeId: 1, name: "Первый", count: 100, scanned: 80, checkinCount: 80, merchIssued: 70, authOnPltf: 0, dayOffsets: [0], byDay: [{ eventDayId: 1, dayOffset: 0, date: "2026-10-20", checkedIn: 80, eligible: 100 }, { eventDayId: 2, dayOffset: 1, date: "2026-10-21", checkedIn: 0, eligible: 0 }] },
 	{ categoryId: 10, categoryName: "Стандартная категория", price: null, deleted: false, categoryDeleted: false, validDates: [], typeId: 2, name: "Второй", count: 60, scanned: 45, checkinCount: 45, merchIssued: 35, authOnPltf: 0, dayOffsets: [1], byDay: [{ eventDayId: 1, dayOffset: 0, date: "2026-10-20", checkedIn: 0, eligible: 0 }, { eventDayId: 2, dayOffset: 1, date: "2026-10-21", checkedIn: 45, eligible: 60 }] },
@@ -67,9 +67,4 @@ test("single-day statistics keep the compact flat list", () =>
 	render(<EventStatistics event={{ ...event, dayCount: 1, endDate: event.date, days: event.days.slice(0, 1) }} rows={[rows[0]]} types={[]} canEdit={false} edit={vi.fn()} />);
 	expect(screen.getByText("Первый")).toBeTruthy();
 	expect(screen.queryByText("Стандартная категория")).toBeNull();
-});
-
-test.each([{ categoryId: undefined }, { categoryId: "10" }, { categoryId: 1.5 }, { categoryName: undefined }, { categoryName: null }])("rejects incomplete or invalid category DTO metadata: %j", fields =>
-{
-	expect(() => parseTicketStats([{ ...rows[0], ...fields } as unknown as TicketStats])).toThrow("Некорректный ответ статистики");
 });

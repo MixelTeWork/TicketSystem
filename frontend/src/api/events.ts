@@ -5,7 +5,7 @@ import { queryKey as ticketsKey, queryKeyStats as ticketStatsKey, queryKeyPages 
 import { queryKeyList as ticketTypesKey, queryKeyCatalog } from "./ticketTypes";
 import { queryKeyEvent as eventStaffKey } from "./staff";
 import { fetchJsonGet } from "../utils/fetch";
-import { isCalendarDate, type CalendarDate } from "../utils/dates";
+import { type CalendarDate } from "../utils/dates";
 import { queryListAddItem, queryListDeleteItem, queryListUpdateItem, queryInvalidate, useQueryListItems, stdQuery, itemQuery, type ItemId } from "../utils/query";
 import { stdMutation, stdMutationNoRes, itemMutation, itemDeleteMutation } from "../utils/mutations";
 
@@ -17,8 +17,6 @@ export const queryKeyScanner = (id: ItemId) => ["scanner_event", `${id}`];
 
 export function parseEventResponse<T extends EventData>(event: T): T
 {
-	if (!event || !Number.isInteger(event.id) || typeof event.name != "string" || typeof event.active != "boolean" || !isCalendarDate(event.date) || !isCalendarDate(event.endDate) || !Number.isInteger(event.dayCount) || event.dayCount < 1 || !Array.isArray(event.days) || event.days.some(day => !day || !Number.isInteger(day.id) || !Number.isInteger(day.dayOffset) || day.dayOffset < 0 || !isCalendarDate(day.date)))
-		throw new ApiError("Некорректный ответ мероприятия");
 	return event;
 }
 
@@ -100,6 +98,7 @@ export interface EventData
 	endDate: CalendarDate,
 	dayCount: number,
 	days: EventDayData[],
+	onlineSalesConfigured: boolean,
 }
 export interface EventDayData { id: number; dayOffset: number; date: CalendarDate; }
 export interface EventListData extends EventData

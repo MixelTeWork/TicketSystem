@@ -26,7 +26,7 @@ RENDERER_VERSION = "ticket-png-v1"
 FALLBACK_FONT_PATH = Path(__file__).resolve().parent.parent / "resources" / "fonts" / "PTSans-Regular.ttf"
 TEXT_TYPES = frozenset(("name", "promo", "code", "price"))
 IMAGE_EXTENSIONS = frozenset((".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"))
-FONT_EXTENSIONS = frozenset((".ttf", ".otf", ".woff", ".woff2"))
+FONT_EXTENSIONS = frozenset((".ttf", ".otf"))
 COLOR = re.compile(r"#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\Z")
 MAX_CMAP_ENTRIES = 65_536
 
@@ -152,6 +152,18 @@ def _display_label(value: str) -> str:
     return re.sub(r"[\x00-\x20\x7f]+", " ", value).strip(" ")
 
 
+def _ticket_texts(ticket: TicketRenderData) -> dict[str, str]:
+    return {
+        "name": ticket.person_name or "",
+        "promo": ticket.promocode or "",
+        "code": ticket.code,
+        "price": "" if ticket.price is None else f"{ticket.price}P",
+        "event": _display_label(ticket.event_name or "") or "Билет",
+        "variant": _display_label(ticket.type_name or ""),
+        "dates": ", ".join(ticket.valid_dates),
+    }
+
+
 def _normalize_pattern(pattern: Mapping[str, object] | str | None, limits: RenderLimits) -> tuple[_Object, ...] | None:
     try:
         if isinstance(pattern, str):
@@ -186,6 +198,36 @@ def _normalize_pattern(pattern: Mapping[str, object] | str | None, limits: Rende
         return tuple(result)
     except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
         return None
+
+
+def validate_ticket_pattern(pattern: object, *, limits: RenderLimits = RenderLimits()) -> None:
+    """Validate stored drawing instructions; placement and contrast are warnings."""
+    try:
+        if not isinstance(pattern, Mapping) or len(json.dumps(pattern, ensure_ascii=True, allow_nan=False)) > limits.max_pattern_chars:
+            raise ValueError("Invalid pattern")
+        if _normalize_pattern(pattern, limits) is None:
+            raise ValueError("Invalid drawing instructions")
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        raise RenderError("invalid_ticket_pattern") from None
+
+
+def validate_font_bytes(data: bytes, *, maximum: int = RenderLimits().max_font_bytes) -> None:
+    """Accept bounded SFNT fonts that both the cmap reader and Pillow can load."""
+    from fontTools.ttLib import TTFont, TTLibError
+    from PIL import ImageFont
+
+    try:
+        if not isinstance(data, bytes) or not 12 <= len(data) <= maximum or data[:4] not in (b"\x00\x01\x00\x00", b"OTTO", b"true"):
+            raise ValueError("Unsupported font")
+        if not 1 <= struct.unpack_from(">H", data, 4)[0] <= 256:
+            raise ValueError("Too many font tables")
+        with TTFont(BytesIO(data), lazy=True) as parsed:
+            if parsed.reader is None or not _bounded_cmap(parsed.reader["cmap"]):
+                raise ValueError("Unsupported cmap")
+            parsed.getBestCmap()
+        ImageFont.truetype(BytesIO(data), size=24)
+    except (OSError, ValueError, KeyError, IndexError, OverflowError, struct.error, AssertionError, TTLibError):
+        raise RenderError("invalid_font") from None
 
 
 def _safe_path(path: str | Path, roots: tuple[str | Path, ...], extensions: frozenset[str]) -> Path | None:
@@ -456,17 +498,44 @@ class TicketRenderBatch:
             self._font_cache_bytes += cost
         return font, cmap
 
-    def _font_for_text(self, text: str, obj: _Object, snapshot: _Snapshot) -> Any:
-        required = {ord(character) for character in text}
+    def _text_runs(self, text: str, obj: _Object, snapshot: _Snapshot) -> list[tuple[str, Any]]:
         candidates = (snapshot.fonts.get(obj.font, _FileData("missing")), snapshot.fallback)
-        available = False
-        for resource in candidates:
-            loaded = self._load_font(resource, max(1, round(obj.h)))
-            if loaded:
-                available = True
-                if required.issubset(loaded[1]):
-                    return loaded[0]
-        raise RenderError("unsupported_glyph" if available else "font_unavailable")
+        loaded = [font for resource in candidates if (font := self._load_font(resource, max(1, round(obj.h)))) is not None]
+        required = {ord(character) for character in text}
+        if loaded and required.issubset(loaded[0][1]):
+            return [(text, loaded[0][0])]
+        runs: list[tuple[str, Any]] = []
+        for character in text:
+            font = next((font for font, cmap in loaded if ord(character) in cmap), None)
+            if runs and runs[-1][1] is font:
+                runs[-1] = (runs[-1][0] + character, font)
+            else:
+                runs.append((character, font))
+        return runs
+
+    def _font_warning(self, texts: Mapping[str, str], objects: tuple[_Object, ...], snapshot: _Snapshot) -> str | None:
+        """Inspect the same glyph choices only when preparing a design preview."""
+        fallback_used = False
+        missing_glyph = False
+        for obj in objects:
+            if obj.type == "qr":
+                continue
+            text = re.sub(r"[\t\n\v\f\r]", " ", texts[obj.type])
+            if not text:
+                continue
+            selected = self._load_font(snapshot.fonts.get(obj.font, _FileData("missing")), max(1, round(obj.h))) if obj.font >= 0 else None
+            for _, font in self._text_runs(text, obj, snapshot):
+                if font is None:
+                    missing_glyph = True
+                elif obj.font >= 0 and (selected is None or font is not selected[0]):
+                    fallback_used = True
+        if missing_glyph and fallback_used:
+            return "Для части текста используется запасной шрифт. Символы, которых нет в обоих шрифтах, показаны квадратиками."
+        if missing_glyph:
+            return "Часть символов не поддерживается выбранным и запасным шрифтом и показана квадратиками."
+        if fallback_used:
+            return "Для части текста используется запасной шрифт: выбранный шрифт недоступен или не содержит нужных символов."
+        return None
 
     def _draw_text(self, image: Any, text: str, obj: _Object, snapshot: _Snapshot) -> None:
         from PIL import Image, ImageDraw
@@ -476,19 +545,46 @@ class TicketRenderBatch:
         text = re.sub(r"[\t\n\v\f\r]", " ", text)
         if len(text) > self.limits.max_text_chars:
             raise RenderError("text_limit")
-        font = self._font_for_text(text, obj, snapshot)
-        left, top, right, bottom = ImageDraw.Draw(image).textbbox((0, 0), text, font=font, anchor="ls")
-        left, top, right, bottom = math.floor(left), math.floor(top), math.ceil(right), math.ceil(bottom)
+        runs = self._text_runs(text, obj, snapshot)
+        draw = ImageDraw.Draw(image)
+        advance = 0.0
+        bounds: list[tuple[float, float, float, float]] = []
+        for value, font in runs:
+            if font is None:
+                bounds.append((advance, -obj.h * 0.75, advance + len(value) * obj.h * 0.65, 0))
+                advance += len(value) * obj.h * 0.65
+            else:
+                left, top, right, bottom = draw.textbbox((advance, 0), value, font=font, anchor="ls")
+                bounds.append((left, top, right, bottom))
+                advance += float(font.getlength(value))
+        left = math.floor(min(box[0] for box in bounds))
+        top = math.floor(min(box[1] for box in bounds))
+        right = math.ceil(max(box[2] for box in bounds))
+        bottom = math.ceil(max(box[3] for box in bounds))
         width, height = right - left, bottom - top
         if width <= 0 or height <= 0:
             return
         if width * height > self.limits.max_text_pixels or max(width, height) > self.limits.max_image_dimension * 16:
             raise RenderError("text_limit")
-        advance = float(font.getlength(text))
         scale = min(1.0, obj.w / advance) if advance else 1.0
         layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         try:
-            ImageDraw.Draw(layer).text((-left, -top), text, font=font, anchor="ls", fill=obj.color)
+            painter = ImageDraw.Draw(layer)
+            offset = 0.0
+            for value, font in runs:
+                if font is None:
+                    for _ in value:
+                        x = round(offset - left + obj.h * 0.08)
+                        y = round(-top - obj.h * 0.7)
+                        painter.rectangle(
+                            (x, y, x + max(1, round(obj.h * 0.45)), y + max(1, round(obj.h * 0.65))),
+                            outline=obj.color,
+                            width=max(1, round(obj.h / 18)),
+                        )
+                        offset += obj.h * 0.65
+                else:
+                    painter.text((offset - left, -top), value, font=font, anchor="ls", fill=obj.color)
+                    offset += float(font.getlength(value))
             if scale < 1:
                 resized = layer.resize((max(1, round(width * scale)), height), Image.Resampling.LANCZOS)
                 layer.close()
@@ -511,18 +607,21 @@ class TicketRenderBatch:
             raise RenderError("invalid_ticket_code") from None
 
     def _qr_safe(self, background: Any, objects: tuple[_Object, ...], matrix: list[list[bool]]) -> bool:
+        """A preview warning only; support light modules on a dark design too."""
         obj = next(obj for obj in objects if obj.type == "qr")
         x, y, width, height = map(round, (obj.x, obj.y, obj.w, obj.h))
         if width != height or width < len(matrix) * 3 or x < 0 or y < 0 or x + width > background.width or y + height > background.height:
             return False
-        if obj.color[3] != 255 or max(obj.color[:3]) > 96:
+        if obj.color[3] != 255:
             return False
         with background.crop((x, y, x + width, y + height)) as region:
-            if any(low < 200 for low, _ in region.getextrema()[:3]):
+            extrema = region.getextrema()[:3]
+            foreground = sum(obj.color[:3]) / 3
+            if foreground <= 96 and any(low < 200 for low, _ in extrema):
                 return False
-        # Later text must not paint across the scanner's code.
-        for text in objects:
-            if text.type in TEXT_TYPES and text.x < x + width and text.x + text.w > x and text.y < y + height and text.y + text.h > y:
+            if foreground >= 200 and any(high > 96 for _, high in extrema):
+                return False
+            if 96 < foreground < 200:
                 return False
         return True
 
@@ -533,19 +632,19 @@ class TicketRenderBatch:
         # Resize a module grid with nearest-neighbour, matching the existing Canvas QR.
         with Image.new("RGBA", (len(matrix), len(matrix)), (0, 0, 0, 0)) as grid:
             grid.putdata([obj.color if enabled else (0, 0, 0, 0) for row in matrix for enabled in row])
-            with grid.resize((round(obj.w), round(obj.h)), Image.Resampling.NEAREST) as qr:
+            with grid.resize((max(1, round(obj.w)), max(1, round(obj.h))), Image.Resampling.NEAREST) as qr:
                 image.alpha_composite(qr, (round(obj.x), round(obj.y)))
 
     @staticmethod
     def _standard_objects() -> tuple[_Object, ...]:
         return (
-            _Object("event", 44, 34, 1100, 48, (20, 28, 40, 255)),
-            _Object("variant", 44, 108, 690, 36, (20, 28, 40, 255)),
-            _Object("name", 44, 190, 690, 44, (0, 0, 0, 255)),
-            _Object("dates", 44, 288, 690, 28, (40, 40, 40, 255)),
-            _Object("promo", 44, 372, 690, 28, (40, 40, 40, 255)),
-            _Object("price", 44, 448, 690, 40, (0, 0, 0, 255)),
-            _Object("code", 44, 570, 1100, 30, (0, 0, 0, 255)),
+            _Object("event", 50, 46, 1090, 48, (24, 44, 68, 255)),
+            _Object("variant", 50, 128, 680, 32, (59, 81, 103, 255)),
+            _Object("name", 50, 218, 680, 44, (24, 44, 68, 255)),
+            _Object("dates", 50, 316, 680, 28, (59, 81, 103, 255)),
+            _Object("promo", 50, 398, 680, 28, (59, 81, 103, 255)),
+            _Object("price", 50, 464, 680, 40, (24, 44, 68, 255)),
+            _Object("code", 50, 602, 1090, 30, (24, 44, 68, 255)),
             _Object("qr", 790, 164, 360, 360, (0, 0, 0, 255)),
         )
 
@@ -569,14 +668,18 @@ class TicketRenderBatch:
         matrix = self._qr_matrix(ticket.code)
         background = self._decode_background(snapshot.image)
         objects = snapshot.objects
-        custom = False
-        if background is not None and objects is not None and self._qr_safe(background, objects, matrix):
-            custom = True
+        if background is not None and objects is not None:
             image = background.copy()
         else:
             if 1200 > self.limits.max_image_dimension or 1200 * 700 > self.limits.max_image_pixels:
                 raise RenderError("resource_limit")
-            image = Image.new("RGBA", (1200, 700), "white")
+            image = Image.new("RGBA", (1200, 700), (244, 247, 251, 255))
+            from PIL import ImageDraw
+
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((0, 0, 1200, 12), fill=(39, 92, 144, 255))
+            draw.rounded_rectangle((764, 138, 1174, 550), radius=22, fill="white")
+            draw.line((50, 574, 1150, 574), fill=(203, 214, 226, 255), width=2)
             objects = self._standard_objects()
             if any(obj.h > self.limits.max_font_size for obj in objects if obj.type != "qr"):
                 image.close()
@@ -584,26 +687,13 @@ class TicketRenderBatch:
             if len(matrix) * 3 > 360:
                 image.close()
                 raise RenderError("invalid_ticket_code")
-        texts = {
-            "name": ticket.person_name or "",
-            "promo": ticket.promocode or "",
-            "code": ticket.code,
-            "price": "" if ticket.price is None else f"{ticket.price}P",
-            "event": _display_label(ticket.event_name or "") or "Билет",
-            "variant": _display_label(ticket.type_name or ""),
-            "dates": ", ".join(ticket.valid_dates),
-        }
+        texts = _ticket_texts(ticket)
         try:
             for obj in objects:
-                if obj.type != "qr":
+                if obj.type == "qr":
+                    self._draw_qr(image, matrix, obj)
+                else:
                     self._draw_text(image, texts[obj.type], obj, snapshot)
-            # Glyph bearings can exceed their nominal rectangles. Check the actual
-            # text pixels as well before placing the QR over a clear light region.
-            if custom and not self._qr_safe(image, objects, matrix):
-                image.close()
-                standard = _Snapshot(None, _FileData("unused"), snapshot.fonts, snapshot.fallback, snapshot.fingerprint)
-                return self._render(ticket, standard)
-            self._draw_qr(image, matrix, next(obj for obj in objects if obj.type == "qr"))
             with _BoundedBuffer(self.limits.max_png_bytes) as output:
                 with image.convert("RGB") as rgb:
                     rgb.save(output, format="PNG", compress_level=6)
@@ -621,3 +711,24 @@ def render_ticket_png(
     """Render one PNG; use TicketRenderBatch for resource reuse across an order."""
     with TicketRenderBatch(limits=limits) as batch:
         return batch.render(ticket, resources)
+
+
+def preview_ticket_png(ticket: TicketRenderData, resources: TicketRenderResources) -> tuple[RenderedTicket, list[str]]:
+    """Render once at design changes; visual checks never replace the chosen design."""
+    messages: list[str] = []
+    with TicketRenderBatch() as batch:
+        snapshot = _snapshot(ticket, resources, batch.limits)
+        background = batch._decode_background(snapshot.image)
+        if background is None or snapshot.objects is None:
+            messages.append("Фон или макет недоступен. Показан стандартный билет.")
+            objects = batch._standard_objects()
+        else:
+            objects = snapshot.objects
+            if not batch._qr_safe(background, snapshot.objects, batch._qr_matrix(ticket.code)):
+                messages.append("Проверьте размер, положение и контраст QR-кода. Сделайте пробное сканирование с телефона.")
+            if any(obj.x < 0 or obj.y < 0 or obj.x + obj.w > background.width or obj.y + obj.h > background.height for obj in snapshot.objects):
+                messages.append("Часть элементов выходит за границы билета. Макет сохранён без изменения координат.")
+        font_warning = batch._font_warning(_ticket_texts(ticket), objects, snapshot)
+        if font_warning is not None:
+            messages.append(font_warning)
+        return batch._render(ticket, snapshot), messages

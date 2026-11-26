@@ -15,7 +15,8 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 
 from data.sales_commands import expire_order, get_order_status, quote_cart, reserve_order
 from data.sales_config import SalesConfig
-from data.sales_contracts import CartInput, CartItemInput, OrderIntent
+from data.sales_contracts import CartJson, OrderIntent
+from sales_inputs import make_cart, make_visitor
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -67,18 +68,36 @@ def sales_context(db_session: Session, admin: User, user_factory: UserFactory, t
     return context
 
 
-def _cart(context: SalesContext, *, type_ids: tuple[int, ...] | None = None, promo: str = "") -> CartInput:
-    return CartInput(
+def _cart(context: SalesContext, *, type_ids: tuple[int, ...] | None = None, promo: str = "") -> CartJson:
+    return make_cart(
         "buyer@example.test",
-        tuple(CartItemInput(f"visitor-{index}", type_id, f"Visitor {index}", f"https://example.test/{index}")
+        tuple(make_visitor(f"visitor-{index}", type_id, f"Visitor {index}", f"https://example.test/{index}")
               for index, type_id in enumerate(type_ids or (context.type_ids[0],))),
         promo,
     )
 
 
-def _intent(context: SalesContext, cart: CartInput) -> OrderIntent:
+def _intent(context: SalesContext, cart: CartJson) -> OrderIntent:
     quote = quote_cart(context.sale_key, cart, config=context.config, now=NOW)
     return OrderIntent(cart, str(uuid4()), "a" * 64, quote["quoteHash"])
+
+
+def test_manager_seller_does_not_need_the_system_owner_role(db_session, sales_context):
+    from bafser import UserRole
+
+    from data._roles import Roles
+    from data.sale import Sale
+
+    seller_id = Sale.get(sales_context.sale_id, db_sess=db_session).sellerId
+    db_session.query(UserRole).filter_by(userId=seller_id, roleId=Roles.owner).delete()
+    db_session.add(UserRole(userId=seller_id, roleId=Roles.manager))
+    db_session.commit()
+    assert quote_cart(sales_context.sale_key, _cart(sales_context), config=sales_context.config, now=NOW)["total"] == 100
+    db_session.query(UserRole).filter_by(userId=seller_id, roleId=Roles.manager).delete()
+    db_session.commit()
+    with pytest.raises(PublicError) as rejected:
+        quote_cart(sales_context.sale_key, _cart(sales_context), config=sales_context.config, now=NOW)
+    assert rejected.value.code == "sales_closed"
 
 
 def test_reserve_mixed_cart_persists_one_complete_intent_and_recovery_jobs(db_session: Session, sales_context: SalesContext):
@@ -172,14 +191,20 @@ def test_same_key_rejects_changed_intention(db_session: Session, sales_context: 
     reserve_order(context.sale_key, intent, config=context.config, now=NOW)
     changed = intent
     if change == "buyer":
-        changed = replace(intent, cart=replace(intent.cart, buyerEmail="another@example.test"))
+        changed = replace(intent, cart=make_cart("another@example.test", intent.cart.items, intent.cart.promoCode))
     elif change in ("visitor", "link"):
-        item = replace(intent.cart.items[0], **({"personName": "Different visitor"} if change == "visitor" else {"personLink": "different"}))
-        changed = replace(intent, cart=replace(intent.cart, items=(item,)))
+        original = intent.cart.items[0]
+        item = make_visitor(
+            original.clientItemId,
+            original.typeId,
+            "Different visitor" if change == "visitor" else original.personName,
+            "different" if change == "link" else original.personLink,
+        )
+        changed = replace(intent, cart=make_cart(intent.cart.buyerEmail, (item,), intent.cart.promoCode))
     elif change == "quote":
         changed = replace(intent, quoteHash="f" * 64)
     else:
-        changed = replace(intent, cart=replace(intent.cart, promoCode="ДРУГ-20"))
+        changed = replace(intent, cart=make_cart(intent.cart.buyerEmail, intent.cart.items, "ДРУГ-20"))
     with pytest.raises(PublicError) as error:
         reserve_order(context.sale_key, changed, config=context.config, now=NOW)
     assert error.value.code == "idempotency_conflict" and error.value.status == 409
@@ -246,9 +271,10 @@ def test_invalid_cart_is_atomic(db_session: Session, sales_context: SalesContext
             variant.quantity = 0
         db_session.commit()
     elif invalid == "foreign":
-        intent = replace(intent, cart=replace(cart, items=(cart.items[0], replace(cart.items[1], typeId=2**30))))
+        invalid_visitor = make_visitor(cart.items[1].clientItemId, 2**30, cart.items[1].personName)
+        intent = replace(intent, cart=make_cart(cart.buyerEmail, (cart.items[0], invalid_visitor)))
     elif invalid == "duplicate":
-        intent = replace(intent, cart=replace(cart, items=(cart.items[0], cart.items[0])))
+        intent = replace(intent, cart=make_cart(cart.buyerEmail, (cart.items[0], cart.items[0])))
     else:
         intent = replace(intent, cart=_cart(context, type_ids=(context.type_ids[0],) * 21))
     with pytest.raises(PublicError):
@@ -698,7 +724,9 @@ def test_lowered_cart_limit_preserves_replay_and_guards_new_intentions(db_sessio
     with pytest.raises(PublicError) as error:
         reserve_order(context.sale_key, replace(intent, accessToken="b" * 64), config=reduced, now=NOW)
     assert error.value.status == 404
-    modified_cart = replace(intent.cart, items=(replace(intent.cart.items[0], personName="Changed"), *intent.cart.items[1:]))
+    original = intent.cart.items[0]
+    modified_item = make_visitor(original.clientItemId, original.typeId, "Changed", original.personLink)
+    modified_cart = make_cart(intent.cart.buyerEmail, (modified_item, *intent.cart.items[1:]), intent.cart.promoCode)
     with pytest.raises(PublicError) as error:
         reserve_order(context.sale_key, replace(intent, cart=modified_cart), config=reduced, now=NOW)
     assert error.value.code == "idempotency_conflict"

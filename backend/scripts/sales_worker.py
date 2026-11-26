@@ -16,42 +16,89 @@ def main(argv: list[str] | None = None) -> int:
     jobs.add_argument("--limit", type=int, default=50)
     retry = commands.add_parser("retry", help="Retry a job without changing payment facts")
     retry.add_argument("job_id", type=int)
+    retry.add_argument("--operator", default="console", help="Operator name for the audit trail")
+    orders = commands.add_parser("orders", help="Search by ID/ref/email/ticket/bank ID, or list recent orders")
+    orders.add_argument("query", nargs="?")
+    orders.add_argument("--attention", action="store_true")
+    orders.add_argument("--limit", type=int, default=50)
     order = commands.add_parser("order", help="Inspect order states and bank transaction IDs")
     order.add_argument("order_id", type=int)
+    order.add_argument("--history", action="store_true")
+    order.add_argument("--history-limit", type=int, default=50)
     reconcile = commands.add_parser("reconcile", help="Authenticate and check the original bank transaction")
     reconcile.add_argument("order_id", type=int)
     delivery = commands.add_parser("delivery", help="Retry delivery; explicit resend creates a new mail batch")
     delivery.add_argument("order_id", type=int)
     delivery.add_argument("--resend", action="store_true")
+    delivery.add_argument("--operator", default="console", help="Operator name for the audit trail")
+    close = commands.add_parser("close-unpaid", help="Release an expired hold only with proof of irrevocable closure from the bank")
+    close.add_argument("order_id", type=int)
+    close.add_argument("--merchant-order-id", required=True, help="Exact original merchant order number")
+    close.add_argument("--operator", required=True)
+    close.add_argument("--evidence", choices=("bank_closed", "registration_absent"), required=True)
+    close.add_argument("--evidence-reference", required=True, help="Bank confirmation or support case reference; never a password/token")
+    resolve = commands.add_parser("resolve-review", help="Resume a repairable review only after a fresh verified bank status")
+    resolve.add_argument("order_id", type=int)
+    resolve.add_argument("--merchant-order-id", required=True)
+    resolve.add_argument("--operator", required=True)
+    resolve.add_argument("--evidence-reference", required=True)
     args = parser.parse_args(argv)
 
     # Import after argument parsing: --help works without application secrets.
     # The production main config keeps AUTO_SETUP=False for ordinary imports.
+    from bafser import PublicError
+
     from data.order_delivery import retry_order_delivery
-    from data.payment_commands import reconcile_order_payment
-    from data.sales_worker import WorkerConfig, inspect_order, list_jobs, retry_job, run_worker
+    from data.payment_commands import confirm_unpaid_closure, reconcile_order_payment, resolve_payment_review
+    from data.sales_worker import WorkerConfig, find_orders, inspect_order, list_jobs, retry_job, run_worker
     from main import app
     from utils.sales_gateway import get_sales_gateway
 
-    with app.app_context():
-        if args.command == "run":
-            config = app.config.get("SALES_WORKER_CONFIG", WorkerConfig())
-            overrides: dict[str, int | float] = {}
-            if args.budget_seconds is not None:
-                overrides["budget_seconds"] = args.budget_seconds
-            if args.max_jobs is not None:
-                overrides["max_jobs"] = args.max_jobs
-            result = asdict(run_worker(config=replace(config, **overrides)))
-        elif args.command == "list":
-            result = list_jobs(limit=args.limit, problem_only=not args.all_jobs)
-        elif args.command == "retry":
-            result = {"queued": retry_job(args.job_id)}
-        elif args.command == "order":
-            result = inspect_order(args.order_id)
-        elif args.command == "reconcile":
-            result = {"confirmed": reconcile_order_payment(args.order_id, gateway=get_sales_gateway())}
-        else:
-            result = {"queued": retry_order_delivery(args.order_id, resend_sent=args.resend)}
+    try:
+        with app.app_context():
+            if args.command == "run":
+                config = app.config.get("SALES_WORKER_CONFIG", WorkerConfig())
+                overrides: dict[str, int | float] = {}
+                if args.budget_seconds is not None:
+                    overrides["budget_seconds"] = args.budget_seconds
+                if args.max_jobs is not None:
+                    overrides["max_jobs"] = args.max_jobs
+                result = asdict(run_worker(config=replace(config, **overrides)))
+            elif args.command == "list":
+                result = list_jobs(limit=args.limit, problem_only=not args.all_jobs)
+            elif args.command == "orders":
+                result = find_orders(args.query, attention_only=args.attention, limit=args.limit)
+            elif args.command == "retry":
+                result = {"queued": retry_job(args.job_id, operator=args.operator)}
+            elif args.command == "order":
+                result = inspect_order(args.order_id, history=args.history, history_limit=args.history_limit)
+            elif args.command == "reconcile":
+                result = asdict(reconcile_order_payment(args.order_id, gateway=get_sales_gateway()))
+            elif args.command == "close-unpaid":
+                result = asdict(
+                    confirm_unpaid_closure(
+                        args.order_id,
+                        merchant_order_id=args.merchant_order_id,
+                        operator=args.operator,
+                        evidence_type=args.evidence,
+                        evidence_reference=args.evidence_reference,
+                    )
+                )
+            elif args.command == "resolve-review":
+                result = asdict(
+                    resolve_payment_review(
+                        args.order_id,
+                        merchant_order_id=args.merchant_order_id,
+                        operator=args.operator,
+                        evidence_reference=args.evidence_reference,
+                        gateway=get_sales_gateway(),
+                    )
+                )
+            else:
+                result = {"queued": retry_order_delivery(args.order_id, resend_sent=args.resend, operator=args.operator)}
+    except PublicError as error:
+        print(json.dumps(error.get_dict(), ensure_ascii=False))
+        return 2
     print(json.dumps(result, ensure_ascii=False))
     return 0
 

@@ -153,12 +153,11 @@ test("a missing ticket design falls back to a standard QR preview", async () =>
 	expect(mocks.viewer).not.toHaveBeenCalled();
 });
 
-test("the designed preview offers a standard QR fallback when its resources are unavailable", async () =>
+test("the designed preview has no redundant manual switch to a standard ticket", async () =>
 {
 	const { client, view, form } = setup(null);
 	await act(async () => { client.setQueryData(["ticket_type", "10"], ticketTypeFixture({ id: 10, imageId: 42, pattern: { width: 500, height: 300, objects: [] } })); });
 	view.rerender(form({ ...ticket, id: 2, typeId: 10, code: "DESIGN-2" }));
-	fireEvent.click(await screen.findByRole("button", { name: "Показать билет с QR-кодом" }));
-	expect(await screen.findByRole("button", { name: "Сохранить PNG" })).toBeTruthy();
-	expect(screen.queryByText("Макет DESIGN-2")).toBeNull();
+	expect(await screen.findByText("Макет DESIGN-2")).toBeTruthy();
+	expect(screen.queryByRole("button", { name: "Показать билет с QR-кодом" })).toBeNull();
 });

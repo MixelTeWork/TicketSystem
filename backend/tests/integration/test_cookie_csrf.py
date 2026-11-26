@@ -14,6 +14,13 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 
+@pytest.fixture(scope="module")
+def font_bytes() -> bytes:
+    from utils.ticket_rendering import FALLBACK_FONT_PATH
+
+    return FALLBACK_FONT_PATH.read_bytes()
+
+
 @pytest.fixture
 def csrf_client(app: Flask, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setitem(app.config, "JWT_COOKIE_CSRF_PROTECT", True)
@@ -72,7 +79,7 @@ def test_cookie_write_accepts_matching_csrf_token(csrf_client: tuple[FlaskClient
 
 
 def test_cross_site_multipart_upload_is_rejected_without_side_effects(
-    csrf_client: tuple[FlaskClient, str], app: Flask, db_session: Session
+    csrf_client: tuple[FlaskClient, str], app: Flask, db_session: Session, font_bytes: bytes
 ):
     from bafser import Log
 
@@ -85,7 +92,7 @@ def test_cross_site_multipart_upload_is_rejected_without_side_effects(
 
     response = client.post(
         "/api/fonts", base_url="https://localhost", content_type="multipart/form-data",
-        data={"name": "Rejected font", "type": "woff2", "font": (io.BytesIO(b"wOF2 rejected"), "font.woff2")},
+        data={"name": "Rejected font", "type": "ttf", "font": (io.BytesIO(font_bytes), "font.ttf")},
         headers={"Origin": "https://untrusted.example", "Referer": "https://untrusted.example/attack"},
     )
 
@@ -96,20 +103,22 @@ def test_cross_site_multipart_upload_is_rejected_without_side_effects(
     assert {path.name for path in directory.iterdir()} == files
 
 
-def test_multipart_upload_accepts_matching_csrf_token(csrf_client: tuple[FlaskClient, str], app: Flask, db_session: Session):
+def test_multipart_upload_accepts_matching_csrf_token(
+    csrf_client: tuple[FlaskClient, str], app: Flask, db_session: Session, font_bytes: bytes,
+):
     from data.font import Font
 
     client, token = csrf_client
-    content = b"wOF2 accepted font"
     response = client.post(
         "/api/fonts", base_url="https://localhost", content_type="multipart/form-data",
-        data={"name": "Accepted font", "type": "woff2", "font": (io.BytesIO(content), "font.woff2")},
+        data={"name": "Accepted font", "type": "ttf", "font": (io.BytesIO(font_bytes), "font.ttf")},
         headers={"X-CSRF-TOKEN": token},
     )
     assert response.status_code == 200
     db_session.rollback()
     font = db_session.query(Font).one()
-    assert (Path(app.config["FONTS_FOLDER"]) / f"{font.id}.woff2").read_bytes() == content
+    assert font.type == "ttf"
+    assert (Path(app.config["FONTS_FOLDER"]) / f"{font.id}.ttf").read_bytes() == font_bytes
 
 
 def test_cookie_delete_requires_csrf_token(csrf_client: tuple[FlaskClient, str], user_factory: UserFactory, db_session: Session):

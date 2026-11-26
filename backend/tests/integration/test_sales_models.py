@@ -394,16 +394,19 @@ def test_promo_normalization_preserves_unicode_and_script_distinctions(
     assert canonical.normalizedCode == "ёлка-2026_"
     assert len(canonical.codeHash) == 32
     assert canonical.codeHash == normalize_promo_code("ёЛКА-2026_")[2]
-    with pytest.raises(PublicError) as error:
-        PromoCode.add(admin, sales_catalog.event, " ёЛКА-2026_ ", "fixed", 10, 8, EXPIRY)
-    assert error.value.code == "promo_code_exists"
     distinct = [
         PromoCode.add(admin, sales_catalog.event, code, "fixed", 10, 8, EXPIRY)
-        for code in ("ЕЛКА-2026_", "A", "А")
+        for code in ("ЕЛКА-2026_", "A")
     ]
     db_session.commit()
-    assert len({canonical.codeHash, *(item.codeHash for item in distinct)}) == 4
-    assert db_session.query(PromoCodeAlias).count() == 4
+    assert len({canonical.codeHash, *(item.codeHash for item in distinct), normalize_promo_code("А")[2]}) == 4
+    for collision in (" ёЛКА-2026_ ", "А"):
+        Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
+        with pytest.raises(PublicError) as error:
+            PromoCode.add(admin, sales_catalog.event, collision, "fixed", 10, 8, EXPIRY)
+        assert error.value.code == "promo_code_exists"
+        db_session.rollback()
+    assert db_session.query(PromoCodeAlias).count() == 3
 
 
 @pytest.mark.parametrize("code", ["", "two words", "a/b", "é", "x" * 65])

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
-from bafser import db_session, get_datetime_utc
+from bafser import Log, db_session, get_datetime_utc
 from flask import current_app
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
@@ -64,8 +64,12 @@ class DeliveryConfig:
             or self.prepare_tickets_per_call > self.max_tickets
         ):
             raise ValueError("Invalid delivery limits")
-        if self.spool.max_png_bytes < self.render_limits.max_png_bytes:
-            raise ValueError("The spool must accept every bounded renderer PNG")
+        png_limit = min(self.render_limits.max_png_bytes, self.spool.max_png_bytes, self.mail.png_budget)
+        if png_limit < 8:
+            raise ValueError("The message limit leaves no room for a PNG attachment")
+        # Restrict encoded output once; this does not silently resize or degrade a ticket.
+        if png_limit != self.render_limits.max_png_bytes:
+            object.__setattr__(self, "render_limits", replace(self.render_limits, max_png_bytes=png_limit))
 
 
 @dataclass(frozen=True)
@@ -396,31 +400,40 @@ def _pack(
     now: datetime | None,
 ) -> tuple[tuple[int, ...], ...]:
     entries = {entry.data.ticket_id: entry for entry in snapshot.tickets}
-    count = len(identifiers)
-    # Recompute with the final count; only the current MIME portion is held in memory.
-    for _ in range(2 * len(identifiers) + 1):
-        groups: list[tuple[int, ...]] = []
-        pending: list[PngAttachment] = []
-        for identifier in identifiers:
-            attachment = _attachment(entries[identifier], fingerprints, config, now)
-            candidate = tuple((*pending, attachment))
-            metadata = _mail_part(snapshot, batch=batch, number=len(groups) + 1, count=max(count, len(groups) + 1), created_at=created_at)
+    groups: list[tuple[int, ...]] = []
+    pending: list[int] = []
+    estimated = 2048
+    for identifier in identifiers:
+        attachment = _attachment(entries[identifier], fingerprints, config, now)
+        encoded = 4 * ((len(attachment.png) + 2) // 3)
+        cost = encoded + 2 * ((encoded + 75) // 76) + 512
+        if pending and estimated + cost > config.mail.max_message_bytes:
+            groups.append(tuple(pending))
+            pending = []
+            estimated = 2048
+        pending.append(identifier)
+        estimated += cost
+    if pending:
+        groups.append(tuple(pending))
+
+    # Serialize each completed portion once. If metadata defeats the estimate,
+    # split that portion and check the new final numbering before persisting it.
+    for _ in range(len(identifiers)):
+        for number, group in enumerate(groups, 1):
+            metadata = _mail_part(snapshot, batch=batch, number=number, count=len(groups), created_at=created_at)
+            attachments = tuple(_attachment(entries[identifier], fingerprints, config, now) for identifier in group)
             try:
-                build_ticket_message(metadata, candidate, config=config.mail)
+                build_ticket_message(metadata, attachments, config=config.mail)
             except MailError as error:
-                if error.code != "delivery_part_too_large" or not pending:
+                if error.code != "delivery_part_too_large" or len(group) == 1:
                     raise
-                groups.append(tuple(item.ticket_id for item in pending))
-                pending = [attachment]
-                metadata = _mail_part(snapshot, batch=batch, number=len(groups) + 1, count=max(count, len(groups) + 1), created_at=created_at)
-                build_ticket_message(metadata, tuple(pending), config=config.mail)
-            else:
-                pending.append(attachment)
-        if pending:
-            groups.append(tuple(item.ticket_id for item in pending))
-        if len(groups) == count:
+                middle = len(group) // 2
+                groups[number - 1 : number] = (group[:middle], group[middle:])
+                break
+            finally:
+                del attachments
+        else:
             return tuple(groups)
-        count = len(groups)
     raise _DeliveryError("delivery_pack_unstable")
 
 
@@ -747,9 +760,16 @@ def deliver_order(
         return DeliveryOutcome(False, config.retry_seconds, "delivery_database_unknown")
 
 
-def retry_order_delivery(order_id: int, *, resend_sent: bool = False, now: datetime | None = None) -> bool:
+def retry_order_delivery(order_id: int, *, resend_sent: bool = False, operator: str = "console", now: datetime | None = None) -> bool:
     """Developer intent only: retry unfinished parts or explicitly request a new immutable resend batch."""
-    if type(order_id) is not int or order_id < 1 or type(resend_sent) is not bool:
+    if (
+        type(order_id) is not int
+        or order_id < 1
+        or type(resend_sent) is not bool
+        or not isinstance(operator, str)
+        or not 1 <= len(operator.strip()) <= 128
+        or any(ord(character) < 32 or ord(character) == 127 for character in operator)
+    ):
         return False
 
     def retry(session: Session) -> bool:
@@ -808,6 +828,17 @@ def retry_order_delivery(order_id: int, *, resend_sent: bool = False, now: datet
                 part.leaseToken = part.leaseUntil = None
         order.deliveryState = DeliveryState.partial if _has_sent(order.id, session) else DeliveryState.pending
         BackgroundJob.enqueue(JobKind.deliver_order, order.id, now=instant, db_sess=session)
+        Log.updated(
+            order,
+            None,
+            changes=[
+                ("source", None, "operator_delivery_resend" if resend_sent else "operator_delivery_retry"),
+                ("operator", None, operator.strip()),
+            ],
+            now=instant,
+            commit=False,
+            db_sess=session,
+        )
         return True
 
     return retry_sales_transaction(retry)

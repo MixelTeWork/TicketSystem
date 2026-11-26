@@ -1,9 +1,9 @@
-import { isCalendarDate } from "../utils/dates";
 import type { TicketPattern } from "../components/TicketEditor/types";
 import { queryInvalidate, queryListUpdateItem, useQueryListItems, itemQuery, type ItemId } from "../utils/query";
 import { stdMutation, itemMutation } from "../utils/mutations";
 import { queryKey as ticketsKey, queryKeyStats, queryKeyPages } from "./tickets";
 import { useQueryClient } from "@tanstack/react-query";
+import { fetchJsonGet } from "../utils/fetch";
 import { ApiError } from "./dataTypes";
 
 const url = "/api/ticket_types";
@@ -14,23 +14,14 @@ export const queryKeyCatalog = (id: ItemId) => ["ticket_catalog", `${id}`];
 
 export function parseTicketType(type: TicketType): TicketType
 {
-	if (!type || typeof type.onlineSaleEnabled != "boolean" || !Array.isArray(type.dayOffsets) || !Array.isArray(type.validDates) || type.validDates.some(date => !isCalendarDate(date)) || !Number.isInteger(type.categoryId) || !(type.quantity === null || Number.isInteger(type.quantity)) || !(type.price === null || typeof type.price == "number")) throw new ApiError("Некорректный ответ вида билета");
 	return type;
 }
 export function parseTicketCatalog(catalog: TicketCatalog): TicketCatalog
 {
-	if (!catalog || !Array.isArray(catalog.categories)) throw new ApiError("Некорректный ответ каталога");
-	for (const category of catalog.categories)
-	{
-		if (!Array.isArray(category.variants)) throw new ApiError("Некорректный ответ категории");
-		for (const variant of category.variants)
-		{
-			parseTicketType(variant);
-			if (typeof variant.deleted != "boolean" || typeof variant.available != "boolean") throw new ApiError("Некорректный ответ вида билета");
-		}
-	}
 	return catalog;
 }
+export interface TicketPreview { image: string | null; warnings: string[]; }
+export const getTicketPreview = (typeId: number, signal?: AbortSignal) => fetchJsonGet<TicketPreview>(`${url}/${typeId}/preview`, signal);
 const useTypes = itemQuery<TicketType[], TicketType[]>(queryKeyList, id => `/api/events/${id}/ticket_types`, types => types.map(parseTicketType));
 export function useTicketTypes(eventId: ItemId)
 {

@@ -15,16 +15,26 @@ if TYPE_CHECKING:
     from typing import Any
 
 
+@pytest.fixture(scope="module")
+def font_bytes() -> bytes:
+    from utils.ticket_rendering import FALLBACK_FONT_PATH
+
+    return FALLBACK_FONT_PATH.read_bytes()
+
+
 def upload(client: FlaskClient, name: str, content: bytes):
     return client.post("/api/fonts", data={
         "name": name,
-        "type": "woff2",
-        "font": (BytesIO(content), "font.woff2"),
+        "type": "ttf",
+        "font": (BytesIO(content), "font.ttf"),
     }, content_type="multipart/form-data")
 
 
 @pytest.mark.parametrize("probe_unavailable", [False, True])
-def test_font_file_survives_a_commit_that_succeeded_before_driver_error(logged_in_admin: FlaskClient, db_session: Session, app: Flask, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, probe_unavailable: bool):
+def test_font_file_survives_a_commit_that_succeeded_before_driver_error(
+    logged_in_admin: FlaskClient, db_session: Session, app: Flask, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, probe_unavailable: bool, font_bytes: bytes,
+):
     from bafser import Log
 
     from data.font import Font
@@ -47,7 +57,7 @@ def test_font_file_survives_a_commit_that_succeeded_before_driver_error(logged_i
             raise OSError("PRIVATE outcome probe unavailable")
         return original_connect(*args, **kwargs)
 
-    content = b"wOF2 committed font"
+    content = font_bytes
     with monkeypatch.context() as patch:
         patch.setattr(engine.dialect, "do_commit", commit_then_raise)
         if probe_unavailable:
@@ -58,7 +68,8 @@ def test_font_file_survives_a_commit_that_succeeded_before_driver_error(logged_i
     assert response.get_json() == {"msg": "Internal Server Error"}
     db_session.rollback()
     font = db_session.query(Font).filter_by(name="Committed font").one()
-    path = Path(app.config["FONTS_FOLDER"]) / f"{font.id}.woff2"
+    assert font.type == "ttf"
+    path = Path(app.config["FONTS_FOLDER"]) / f"{font.id}.ttf"
     assert path.read_bytes() == content
     if probe_unavailable:
         assert probes
@@ -70,7 +81,9 @@ def test_font_file_survives_a_commit_that_succeeded_before_driver_error(logged_i
     assert path.read_bytes() == content
 
 
-def test_font_file_is_removed_when_commit_definitely_did_not_happen(logged_in_admin: FlaskClient, db_session: Session, app: Flask, monkeypatch: pytest.MonkeyPatch):
+def test_font_file_is_removed_when_commit_definitely_did_not_happen(
+    logged_in_admin: FlaskClient, db_session: Session, app: Flask, monkeypatch: pytest.MonkeyPatch, font_bytes: bytes,
+):
     from bafser import Log
 
     from data.font import Font
@@ -83,7 +96,7 @@ def test_font_file_is_removed_when_commit_definitely_did_not_happen(logged_in_ad
 
     with monkeypatch.context() as patch:
         patch.setattr(Session, "commit", fail)
-        response = upload(logged_in_admin, "Rejected font", b"wOF2 rejected font")
+        response = upload(logged_in_admin, "Rejected font", font_bytes)
     assert response.status_code == 500
     assert response.get_json() == {"msg": "Internal Server Error"}
     db_session.rollback()

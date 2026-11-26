@@ -1,5 +1,7 @@
 """Keep legacy payment facts and refuse lossy rollback before any schema change."""
 
+from parallel_databases import migration_database_name
+
 from datetime import date, datetime, timedelta
 import json
 import os
@@ -26,7 +28,7 @@ def test_payment_dispatch_migration_keeps_history_and_guards_downgrade(app, tmp_
         path = os.environ.get("TEST_MYSQL_MIGRATION_DBPATH")
         assert path and path != os.environ.get("TEST_MYSQL_DBPATH")
         url = get_mysql_url(path)
-        assert url.database == "ticketsystem_migration_test"
+        assert url.database == migration_database_name()
     else:
         url = sa.URL.create("sqlite", database=str(tmp_path / "dispatch-migration.db"))
     config = Config()

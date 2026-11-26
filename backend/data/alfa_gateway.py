@@ -20,6 +20,7 @@ from data.payment_gateway import (
     BasketItem,
     GatewayError,
     GatewayState,
+    ObservationReason,
     PaymentLookup,
     PaymentObservation,
     Registration,
@@ -382,5 +383,30 @@ class AlfaGateway:
             state = GatewayState.paid
         elif not chargeback and paid == 0 and refunded == 0 and order_status in (0, 1, 5, 6) and payment_state in ("CREATED", "APPROVED", "DECLINED"):
             state = GatewayState.pending
-        # Unknown/declined/reversed/expired by a local clock never proves closed.
-        return PaymentObservation(merchant_id, bank_id, amount, "RUB", paid, refunded, state)
+        reason = None
+        if state == GatewayState.unknown:
+            if chargeback:
+                reason = ObservationReason.disputed
+            elif order_status == 3 or payment_state == "REVERSED":
+                reason = ObservationReason.authorization_reversed
+            elif 0 < paid < amount:
+                reason = ObservationReason.partial_payment
+            elif order_status not in range(7) or payment_state not in ("CREATED", "APPROVED", "DECLINED", "DEPOSITED", "REFUNDED"):
+                reason = ObservationReason.unsupported_status
+            else:
+                reason = ObservationReason.inconsistent_status
+        # Decline, not-found and a local deadline do not prove irrevocable closure.
+        return PaymentObservation(
+            merchant_id,
+            bank_id,
+            amount,
+            "RUB",
+            paid,
+            refunded,
+            state,
+            uncertainty_reason=reason,
+            disputed=chargeback,
+            provider_order_status=order_status,
+            provider_action_code=action,
+            provider_payment_state=payment_state,
+        )

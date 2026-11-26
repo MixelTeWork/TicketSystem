@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-
 STARTUP_SCRIPT = """
 import os
 import sys
@@ -73,8 +72,9 @@ assert Path(config.FRONTEND_FOLDER) == bafser_config.PROJECT_DIR / "build"
 assert Path(bafser_config.migrations_folder) == bafser_config.PROJECT_DIR / "alembic"
 assert main.app.config["JWT_SECRET_KEY"] == (storage / "secret_key_jwt.txt").read_text(encoding="utf-8")
 assert main.app.config["API_SECRET_KEY"] == (storage / "secret_key_api.txt").read_text(encoding="utf-8")
-assert main.app.config["SALES_SECRET_KEY"] == (storage / "secret_key_sales.txt").read_text(encoding="utf-8")
+assert main.app.config["RATE_LIMIT_SECRET_KEY"] == (storage / "rate_limit_secret_key.txt").read_text(encoding="utf-8")
 assert main.app.config["SALES_CONFIG"].enabled is False
+assert main.app.test_client().get("/api/health").get_json() == {"status": "ok"}
 with db_session.create_session() as session:
     if action != "runtime":
         assert DBState.is_initialized(session)
@@ -94,8 +94,19 @@ def isolated_backend(tmp_path: Path) -> Path:
         backend_dir,
         isolated,
         ignore=shutil.ignore_patterns(
-            ".venv", "__pycache__", ".pytest_cache", ".coverage", "storage", "build", "tests",
-            ".env", ".env.*", "secret_key*.txt", "*.db", "*.sqlite", "*.sqlite3",
+            ".venv",
+            "__pycache__",
+            ".pytest_cache",
+            ".coverage",
+            "storage",
+            "build",
+            "tests",
+            ".env",
+            ".env.*",
+            "secret_key*.txt",
+            "*.db",
+            "*.sqlite",
+            "*.sqlite3",
         ),
     )
     return isolated
@@ -144,7 +155,7 @@ def test_fresh_setup_seeds_only_development_database(isolated_backend: Path, tmp
     assert_started(result)
     assert (storage / "secret_key_jwt.txt").is_file()
     assert (storage / "secret_key_api.txt").is_file()
-    assert (storage / "secret_key_sales.txt").is_file()
+    assert (storage / "rate_limit_secret_key.txt").is_file()
     assert (storage / "fonts").is_dir()
     assert (storage / "images").is_dir()
 
@@ -152,7 +163,7 @@ def test_fresh_setup_seeds_only_development_database(isolated_backend: Path, tmp
 def test_production_setup_is_idempotent_and_runtime_import_has_no_preparation(isolated_backend: Path, tmp_path: Path):
     storage = tmp_path / "persistent-storage"
     assert_started(run_isolated(isolated_backend, str(storage), STARTUP_SCRIPT, "False", "setup"))
-    original_keys = {name: (storage / name).read_bytes() for name in ("secret_key_jwt.txt", "secret_key_api.txt", "secret_key_sales.txt")}
+    original_keys = {name: (storage / name).read_bytes() for name in ("secret_key_jwt.txt", "secret_key_api.txt", "rate_limit_secret_key.txt")}
     original_counts = database_counts(storage / "production.db")
 
     assert_started(run_isolated(isolated_backend, str(storage), STARTUP_SCRIPT, "False", "setup"))
@@ -171,11 +182,14 @@ def test_production_setup_is_idempotent_and_runtime_import_has_no_preparation(is
         assert (storage / name).read_bytes() == value
 
 
-@pytest.mark.parametrize("value,message", [
-    (None, "Set TICKETSYSTEM_STORAGE_DIR"),
-    ("", "TICKETSYSTEM_STORAGE_DIR must not be empty"),
-    ("relative/storage", "TICKETSYSTEM_STORAGE_DIR must be an absolute path"),
-])
+@pytest.mark.parametrize(
+    "value,message",
+    [
+        (None, "Set TICKETSYSTEM_STORAGE_DIR"),
+        ("", "TICKETSYSTEM_STORAGE_DIR must not be empty"),
+        ("relative/storage", "TICKETSYSTEM_STORAGE_DIR must be an absolute path"),
+    ],
+)
 def test_production_config_rejects_invalid_storage(isolated_backend: Path, value: str | None, message: str):
     result = run_isolated(isolated_backend, value, "import bafser_config")
 
@@ -192,11 +206,9 @@ def test_production_config_requires_existing_storage_outside_setup(isolated_back
     assert not storage.exists()
 
 
-@pytest.mark.parametrize("key_name", ["secret_key_jwt.txt", "secret_key_api.txt", "secret_key_sales.txt"])
+@pytest.mark.parametrize("key_name", ["secret_key_jwt.txt", "secret_key_api.txt", "rate_limit_secret_key.txt"])
 @pytest.mark.parametrize("empty", [False, True])
-def test_runtime_rejects_missing_or_empty_key_without_replacement(
-    isolated_backend: Path, tmp_path: Path, key_name: str, empty: bool
-):
+def test_runtime_rejects_missing_or_empty_key_without_replacement(isolated_backend: Path, tmp_path: Path, key_name: str, empty: bool):
     storage = tmp_path / "persistent-storage"
     assert_started(run_isolated(isolated_backend, str(storage), STARTUP_SCRIPT, "False", "setup"))
     key = storage / key_name

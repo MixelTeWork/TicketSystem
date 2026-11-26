@@ -108,8 +108,9 @@ def test_event_list_filters_inactive_events_without_page_permission(scanner_cont
     assert response.status_code == 200
     expected_ids = {active.id} if role == "usher" else {active.id, inactive.id}
     assert {item["id"] for item in response.get_json()} == expected_ids
-    fields = {"id", "name", "date", "active", "endDate", "dayCount", "days"} | ({"ticketCount"} if role != "usher" else set())
+    fields = {"id", "name", "date", "active", "endDate", "dayCount", "days", "onlineSalesConfigured"} | ({"ticketCount"} if role != "usher" else set())
     assert all(set(item) == fields for item in response.get_json())
+    assert all(item["onlineSalesConfigured"] is False for item in response.get_json())
     assert next(item for item in response.get_json() if item["id"] == active.id)["active"] is True
     if role != "usher":
         assert next(item for item in response.get_json() if item["id"] == active.id)["ticketCount"] == 1

@@ -7,7 +7,7 @@ from enum import Enum
 from uuid import uuid4
 
 from bafser import IdMixin, SqlAlchemyBase, get_datetime_utc
-from sqlalchemy import CheckConstraint, DateTime, Index, Integer, String, and_, case, or_, select
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, Index, Integer, String, and_, case, or_, select
 from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -29,6 +29,7 @@ class JobState(str, Enum):
     ready = "ready"
     leased = "leased"
     done = "done"
+    failed = "failed"
 
 
 @dataclass(frozen=True)
@@ -56,12 +57,14 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
     __tablename__ = Tables.BackgroundJob
     __table_args__ = SqlAlchemyBase.extend_table_args(
         CheckConstraint("referenceId >= 1 AND generation >= 1 AND attempts >= 0", name="background_job_values_valid"),
+        CheckConstraint("lastDurationMs IS NULL OR lastDurationMs >= 0", name="background_job_duration_valid"),
         CheckConstraint(
             "(state = 'leased' AND leaseToken IS NOT NULL AND leaseUntil IS NOT NULL AND claimedGeneration IS NOT NULL "
             "AND claimedGeneration >= 1) OR (state <> 'leased' AND leaseToken IS NULL AND leaseUntil IS NULL AND claimedGeneration IS NULL)",
             name="background_job_lease_valid",
         ),
         Index("ix_background_job_ready", "state", "runAfter", "leaseUntil"),
+        Index("ix_background_job_reference", "referenceId", "kind", "state"),
     )
 
     kind: Mapped[JobKind] = mapped_column(SqlEnum(JobKind, native_enum=False, create_constraint=True, name="background_job_kind"), nullable=False)
@@ -82,6 +85,9 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
     leaseUntil: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     claimedGeneration: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     lastErrorCode: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    lastStartedAt: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    lastFinishedAt: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    lastDurationMs: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None)
 
     @staticmethod
     def enqueue(
@@ -103,7 +109,7 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
         )
         updates = dict(
             runAfter=case(
-                (BackgroundJob.state == JobState.done, scheduled),
+                (BackgroundJob.state.in_((JobState.done, JobState.failed)), scheduled),
                 (BackgroundJob.runAfter < scheduled, BackgroundJob.runAfter),
                 else_=scheduled,
             ),
@@ -114,7 +120,7 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
             state=case((BackgroundJob.state == JobState.leased, JobState.leased), else_=JobState.ready),
         )
         if preserve_retry:
-            failed = and_(BackgroundJob.state == JobState.done, BackgroundJob.lastErrorCode.is_not(None))
+            failed = BackgroundJob.state == JobState.failed
             succeeded = and_(BackgroundJob.state == JobState.done, BackgroundJob.lastErrorCode.is_(None))
             updates = dict(
                 runAfter=case(
@@ -128,7 +134,7 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
                 attempts=case((succeeded, 0), else_=BackgroundJob.attempts),
                 lastErrorCode=BackgroundJob.lastErrorCode,
                 updatedAt=case((failed, BackgroundJob.updatedAt), else_=now.replace(microsecond=0)),
-                state=case((failed, JobState.done), (BackgroundJob.state == JobState.leased, JobState.leased), else_=JobState.ready),
+                state=case((failed, JobState.failed), (BackgroundJob.state == JobState.leased, JobState.leased), else_=JobState.ready),
             )
         dialect = db_sess.get_bind().dialect.name
         if dialect == "mysql":
@@ -190,14 +196,17 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
         job.leaseUntil = lease_until
         job.claimedGeneration = job.generation
         job.updatedAt = instant.replace(microsecond=0)
+        job.lastStartedAt = instant.replace(microsecond=0)
+        job.lastFinishedAt = None
+        job.lastDurationMs = None
         job.attempts += 1
         db_sess.flush()
         return JobLease(job.id, job.kind, job.referenceId, token, job.generation, lease_until)
 
     @staticmethod
-    def complete(lease: JobLease, *, now: datetime | None = None, db_sess: Session) -> bool:
+    def complete(lease: JobLease, *, now: datetime | None = None, duration_ms: int | None = None, db_sess: Session) -> bool:
         """A stale worker cannot acknowledge a new lease or a newer producer generation."""
-        return BackgroundJob._finish(lease, now=now, retry_after=None, error_code=None, db_sess=db_sess)
+        return BackgroundJob._finish(lease, now=now, retry_after=None, error_code=None, duration_ms=duration_ms, db_sess=db_sess)
 
     @staticmethod
     def retry(
@@ -207,35 +216,89 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
         retry_after: int,
         error_code: str,
         preserve_delay: bool = False,
+        duration_ms: int | None = None,
         db_sess: Session,
     ) -> bool:
         if type(retry_after) is not int or retry_after < 1 or re.fullmatch(r"[a-z0-9_]{1,64}", error_code) is None:
             raise ValueError("Invalid job retry metadata")
-        return BackgroundJob._finish(lease, now=now, retry_after=retry_after, error_code=error_code, preserve_delay=preserve_delay, db_sess=db_sess)
+        return BackgroundJob._finish(
+            lease,
+            now=now,
+            retry_after=retry_after,
+            error_code=error_code,
+            preserve_delay=preserve_delay,
+            duration_ms=duration_ms,
+            db_sess=db_sess,
+        )
 
     @staticmethod
-    def defer(lease: JobLease, *, retry_after: int, now: datetime | None = None, preserve_delay: bool = True, db_sess: Session) -> bool:
+    def defer(
+        lease: JobLease,
+        *,
+        retry_after: int,
+        now: datetime | None = None,
+        preserve_delay: bool = True,
+        duration_ms: int | None = None,
+        db_sess: Session,
+    ) -> bool:
         """Schedule healthy polling/progress without counting it as a failed attempt."""
         if type(retry_after) is not int or retry_after < 1:
             raise ValueError("Invalid job polling interval")
         return BackgroundJob._finish(
-            lease, now=now, retry_after=retry_after, error_code=None, preserve_delay=preserve_delay, reset_attempts=True, db_sess=db_sess
+            lease,
+            now=now,
+            retry_after=retry_after,
+            error_code=None,
+            preserve_delay=preserve_delay,
+            reset_attempts=True,
+            duration_ms=duration_ms,
+            db_sess=db_sess,
         )
 
     @staticmethod
-    def fail(lease: JobLease, *, error_code: str, now: datetime | None = None, db_sess: Session) -> bool:
+    def fail(
+        lease: JobLease,
+        *,
+        error_code: str,
+        now: datetime | None = None,
+        duration_ms: int | None = None,
+        db_sess: Session,
+    ) -> bool:
         """Keep an exhausted/permanent error visible; untrusted hints cannot revive it."""
         if re.fullmatch(r"[a-z0-9_]{1,64}", error_code) is None:
             raise ValueError("Invalid job error code")
-        return BackgroundJob._finish(lease, now=now, retry_after=None, error_code=error_code, final_error=True, db_sess=db_sess)
+        return BackgroundJob._finish(
+            lease,
+            now=now,
+            retry_after=None,
+            error_code=error_code,
+            final_error=True,
+            duration_ms=duration_ms,
+            db_sess=db_sess,
+        )
 
     @staticmethod
-    def postpone_retry(lease: JobLease, *, retry_after: int, error_code: str, now: datetime | None = None, db_sess: Session) -> bool:
+    def postpone_retry(
+        lease: JobLease,
+        *,
+        retry_after: int,
+        error_code: str,
+        now: datetime | None = None,
+        duration_ms: int | None = None,
+        db_sess: Session,
+    ) -> bool:
         """Keep failure history when a cooldown prevented another external attempt."""
         if type(retry_after) is not int or retry_after < 1 or re.fullmatch(r"[a-z0-9_]{1,64}", error_code) is None:
             raise ValueError("Invalid deferred retry metadata")
         return BackgroundJob._finish(
-            lease, now=now, retry_after=retry_after, error_code=error_code, preserve_delay=True, refund_attempt=True, db_sess=db_sess
+            lease,
+            now=now,
+            retry_after=retry_after,
+            error_code=error_code,
+            preserve_delay=True,
+            refund_attempt=True,
+            duration_ms=duration_ms,
+            db_sess=db_sess,
         )
 
     @staticmethod
@@ -249,8 +312,11 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
         reset_attempts: bool = False,
         final_error: bool = False,
         refund_attempt: bool = False,
+        duration_ms: int | None = None,
         db_sess: Session,
     ) -> bool:
+        if duration_ms is not None and (type(duration_ms) is not int or not 0 <= duration_ms < 2**63):
+            raise ValueError("Invalid job execution duration")
         job = BackgroundJob.get(lease.job_id, for_update=True, db_sess=db_sess)
         instant = _clock(now)
         if (
@@ -267,7 +333,7 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
         # Exhaustion may discard only the latter, never a new producer's work.
         if final_error and job.attempts > 0:
             changed = False
-        job.state = JobState.ready if changed or retry_after is not None else JobState.done
+        job.state = JobState.ready if changed or retry_after is not None else JobState.failed if final_error else JobState.done
         if changed:
             if preserve_delay and retry_after is not None:
                 job.runAfter = max(job.runAfter, _schedule(instant + timedelta(seconds=retry_after)))
@@ -283,6 +349,8 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
         job.leaseUntil = None
         job.claimedGeneration = None
         job.updatedAt = instant.replace(microsecond=0)
+        job.lastFinishedAt = instant.replace(microsecond=0)
+        job.lastDurationMs = duration_ms
         job.lastErrorCode = error_code
         db_sess.flush()
         return True

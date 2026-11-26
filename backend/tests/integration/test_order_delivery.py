@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from weakref import ReferenceType, ref
 
-from bafser import db_session as session_factory
+from bafser import Log, db_session as session_factory
 import pytest
 from sqlalchemy.exc import DBAPIError
 from test_order_fulfillment import ISSUED_AT, OrderContext, _mark_paid
@@ -159,11 +159,11 @@ def renderer(monkeypatch):
 
 @pytest.fixture
 def delivery_case(db_session: Session, paid_order: OrderContext, tmp_path: Path, renderer) -> DeliveryCase:
-    assert issue_order(paid_order.order_id, now=ISSUED_AT)
+    assert issue_order(paid_order.order_id, now=ISSUED_AT).issued
     db_session.rollback()
     limits = RenderLimits(max_png_bytes=64 * 1024)
     config = DeliveryConfig(SpoolConfig(tmp_path / "spool-private", max_png_bytes=limits.max_png_bytes),
-                            MailConfig("tickets@example.test", "support@example.test"), limits)
+                            MailConfig("tickets@example.test", "support@example.test", 20 * 1024 * 1024), limits)
     return DeliveryCase(paid_order, config, _claim(paid_order.order_id), FakeMail())
 
 
@@ -200,7 +200,7 @@ def twenty_ticket_case(
     context = OrderContext(order.id, sales_context.event_id, sales_context.sale_id,
                            tuple(item.id for item in items), tuple(item.typeId for item in items), order.total, 0, 0)
     _mark_paid(db_session, context)
-    assert issue_order(context.order_id, now=ISSUED_AT)
+    assert issue_order(context.order_id, now=ISSUED_AT).issued
     db_session.rollback()
     limits = RenderLimits(max_png_bytes=64 * 1024)
     config = DeliveryConfig(SpoolConfig(tmp_path / "private", max_png_bytes=limits.max_png_bytes),
@@ -307,9 +307,10 @@ def test_oversized_saved_part_bounds_png_reads_and_releases_bytes_before_repack(
     assert [identifier for row in replacements for identifier in row.sentTicketIds] == identifiers
 
 
-def test_partial_failure_retry_keeps_sent_fact_and_message_id(db_session: Session, delivery_case: DeliveryCase):
+def test_partial_failure_retry_keeps_sent_fact_and_message_id(db_session: Session, delivery_case: DeliveryCase, renderer):
     case = delivery_case
-    case.config = replace(case.config, mail=replace(case.config.mail, max_message_bytes=2500))
+    renderer.padding = 900
+    case.config = replace(case.config, mail=replace(case.config.mail, max_message_bytes=6000))
     assert case.run().error_code is None
     rows = _rows(db_session, case)
     assert len(rows) >= 2
@@ -395,7 +396,7 @@ def test_single_deleted_ticket_does_not_discard_other_attachments(db_session: Se
 
 def test_growth_repacks_only_unsent_parts_and_preserves_history(db_session: Session, delivery_case: DeliveryCase, renderer):
     case = delivery_case
-    case.config = replace(case.config, mail=replace(case.config.mail, max_message_bytes=4000))
+    case.config = replace(case.config, mail=replace(case.config.mail, max_message_bytes=6000))
     assert not case.run().done
     rows = _rows(db_session, case)
     assert len(rows) == 1
@@ -420,7 +421,7 @@ def test_partial_success_is_preserved_when_remaining_png_exceeds_mime_limit(
 ):
     case = delivery_case
     renderer.padding = 900
-    case.config = replace(case.config, mail=replace(case.config.mail, max_message_bytes=4700))
+    case.config = replace(case.config, mail=replace(case.config.mail, max_message_bytes=6000))
     assert not case.run().done
     rows = _rows(db_session, case)
     assert len(rows) == 2 and len(rows[0].ticketIds) == 2
@@ -431,11 +432,11 @@ def test_partial_success_is_preserved_when_remaining_png_exceeds_mime_limit(
     remaining = [identifier for part in _rows(db_session, case)[1:] for identifier in part.ticketIds]
     # One remaining PNG can no longer fit; the earlier accepted fact must survive.
     db_session.rollback()
-    renderer.padding = 1700
+    renderer.padding = 5000
     for identifier in remaining:
         Ticket.get(identifier, db_sess=db_session).personName += " changed"
     db_session.commit()
-    case.config = replace(case.config, mail=replace(case.config.mail, max_message_bytes=3500))
+    case.config = replace(case.config, mail=replace(case.config.mail, max_message_bytes=5000))
     outcome = case.run()
     assert outcome.done and outcome.error_code == "delivery_part_too_large"
     row = _rows(db_session, case)[0]
@@ -451,7 +452,7 @@ def test_single_oversized_png_is_durable_and_financial_attention_is_preserved(
     order.attentionCode = "payment_manual_review"
     db_session.commit()
     renderer.padding = 5000
-    case.config = replace(case.config, mail=replace(case.config.mail, max_message_bytes=2500))
+    case.config = replace(case.config, mail=replace(case.config.mail, max_message_bytes=5000))
     outcome = case.run()
     assert outcome.done and outcome.error_code == "delivery_part_too_large" and not case.mail.messages
     db_session.rollback()
@@ -633,6 +634,21 @@ def test_durable_render_error_can_be_retried_without_financial_mutation(
     assert _complete(case).error_code is None
     order = Order.get(case.context.order_id, db_sess=db_session)
     assert order.issuedAt == ISSUED_AT and order.attentionCode is None
+
+
+def test_job_retry_records_the_operator_through_delivery_delegation(db_session: Session, delivery_case: DeliveryCase, renderer):
+    from data.sales_worker import retry_job
+
+    case = delivery_case
+    renderer.error = RenderError("unsupported_glyph")
+    assert case.run().done
+    _finish_job(case)
+    job = BackgroundJob.query(db_sess=db_session).filter_by(kind=JobKind.deliver_order, referenceId=case.context.order_id).one()
+    assert retry_job(job.id, operator="Alice")
+    db_session.rollback()
+    logs = Log.query(db_sess=db_session).filter_by(tableName=Order.__tablename__, recordId=case.context.order_id).all()
+    changes = [dict((key, new) for key, _old, new in row.changes) for row in logs]
+    assert any(entry.get("source") == "operator_delivery_retry" and entry.get("operator") == "Alice" for entry in changes)
 
 
 def test_expired_png_cache_is_rendered_again_with_same_durable_message_id(

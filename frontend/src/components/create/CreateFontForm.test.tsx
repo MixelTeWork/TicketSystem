@@ -23,10 +23,10 @@ function setup()
 
 test("choosing a font proposes its name and submits the manually edited name", async () =>
 {
-	const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: 1, name: "Custom", type: "woff2" })));
+	const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: 1, name: "Custom", type: "ttf" })));
 	vi.stubGlobal("fetch", fetchMock);
 	const { name, file, close } = setup();
-	const font = new File(["font"], "My.Font.woff2");
+	const font = new File(["font"], "My.Font.TTF");
 	fireEvent.change(file, { target: { files: [font] } });
 	expect(name.value).toBe("My.Font");
 	fireEvent.change(name, { target: { value: "Custom" } });
@@ -34,8 +34,20 @@ test("choosing a font proposes its name and submits the manually edited name", a
 	await waitFor(() => expect(close).toHaveBeenCalledOnce());
 	const body = fetchMock.mock.calls[0][1].body as FormData;
 	expect(body.get("name")).toBe("Custom");
-	expect(body.get("type")).toBe("woff2");
+	expect(body.get("type")).toBe("ttf");
 	expect(body.get("font")).toBe(font);
+});
+
+test.each(["woff", "woff2"])("web font %s requires conversion before upload", extension =>
+{
+	const fetchMock = vi.fn();
+	vi.stubGlobal("fetch", fetchMock);
+	const { file } = setup();
+	fireEvent.change(file, { target: { files: [new File(["font"], `Web.${extension}`)] } });
+	expect(file.validity.customError).toBe(true);
+	fireEvent.submit(screen.getByRole("button", { name: "Создать" }).closest("form")!);
+	expect(fetchMock).not.toHaveBeenCalled();
+	expect(screen.getByText(/предварительно преобразуйте/)).toBeTruthy();
 });
 
 test("reopening clears the name and validation error of the previous file", () =>

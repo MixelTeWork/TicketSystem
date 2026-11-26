@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from contextlib import contextmanager
 from datetime import date
 import base64
 from io import BytesIO
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select
+from werkzeug.datastructures import FileStorage
 
 if TYPE_CHECKING:
     from data.user import User
@@ -20,6 +22,13 @@ if TYPE_CHECKING:
 
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\ncontract-image"
+
+
+@pytest.fixture(scope="module")
+def font_bytes() -> bytes:
+    from utils.ticket_rendering import FALLBACK_FONT_PATH
+
+    return FALLBACK_FONT_PATH.read_bytes()
 
 
 def test_fonts_page_and_bundled_font_assets_do_not_conflict(client: FlaskClient, app: Flask):
@@ -103,27 +112,25 @@ def test_image_requires_payload(logged_in_admin: FlaskClient):
     assert "img" in response.get_json()["msg"]
 
 
-def test_font_upload_list_and_download(logged_in_admin: FlaskClient):
-    font_data = b"test-font-binary"
-
+def test_font_upload_list_and_download(logged_in_admin: FlaskClient, font_bytes: bytes):
     uploaded = logged_in_admin.post(
         "/api/fonts",
         data={
             "name": "Contract font",
             "type": "ttf",
-            "font": (BytesIO(font_data), "contract.ttf"),
+            "font": (BytesIO(font_bytes), "contract.ttf"),
         },
         content_type="multipart/form-data",
     )
+    assert uploaded.status_code == 200
     font_id = uploaded.get_json()["id"]
     listed = logged_in_admin.get("/api/fonts")
     downloaded = logged_in_admin.get("/api/fonts/{}".format(font_id))
 
-    assert uploaded.status_code == 200
     assert uploaded.get_json()["type"] == "ttf"
     assert listed.get_json() == [uploaded.get_json()]
     assert downloaded.status_code == 200
-    assert downloaded.data == font_data
+    assert downloaded.data == font_bytes
     assert downloaded.content_type == "font/ttf"
     assert downloaded.cache_control.private
     assert downloaded.cache_control.no_store
@@ -131,33 +138,74 @@ def test_font_upload_list_and_download(logged_in_admin: FlaskClient):
 
 
 def test_failed_font_save_rolls_back_record_and_removes_partial_file(
-    app: Flask, db_session: Session, admin: User, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    app: Flask, db_session: Session, admin: User, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, font_bytes: bytes,
 ):
     from bafser import Log
+    from data import font as font_module
     from data.font import Font
 
     monkeypatch.setitem(app.config, "FONTS_FOLDER", str(tmp_path))
+    original_open = open
+    partial_writes: list[int] = []
 
-    class BrokenFile:
-        def save(self, target: BinaryIO):
-            target.write(b"partial")
+    class BrokenTarget:
+        def __init__(self, target: BinaryIO):
+            self.target = target
+
+        def write(self, data: bytes):
+            assert data == font_bytes
+            partial_writes.append(self.target.write(data[:32]))
+            self.target.flush()
             raise OSError("disk write failed")
 
-    with app.app_context(), pytest.raises(OSError, match="disk write failed"):
-        Font.new(admin, "Broken font", "ttf", BrokenFile())
+    @contextmanager
+    def failing_open(path: str, mode: str):
+        assert mode == "xb"
+        with original_open(path, mode) as target:
+            yield BrokenTarget(target)
 
+    monkeypatch.setattr(font_module, "open", failing_open, raising=False)
+
+    with app.app_context(), pytest.raises(OSError, match="disk write failed"):
+        Font.new(admin, "Broken font", "ttf", FileStorage(BytesIO(font_bytes), filename="broken.ttf"))
+
+    assert partial_writes == [32]
     assert db_session.scalar(select(func.count()).select_from(Font)) == 0
     assert db_session.scalar(select(func.count()).select_from(Log)) == 0
     assert list(tmp_path.iterdir()) == []
 
 
-def test_font_validation_and_unique_name(logged_in_admin: FlaskClient):
+def test_failed_font_read_does_not_create_record_or_file(
+    app: Flask, db_session: Session, admin: User, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+):
+    from bafser import Log
+    from data.font import Font
+    from utils.ticket_rendering import RenderLimits
+
+    monkeypatch.setitem(app.config, "FONTS_FOLDER", str(tmp_path))
+    reads: list[int] = []
+
+    class BrokenStream(BytesIO):
+        def read(self, size: int = -1) -> bytes:
+            reads.append(size)
+            raise OSError("font read failed")
+
+    with app.app_context(), pytest.raises(OSError, match="font read failed"):
+        Font.new(admin, "Unreadable font", "ttf", FileStorage(BrokenStream(), filename="unreadable.ttf"))
+
+    assert reads == [RenderLimits().max_font_bytes + 1]
+    assert db_session.scalar(select(func.count()).select_from(Font)) == 0
+    assert db_session.scalar(select(func.count()).select_from(Log)) == 0
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_font_validation_and_unique_name(logged_in_admin: FlaskClient, font_bytes: bytes):
     first = logged_in_admin.post(
         "/api/fonts",
         data={
             "name": "Duplicate",
             "type": "ttf",
-            "font": (BytesIO(b"one"), "one.ttf"),
+            "font": (BytesIO(font_bytes), "one.ttf"),
         },
         content_type="multipart/form-data",
     )
@@ -166,7 +214,7 @@ def test_font_validation_and_unique_name(logged_in_admin: FlaskClient):
         data={
             "name": "Duplicate",
             "type": "ttf",
-            "font": (BytesIO(b"two"), "two.ttf"),
+            "font": (BytesIO(font_bytes), "two.ttf"),
         },
         content_type="multipart/form-data",
     )
@@ -184,7 +232,7 @@ def test_font_validation_and_unique_name(logged_in_admin: FlaskClient):
     assert duplicate.status_code == 400
     assert invalid.status_code == 400
     assert duplicate.get_json()["code"] == "font_exists"
-    assert "is not in" in invalid.get_json()["msg"]
+    assert invalid.get_json() == {"msg": "Загрузите шрифт в формате TTF или OTF", "code": "invalid_font"}
 
 
 def test_debug_log_contract_and_negative_page(logged_in_admin: FlaskClient):

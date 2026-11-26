@@ -174,7 +174,7 @@ def test_exhaustion_discards_only_preserved_hints_and_keeps_a_trusted_new_intent
     db_session.commit()
     pending = BackgroundJob.get(job.id, db_sess=db_session)
     assert pending.lastErrorCode == "smtp_retries_exhausted" and pending.leaseToken is None
-    assert pending.state == (JobState.ready if trusted_intent else JobState.done)
+    assert pending.state == (JobState.ready if trusted_intent else JobState.failed)
     replacement = BackgroundJob.claim(now=NOW + timedelta(seconds=3), db_sess=db_session)
     if trusted_intent:
         assert replacement is not None and replacement.generation == lease.generation + 2

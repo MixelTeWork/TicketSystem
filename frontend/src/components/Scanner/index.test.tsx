@@ -11,7 +11,7 @@ vi.mock("qr-scanner", () => ({ default: class
 
 let rejectStart: (reason: Error) => void;
 let scan: (result: { data: string }) => void;
-const scanner = { start: vi.fn(), stop: vi.fn(), destroy: vi.fn(), $overlay: document.createElement("div") };
+const scanner = { start: vi.fn(), stop: vi.fn(), destroy: vi.fn(), setInversionMode: vi.fn(), $overlay: document.createElement("div") };
 let resize: () => void;
 let observe: ReturnType<typeof vi.fn>;
 let disconnect: ReturnType<typeof vi.fn>;
@@ -31,6 +31,27 @@ beforeEach(() =>
 	mocks.create.mockImplementation((_video, callback) => { scan = callback; return scanner; });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+test("ordinary and white-on-dark QR scanning is configured before the camera starts and survives pause", () =>
+{
+	const onScan = vi.fn();
+	const props = { onScan, onCameraError: vi.fn() };
+	const view = render(<Scanner {...props} active={false} />);
+	expect(scanner.setInversionMode).toHaveBeenCalledOnce();
+	expect(scanner.setInversionMode).toHaveBeenCalledWith("both");
+	expect(scanner.start).not.toHaveBeenCalled();
+	view.rerender(<Scanner {...props} active />);
+	expect(scanner.setInversionMode.mock.invocationCallOrder[0]).toBeLessThan(scanner.start.mock.invocationCallOrder[0]);
+	scan({ data: "TICKET-PLAIN" });
+	view.rerender(<Scanner {...props} active={false} />);
+	view.rerender(<Scanner {...props} active />);
+	scan({ data: "TICKET-DARK-DESIGN" });
+	expect(onScan.mock.calls).toEqual([["TICKET-PLAIN"], ["TICKET-DARK-DESIGN"]]);
+	expect(scanner.setInversionMode).toHaveBeenCalledOnce();
+	expect(scanner.setInversionMode).toHaveBeenCalledWith("both");
+	expect(scanner.start).toHaveBeenCalledTimes(2);
+	expect(mocks.create).toHaveBeenCalledOnce();
+});
 
 test("a rejected camera start after unmount destroys the scanner without calling an obsolete error callback", async () =>
 {

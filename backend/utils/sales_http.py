@@ -16,7 +16,7 @@ def parse_sales_json(schema: type[_Input]) -> _Input:
         if not is_json or not isinstance(body, dict):
             raise ValueError("JSON object required")
         value = schema.new(body)
-        if value.validate() is not None:
+        if JsonObj.validate(value) is not None:
             raise ValueError("Invalid sales DTO")
         return value
     except (BadRequest, ValueError, TypeError):

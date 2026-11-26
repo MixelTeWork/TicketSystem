@@ -33,7 +33,7 @@ class DeliveryOrder:
 
 @pytest.fixture
 def issued_order(db_session: Session, paid_order: OrderContext) -> DeliveryOrder:
-    assert issue_order(paid_order.order_id, now=ISSUED_AT) is True
+    assert issue_order(paid_order.order_id, now=ISSUED_AT).issued
     db_session.rollback()
     tickets = db_session.execute(
         select(Ticket.id).join(OrderItem, Ticket.orderItemId == OrderItem.id)

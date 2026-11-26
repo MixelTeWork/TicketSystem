@@ -48,6 +48,8 @@ export default function Scanner({ active = true, className, onScan, onCameraErro
 				maxScansPerSecond: 10,
 			},
 		);
+		// Ticket designs may use either dark modules or white modules on a dark background.
+		scanner.setInversionMode("both");
 
 		scannerRef.current = scanner;
 		const observer = new ResizeObserver(() =>

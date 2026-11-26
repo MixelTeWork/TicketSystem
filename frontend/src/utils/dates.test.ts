@@ -36,10 +36,3 @@ test("promo expiry inputs keep Moscow seconds across UTC date boundaries", () =>
 	expect(parseMoscowDateTimeInput("2027-01-01T01:15").toISOString()).toBe("2026-12-31T22:15:00.000Z");
 	expect(() => parseMoscowDateTimeInput("2026-02-30T12:00")).toThrow();
 });
-
-test.each(["endDate", "dayCount", "days"])("rejects missing event %s", field =>
-{
-	const event = eventFixture();
-	Reflect.deleteProperty(event, field);
-	expect(() => parseEventResponse(event)).toThrow("Некорректный ответ мероприятия");
-});

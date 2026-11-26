@@ -247,7 +247,7 @@ def test_deep_json_returns_safe_input_error_instead_of_server_error(client, sale
     payload = '{"unknown":' + "[" * 1200 + "0" + "]" * 1200 + "}"
     response = client.post(PREFIX + f"/{SALE_KEY}/quotes", data=payload, content_type="application/json", headers={"Origin": ORIGIN})
     assert response.status_code == 400
-    assert response.json == {"msg": "Bad Request"}
+    assert response.json == {"msg": "Некорректные данные заказа", "code": "invalid_order_input"}
 
 
 def test_rate_limiter_uses_shared_database_and_stable_utc_windows_without_raw_ip(app, db_session):

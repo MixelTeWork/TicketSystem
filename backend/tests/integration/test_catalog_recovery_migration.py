@@ -1,5 +1,7 @@
 """Add nullable meaning proofs without rewriting historical sales or purchases."""
 
+from parallel_databases import migration_database_name
+
 from datetime import date, datetime
 import json
 import os
@@ -35,7 +37,7 @@ def test_catalog_recovery_migration_is_additive_and_keeps_reserved_meanings(app,
         app_path = os.environ.get("TEST_MYSQL_DBPATH")
         assert path and app_path and path != app_path
         url = get_mysql_url(path)
-        assert url.database == "ticketsystem_migration_test"
+        assert url.database == migration_database_name()
         assert url.database != get_mysql_url(app_path).database
     else:
         url = sa.URL.create("sqlite", database=str(tmp_path / "catalog-recovery-migration.db"))

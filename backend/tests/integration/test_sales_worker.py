@@ -84,7 +84,7 @@ def _delivery_config(app: Flask, case: WorkerCase, monkeypatch) -> tuple[Deliver
     limits = RenderLimits(max_png_bytes=64 * 1024)
     config = DeliveryConfig(
         SpoolConfig(case.sales.private_dir, max_png_bytes=limits.max_png_bytes),
-        MailConfig("tickets@example.test", "support@example.test"), limits,
+        MailConfig("tickets@example.test", "support@example.test", 20 * 1024 * 1024), limits,
     )
     mail = FakeMail()
     monkeypatch.setitem(app.config, "SALES_DELIVERY_CONFIG", config)
@@ -174,7 +174,7 @@ def test_expiry_keeps_unknown_payment_held_and_does_not_revive_exhausted_reconci
     case.instant = NOW + timedelta(seconds=30)
     assert case.run(max_jobs=1, max_attempts=1).failed == 1
     failed = _job_fact(_job(db_session, case))
-    assert failed[1] == JobState.done and failed[5] == "bank_timeout"
+    assert failed[1] == JobState.failed and failed[5] == "bank_timeout"
     db_session.rollback()
 
     case.instant = NOW + timedelta(minutes=21)
@@ -260,18 +260,18 @@ def test_bank_errors_exhaust_the_failure_budget_even_when_retry_interval_is_shor
         case.run(max_jobs=1, max_attempts=2, retry_base_seconds=5, retry_max_seconds=60)
         job = _job(db_session, case)
         assert job.attempts >= 1 and job.lastErrorCode == "bank_timeout"
-        if job.state == JobState.done:
+        if job.state == JobState.failed:
             break
         case.instant = job.runAfter
         db_session.rollback()
     else:
         pytest.fail("Repeated bank failures did not exhaust the bounded retry budget")
-    assert job.state == JobState.done and job.attempts == 2
+    assert job.state == JobState.failed and job.attempts == 2
     assert len(case.payment.gateway.status_calls) == 2
     db_session.rollback()
     case.instant += timedelta(hours=1)
     case.run()
-    assert _job(db_session, case).state == JobState.done and len(case.payment.gateway.status_calls) == 2
+    assert _job(db_session, case).state == JobState.failed and len(case.payment.gateway.status_calls) == 2
 
 
 def test_crash_after_recorded_bank_failure_preserves_retry_streak_while_reclaimed_job_waits_for_cooldown(
@@ -375,7 +375,7 @@ def test_paid_issuance_has_priority_over_another_ready_reconciliation(db_session
     db_session.rollback()
     case.payment.gateway.pay(merchant_id)
     case.instant = NOW + timedelta(seconds=30)
-    assert reconcile_order_payment(case.payment.order_id, gateway=case.payment.gateway)
+    assert reconcile_order_payment(case.payment.order_id, gateway=case.payment.gateway).reconciliation_done
     other = BackgroundJob.enqueue(JobKind.reconcile_payment, case.payment.order_id + 1000, now=case.instant, db_sess=db_session)
     other_id = other.id
     db_session.commit()
@@ -501,8 +501,8 @@ def test_production_worker_rejects_testing_only_services(
         merchant_id = _attempt(db_session, case.payment).merchantOrderId
         db_session.rollback()
         case.payment.gateway.pay(merchant_id)
-        assert reconcile_order_payment(case.payment.order_id, gateway=case.payment.gateway)
-        assert issue_order(case.payment.order_id)
+        assert reconcile_order_payment(case.payment.order_id, gateway=case.payment.gateway).reconciliation_done
+        assert issue_order(case.payment.order_id).issued
         db_session.execute(delete(BackgroundJob).where(BackgroundJob.kind.in_(
             (JobKind.reconcile_payment, JobKind.publish_catalog, JobKind.issue_order),
         )))
@@ -568,7 +568,7 @@ def test_broken_maintenance_storage_does_not_block_already_confirmed_paid_issuan
     db_session.rollback()
     case.payment.gateway.pay(merchant_id)
     case.instant = NOW + timedelta(seconds=30)
-    assert reconcile_order_payment(case.payment.order_id, gateway=case.payment.gateway)
+    assert reconcile_order_payment(case.payment.order_id, gateway=case.payment.gateway).reconciliation_done
     paid = _attempt(db_session, case.payment)
     financial_fact = paid.bankOrderId, paid.paidAmountKopecks, paid.refundedAmountKopecks
     db_session.rollback()

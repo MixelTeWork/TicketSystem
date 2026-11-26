@@ -1,10 +1,9 @@
-import { isCalendarDate, parseUtcDate } from "../utils/dates";
+import { parseUtcDate } from "../utils/dates";
 import type { EventData } from "./events";
 import { keepPreviousData, useQuery, type QueryClient } from "@tanstack/react-query";
 import { fetchJsonPost } from "../utils/fetch";
 import { queryListAddItem, queryListDeleteItem, queryListUpdateItem, queryInvalidate, itemQuery, type ItemId } from "../utils/query";
 import { stdMutation, stdMutationNoRes } from "../utils/mutations";
-import { ApiError } from "./dataTypes";
 import { queryKeyTicketPurchase } from "./ticketPurchases";
 
 const url = "/api/tickets";
@@ -49,7 +48,6 @@ export function useTicketPage(eventId: ItemId, filters: TicketFilters, page: num
 				promocode: filters.promocode || null,
 			};
 			const data = await fetchJsonPost<Omit<TicketPage, "items"> & { items: ResponseTicket[] }>(`/api/events/${eventId}/tickets/page`, body, signal);
-			if (!Array.isArray(data.items) || !Array.isArray(data.types) || data.types.some(type => typeof type.deleted != "boolean")) throw new ApiError("Некорректный ответ списка билетов");
 			return { ...data, pageSize, items: data.items.map(parseTicketResponse) };
 		},
 		enabled: Number.isInteger(Number(eventId)) && Number(eventId) > 0,
@@ -62,14 +60,10 @@ export function useTicketPage(eventId: ItemId, filters: TicketFilters, page: num
 
 export function parseTicketResponse(responseTicket: ResponseTicket): Ticket
 {
-	if (!responseTicket || typeof responseTicket.onlinePurchase != "boolean" || typeof responseTicket.typeDeleted != "boolean" || !Array.isArray(responseTicket.checkins) || !Array.isArray(responseTicket.dayOffsets) || !Array.isArray(responseTicket.validDates) || responseTicket.dayOffsets.some(day => !Number.isInteger(day) || day < 0) || responseTicket.validDates.some(day => !isCalendarDate(day)) || !(responseTicket.merchIssuedAt === null || typeof responseTicket.merchIssuedAt == "string") || !(responseTicket.merchIssuedById === null || Number.isInteger(responseTicket.merchIssuedById)) || !(responseTicket.merchIssuedBy === null || typeof responseTicket.merchIssuedBy == "string"))
-		throw new ApiError("Некорректный ответ билета");
 	return { ...responseTicket, createdDate: parseUtcDate(responseTicket.createdDate), checkins: responseTicket.checkins.map(parseCheckinResponse), merchIssuedAt: responseTicket.merchIssuedAt === null ? null : parseUtcDate(responseTicket.merchIssuedAt) };
 }
 export function parseCheckinResponse(checkin: ResponseCheckin): TicketCheckin
 {
-	if (!checkin || !Number.isInteger(checkin.eventDayId) || !Number.isInteger(checkin.dayOffset) || !isCalendarDate(checkin.dayDate) || !(checkin.checkedAt === null || typeof checkin.checkedAt == "string") || !(checkin.checkedById === null || Number.isInteger(checkin.checkedById)) || !(checkin.checkedBy === null || typeof checkin.checkedBy == "string"))
-		throw new ApiError("Некорректный ответ прохода");
 	return { ...checkin, checkedAt: checkin.checkedAt === null ? null : parseUtcDate(checkin.checkedAt) };
 }
 
@@ -77,8 +71,6 @@ const useTickets = itemQuery<ResponseTicket[], Ticket[]>(queryKey, id => `/api/e
 export default useTickets;
 export function parseTicketStats(rows: TicketStats[]): TicketStats[]
 {
-	if (!Array.isArray(rows) || rows.some(row => !row || typeof row.name != "string" || !Number.isInteger(row.categoryId) || typeof row.categoryName != "string" || typeof row.deleted != "boolean" || typeof row.categoryDeleted != "boolean" || !Array.isArray(row.dayOffsets) || !Array.isArray(row.validDates) || !Array.isArray(row.byDay) || !Number.isInteger(row.checkinCount) || !Number.isInteger(row.merchIssued) || row.byDay.some(day => !day || !isCalendarDate(day.date) || !Number.isInteger(day.eligible) || !Number.isInteger(day.checkedIn))))
-		throw new ApiError("Некорректный ответ статистики");
 	return rows;
 }
 export const useTicketStats = itemQuery<TicketStats[], TicketStats[]>(queryKeyStats, id => `/api/events/${id}/tickets_stats`, parseTicketStats);

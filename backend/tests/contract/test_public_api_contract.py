@@ -66,12 +66,16 @@ def test_ticket_page_and_list_docs_describe_extended_responses(app: Flask):
 
     docs = get_api_docs()
     page = docs["/api/events/<int:eventId>/tickets/page POST"]
-    assert {"page", "pageSize", "typeId", "noPromocode", "dateFrom", "dateTo"} <= set(page["request"])
+    assert {
+        "page?", "pageSize?", "search?", "typeId?", "promocode?", "noPromocode?", "auth?", "dateFrom?", "dateTo?",
+    } == set(page["request"])
     assert {"items", "total", "count", "page", "pages", "hasAuth", "types", "promocodes"} == set(page["response"])
     assert "access" in docs["/api/staff GET"]["response"][0]
     assert "access" in docs["/api/staff/<int:staffId>/access POST"]["response"]
-    assert {"id", "name", "date", "active", "endDate", "dayCount", "days", "ticketCount"} == set(docs["EventListData"])
-    assert {"id", "name", "date", "active", "endDate", "dayCount", "days"} == set(docs["EventData"])
+    assert {
+        "id", "name", "date", "active", "endDate", "dayCount", "days", "onlineSalesConfigured", "ticketCount",
+    } == set(docs["EventListData"])
+    assert {"id", "name", "date", "active", "endDate", "dayCount", "days", "onlineSalesConfigured"} == set(docs["EventData"])
 
 
 @pytest.mark.contract
@@ -96,9 +100,10 @@ def test_scanner_event_response_shape(logged_in_admin: FlaskClient, ticket_scena
     response = logged_in_admin.get("/api/scanner_events/{}".format(event.id))
 
     assert response.status_code == 200
-    assert set(response.get_json()) == {"id", "name", "date", "active", "endDate", "dayCount", "days"}
+    assert set(response.get_json()) == {"id", "name", "date", "active", "endDate", "dayCount", "days", "onlineSalesConfigured"}
     assert response.get_json()["active"] is True
     assert response.get_json()["name"] == "Contract event"
+    assert response.get_json()["onlineSalesConfigured"] is False
 
 
 @pytest.mark.contract

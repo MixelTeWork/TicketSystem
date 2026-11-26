@@ -1,69 +1,101 @@
-ARCHIVED: this PythonAnywhere recipe is not compatible with bafser 2.18 startup.
-For the current Timeweb deployment use deploy.sh. Production requires an absolute TICKETSYSTEM_STORAGE_DIR,
-an explicit setup step and ordinary runtime with AUTO_SETUP=False.
-The old commands below are retained for reference; do not use them for deployment.
+Развёртывание TicketSystem на Timeweb
 
----- Deploy ----
-Use Python 3.10 for the shell commands and the PythonAnywhere web app.
-The gh-pages branch contains the backend and the compiled frontend.
+Используется Python 3.10, Apache mod_wsgi и MySQL. У каждого релиза своё venv.
+Миграции и подготовка выполняются отдельно; обычный запуск приложения их не делает.
 
-git clone -b gh-pages --single-branch https://github.com/MixelTeWork/TicketSystem.git --depth 1 TicketSystem
-cd TicketSystem
+Каталоги:
+  ~/ticketsystem/deploy.sh
+  ~/ticketsystem/.env
+  ~/ticketsystem/.deploy.conf
+  ~/ticketsystem/virtualenv.pyz
+  ~/ticketsystem/storage/
+  ~/ticketsystem/releases/
+  ~/ticketsystem/current -> releases/<версия>
+  ~/ticketsystem/worker.sh
+  ~/ticketsystem/rollback.sh
+  ~/public_html/index.wsgi
 
-python3.10 -m pip install --upgrade pip==26.3
-python3.10 -m pip install -r requirements.txt
+Первичная настройка
 
-Create .env in this directory:
-DBPATH='user:password@host:3306/database'
+1. Разместите deploy.sh и virtualenv.pyz в ~/ticketsystem. Подготовьте public_html.
+2. Создайте .env с DBPATH и настройками приложения. Права файла: 600.
+3. В .deploy.conf укажите:
+     PYTHON_BIN="python3.10"
+     DEPLOY_HEALTH_URL="https://адрес-ticket-system/"
+   Это адрес работающего WSGI, без __deploy_check. Файл — доверенный shell-конфиг.
+4. Запустите:
+     bash ~/ticketsystem/deploy.sh
 
-The CLI loads .env from the current directory. Existing environment variables
-take precedence; the application also loads .env on startup.
-python3.10 -m bafser alembic upgrade --prod
-python3.10 -c "import main"
+Скрипт получает опубликованный gh-pages, создаёт отдельное окружение, запускает
+main.py с --setup, проверяет импорт и /api/health, затем переключает WSGI и current.
+HTTP-проверка подтверждает одновременно нужный commit и SELECT 1 к БД.
+Значение DEPLOY_HEALTH_URL нужно задать: без него сетевое применение релиза не проверяется.
 
-Importing main initializes the database state, roles, permissions and the admin
-account. Development seed data is only created when starting with the dev flag.
-The default production admin password is randomized during initialization.
-Set your admin password by providing a one-line password file on stdin:
-python3.10 -m bafser change_user_password admin < /path/to/admin-password.txt
+Cron
 
-PythonAnywhere configuration:
-Source code: /home/ticketsystem/TicketSystem
-Working directory: /home/ticketsystem/TicketSystem
-wsgi.py:
-from main import app as application
+После первого успешного обновления добавьте одну задачу раз в минуту:
+  bash /home/USER/ticketsystem/worker.sh run --budget-seconds 40 --max-jobs 20
 
-Reload the web app after configuration.
----- /Deploy ----
+Подставьте абсолютный путь аккаунта. В cron нет имени конкретного релиза.
+worker.sh берёт Python и код из current. Во время переключения релиза новый
+cron-проход пропускается; deploy ждёт завершения уже начатых проходов.
+Для ожидания используется DEPLOY_WORKER_WAIT_SECONDS, по умолчанию 180 секунд.
+Если старый проход не завершился, setup не начинается. Нужен доступный flock.
 
----- Update ----
-Stop all application workers and other database writers before taking the
-release backup. Keep them stopped until the matching application, dependencies,
-migrations, initialization and smoke checks succeed.
-From /home/ticketsystem/TicketSystem, back up the database and storage files:
-mysqldump -u ticketsystem -h ticketsystem.mysql.pythonanywhere-services.com --set-gtid-purged=OFF --no-tablespaces 'ticketsystem$default' > db-backup.sql
-zip -r images.zip storage/images
-zip -r fonts.zip storage/fonts
-zip -r logs.zip storage/logs
+Ручные команды также запускайте через worker.sh: у них тот же lock и окружение.
+Порядок работы с заказами описан в docs/admin-sales.md.
 
-git pull --ff-only
-python3.10 -m pip install --upgrade pip==26.3
-python3.10 -m pip install -r requirements.txt
-python3.10 -m bafser alembic upgrade --prod
-python3.10 -c "import main"
+Обновление схемы
 
-Importing main updates roles and permissions; it does not reseed an initialized
-database. Reload the PythonAnywhere web app after the commands succeed.
-The nonnegative-value migration requires existing prices and counters to be
-nonnegative. If its preflight rejects existing data, correct the reported values
-before retrying the migration.
----- /Update ----
+Перед обновлением сделайте резервную копию MySQL и постоянного storage.
+При совместимых миграциях старый HTTP-процесс может продолжать работу.
+Если старый код несовместим с новой схемой, сначала остановите HTTP-запросы через
+панель/конфигурацию веб-сервера, затем обновляйте. Lock воркера не останавливает HTTP.
+В первую очередь проверяется переход с реально установленной версии, а не с
+промежуточных черновых вариантов онлайн-продаж.
 
----- Restore backups ----
-In the MySQL console for the target database:
-source db-backup.sql
+Новый WSGI умеет режим обслуживания:
+  touch ~/ticketsystem/storage/.maintenance
+  rm ~/ticketsystem/storage/.maintenance
 
-From the project directory:
-unzip images.zip -d .
-unzip fonts.zip -d .
-unzip logs.zip -d .
+В этом режиме HTTP отвечает 503, worker не начинает работу; deploy-probe остаётся
+доступен. Версия от 21.11.2026 этого режима ещё не знает: при первом переходе
+остановку HTTP обеспечьте снаружи приложения. Файл обслуживания сам не удаляется.
+
+Проверка после обновления
+
+  curl -fsS https://адрес-ticket-system/api/health
+  curl -fsS 'https://адрес-ticket-system/?__deploy_check=ПОЛНЫЙ_SHA'
+  readlink -f ~/ticketsystem/current
+  bash ~/ticketsystem/worker.sh list --all
+
+Первая команда возвращает {"status":"ok"}, вторая — ожидаемый SHA.
+Неудачная HTTP-проверка завершает deploy с ошибкой, но не делает скрытый откат.
+Проверьте WSGI, логи Apache и БД; после исправления повторите проверку.
+
+Откат кода
+
+Сначала убедитесь, что предыдущая версия поддерживает текущую схему БД. При
+несовместимости оставьте приложение остановленным и выберите восстановление
+резервной копии либо исправляющий релиз. Автоматического downgrade БД нет.
+
+Для совместимой схемы:
+  bash ~/ticketsystem/rollback.sh --schema-compatible
+
+Переключаются current и сохранённый WSGI; данные и БД остаются на месте.
+Rollback сначала сверяет BASE_DIR резервного WSGI с current.previous.
+При ошибке переключения WSGI восстанавливается исходный current. Если и это
+не удалось, остаётся storage/.maintenance: восстановите согласованные WSGI
+и current вручную и только затем снимайте режим обслуживания.
+После аварийного прерывания может остаться .deploy-lock. Он блокирует новый
+deploy и worker: сверьте BASE_DIR в public_html/index.wsgi с readlink -f current,
+восстановите одну согласованную версию и удалите пустой .deploy-lock через rmdir.
+Не удаляйте lock, пока другой deploy/rollback действительно работает.
+Затем проверьте /api/health, SHA предыдущего релиза и current. При необходимости
+снимите режим обслуживания. Не удаляйте используемые/предыдущие releases до
+завершения проверки и старых процессов Apache.
+
+Подключение банка, фискализации, SMTP и открытие продаж проверяются отдельно.
+Один успешный deploy не включает платёжный профиль.
+При изменении продавца, public origin или путей продаж остановите старые HTTP
+writers и дождитесь их завершения: одновременно должен работать один SalesConfig.

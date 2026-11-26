@@ -26,10 +26,10 @@ class CreatePromoCodeJson(JsonObj):
     kind: PromoKind
     value: int = JsonObj.field(min_value=1, max_value=Constants.INT32_MAX)
     maxUses: int = JsonObj.field(min_value=0, max_value=Constants.INT32_MAX)
-    expiresAt: datetime
+    expiresAt: datetime | None = None
 
     def _validate_object(self) -> str | None:
-        if self.expiresAt.tzinfo is None or self.expiresAt.utcoffset() is None:
+        if self.expiresAt is not None and (self.expiresAt.tzinfo is None or self.expiresAt.utcoffset() is None):
             return "Укажите часовой пояс срока действия промокода"
         return None
 

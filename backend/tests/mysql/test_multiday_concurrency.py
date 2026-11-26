@@ -501,7 +501,7 @@ def test_catalog_waiter_retires_image_created_after_authorization(app: Flask, se
     monkeypatch.setattr(Event, "get", get)
     payload = {"name": "Concurrent image", "accessEventId": event_id,
                "data": "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nconcurrent").decode()}
-    pattern = {"width": 20, "height": 30, "objects": []}
+    pattern = {"width": 20, "height": 30, "objects": [{"type": "qr", "x": 0, "y": 0, "w": 20, "h": 20, "c": "#000"}]}
     with sessions.create_session() as held:
         actor = User.get(1, db_sess=held)
         event = Event.get(event_id, for_update=True, db_sess=held)

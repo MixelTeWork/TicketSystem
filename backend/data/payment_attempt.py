@@ -7,6 +7,7 @@ from bafser import IdMixin, SqlAlchemyBase
 from sqlalchemy import (
     BINARY,
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Enum,
@@ -103,6 +104,13 @@ class PaymentAttempt(SqlAlchemyBase, IdMixin):
         active_history=True,
     )
     dispatchedAt: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None, active_history=True)
+    observationState: Mapped[str | None] = mapped_column(String(16), nullable=True, default=None)
+    observationReason: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    observationVersion: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    disputed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    providerOrderStatus: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    providerActionCode: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    providerPaymentState: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None)
 
 
 @event.listens_for(PaymentAttempt, "before_update")

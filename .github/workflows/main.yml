@@ -75,7 +75,9 @@ jobs:
         npm run build
     - name: Move build to backend
       if: github.event_name == 'push'
-      run: mv frontend/build backend/
+      run: |
+        mv frontend/build backend/
+        cp worker.sh rollback.sh backend/
     - name: Deploy with gh-pages
       if: github.event_name == 'push'
       uses: JamesIves/github-pages-deploy-action@v4

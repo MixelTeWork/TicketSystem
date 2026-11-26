@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import replace
 
 import pytest
-from bafser import JsonParseError, PublicError
+from bafser import JsonObj, JsonParseError, PublicError
 
-from data.sales_contracts import CartInput, CartItemInput, CartJson, OrderIntent, OrderJson, normalize_buyer_email, validate_cart, validate_intent
+from data.sales_contracts import CartItemJson, CartJson, OrderIntent, OrderJson, normalize_buyer_email, validate_cart, validate_intent
+from sales_inputs import make_cart, make_visitor
 
 
 @pytest.fixture(autouse=True)
@@ -23,14 +24,20 @@ def payload() -> dict:
 
 
 def test_cart_preserves_public_items_name_and_normalizes_domain_values():
-    data = CartJson.new(payload()).valid()
-    cart = data.to_input()
+    cart = validate_cart(CartJson.new(payload()))
 
-    assert cart == CartInput("Buyer@xn--e1afmkfd.xn--p1ai", (CartItemInput("Visitor_1", 5, "Йван", "visitor-link"),), "ёлка-25")
-    assert "items" in data.json() and "cartItems" not in data.json()
-    assert isinstance(data.items(), list)
-    with pytest.raises(FrozenInstanceError):
+    assert cart.buyerEmail == "Buyer@xn--e1afmkfd.xn--p1ai"
+    assert cart.items[0].personName == "Йван"
+    assert cart.items[0].personLink == "visitor-link"
+    assert cart.promoCode == "ёлка-25"
+    assert "items" in JsonObj.json(cart) and "cartItems" not in JsonObj.json(cart)
+    assert isinstance(JsonObj.items(cart), list)
+    with pytest.raises(AttributeError):
         cart.buyerEmail = "other@example.test"
+    with pytest.raises(TypeError):
+        cart.items.append(make_visitor("another", 5, "Name"))
+    with pytest.raises(AttributeError):
+        cart.items[0].personName = "Another name"
 
 
 def test_sensitive_fields_are_absent_from_domain_and_json_repr():
@@ -38,7 +45,7 @@ def test_sensitive_fields_are_absent_from_domain_and_json_repr():
     values.update(buyerEmail="email-canary@example.test", promoCode="PROMO_CANARY")
     values["items"][0].update(personName="NAME_CANARY", personLink="LINK_CANARY")
     values.update(requestId="98b1c387-cade-4795-8aa8-02a80efee2df", accessToken="f" * 64, quoteHash="a" * 64)
-    dto = OrderJson.new(values).valid()
+    dto = JsonObj.valid(OrderJson.new(values))
     intent = dto.to_intent()
 
     for representation in (repr(dto), repr(intent), repr(intent.cart), repr(intent.cart.items[0])):
@@ -70,31 +77,31 @@ def test_email_plus_local_case_and_international_domain_are_supported():
     ("personLink", "x\ncanary"), ("personLink", "x" * 257),
 ])
 def test_domain_cart_validation_applies_without_http(field, value):
-    item = replace(CartItemInput("id", 1, "Name"), **{field: value})
+    item = CartItemJson.new({"clientItemId": "id", "typeId": 1, "personName": "Name", field: value})
     with pytest.raises(PublicError):
-        validate_cart(CartInput("buyer@example.test", (item,)))
+        validate_cart(make_cart("buyer@example.test", (item,)))
 
 
 def test_cart_size_is_configurable_and_duplicate_ids_are_case_sensitive():
-    one = CartItemInput("id", 1, "Name")
-    two = replace(one, clientItemId="ID")
-    assert len(validate_cart(CartInput("buyer@example.test", (one, two)), 2).items) == 2
+    one = make_visitor("id", 1, "Name")
+    two = make_visitor("ID", 1, "Name")
+    assert len(validate_cart(make_cart("buyer@example.test", (one, two)), 2).items) == 2
     with pytest.raises(PublicError):
-        validate_cart(CartInput("buyer@example.test", (one, two)), 1)
+        validate_cart(make_cart("buyer@example.test", (one, two)), 1)
     with pytest.raises(PublicError):
-        validate_cart(CartInput("buyer@example.test", (one, one)))
+        validate_cart(make_cart("buyer@example.test", (one, one)))
     with pytest.raises(PublicError):
-        validate_cart(CartInput("buyer@example.test", ()))
+        validate_cart(make_cart("buyer@example.test", ()))
 
 
 def test_replay_normalization_can_skip_only_the_current_cart_size_limit():
-    items = tuple(CartItemInput(str(index), 1, "Name") for index in range(21))
-    cart = CartInput(" buyer@EXAMPLE.TEST ", items)
+    items = tuple(make_visitor(str(index), 1, "Name") for index in range(21))
+    cart = make_cart(" buyer@EXAMPLE.TEST ", items)
     assert len(validate_cart(cart, None).items) == 21
     with pytest.raises(PublicError):
         validate_cart(cart, 20)
-    for invalid in (replace(cart, items=()), replace(cart, items=(replace(items[0], typeId=True),)),
-                    replace(cart, buyerEmail="invalid"), replace(cart, items=(items[0], items[0]))):
+    for invalid in (make_cart(cart.buyerEmail, ()), make_cart(cart.buyerEmail, (make_visitor("0", True, "Name"),)),
+                    make_cart("invalid", items), make_cart(cart.buyerEmail, (items[0], items[0]))):
         with pytest.raises(PublicError):
             validate_cart(invalid, None)
 
@@ -106,7 +113,7 @@ def test_replay_normalization_can_skip_only_the_current_cart_size_limit():
 def test_http_dto_rejects_unknown_nested_and_internal_alias_fields(change):
     values = {**payload(), **change}
     with pytest.raises(JsonParseError):
-        CartJson.new(values).valid()
+        JsonObj.valid(CartJson.new(values))
 
 
 @pytest.mark.parametrize("field,value", [
@@ -115,7 +122,7 @@ def test_http_dto_rejects_unknown_nested_and_internal_alias_fields(change):
     ("accessToken", "F" * 64), ("accessToken", "f" * 63), ("quoteHash", "g" * 64),
 ])
 def test_intent_requires_canonical_uuid_and_exact_opaque_secrets(field, value):
-    intent = OrderIntent(CartInput("buyer@example.test", (CartItemInput("id", 1, "Name"),)),
+    intent = OrderIntent(make_cart("buyer@example.test", (make_visitor("id", 1, "Name"),)),
                          "98b1c387-cade-4795-8aa8-02a80efee2df", "f" * 64, "a" * 64)
     with pytest.raises(PublicError):
         validate_intent(replace(intent, **{field: value}))
@@ -124,7 +131,7 @@ def test_intent_requires_canonical_uuid_and_exact_opaque_secrets(field, value):
 def test_order_json_defaults_optional_fields_and_returns_normalized_intent():
     values = {"buyerEmail": "buyer@example.test", "items": [{"clientItemId": "one", "typeId": 3, "personName": " Name "}],
               "requestId": "98b1c387-cade-4795-8aa8-02a80efee2df", "accessToken": "f" * 64, "quoteHash": "a" * 64}
-    intent = OrderJson.new(values).valid().to_intent()
+    intent = JsonObj.valid(OrderJson.new(values)).to_intent()
     assert intent.cart.items[0].personLink == ""
     assert intent.cart.items[0].personName == "Name"
     assert intent.cart.promoCode == ""
@@ -132,9 +139,7 @@ def test_order_json_defaults_optional_fields_and_returns_normalized_intent():
 
 def test_public_api_documentation_uses_the_external_items_field():
     from bafser.doc_api import type_to_json
-    from blueprints.public_sales import _CART_DOC, _ORDER_DOC
-
-    for schema in (_CART_DOC, _ORDER_DOC):
+    for schema in (CartJson, OrderJson):
         rendered = type_to_json(schema, {}, toplvl=True)
         assert "items" in rendered
         assert "cartItems" not in rendered

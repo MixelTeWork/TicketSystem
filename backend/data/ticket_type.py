@@ -210,6 +210,15 @@ class TicketType(SqlAlchemyBase, ObjMixin):
 
     def update_design(self, actor: User, pattern: dict[str, Any], image: Image | None = None) -> None:
         """Stage the design and its audit log in the caller's transaction."""
+        from utils.ticket_rendering import RenderError, validate_ticket_pattern
+
+        try:
+            validate_ticket_pattern(pattern)
+        except RenderError:
+            raise PublicError(
+                "Некорректный макет: проверьте элементы, размеры, цвета и наличие одного QR-кода",
+                code="invalid_ticket_pattern",
+            ) from None
         if image is not None:
             previous = self._image_for_update(actor.db_sess)
             if previous is not None:

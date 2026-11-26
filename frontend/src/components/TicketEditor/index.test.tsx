@@ -48,7 +48,9 @@ test("closing and repeated saves are blocked throughout preparation and sending"
 	let finishPreparation!: (value: UpdateTicketTypeData) => void;
 	let finishRequest!: (value: Response) => void;
 	const getData = vi.spyOn(TicketEditor.prototype, "getData").mockImplementation(() => new Promise(resolve => { finishPreparation = resolve; }));
-	const fetchMock = vi.fn((_url: RequestInfo | URL) => new Promise<Response>(resolve => { finishRequest = resolve; }));
+	const fetchMock = vi.fn((url: RequestInfo | URL) => String(url).endsWith("/preview")
+		? Promise.resolve(new Response(JSON.stringify({ image: "data:image/png;base64,PREVIEW", warnings: ["Проверьте контраст QR-кода"] })))
+		: new Promise<Response>(resolve => { finishRequest = resolve; }));
 	vi.stubGlobal("fetch", fetchMock);
 	const { close } = setup();
 	const save = screen.getByRole("button", { name: "Сохранить" });
@@ -66,7 +68,11 @@ test("closing and repeated saves are blocked throughout preparation and sending"
 	expect(close).not.toHaveBeenCalled();
 	expect(fetchMock).toHaveBeenCalledOnce();
 	await act(async () => { finishRequest(new Response(JSON.stringify(ticketTypeFixture({ id: 9, name: "Type" })))); });
-	await waitFor(() => expect(close).toHaveBeenCalledOnce());
+	expect(await screen.findByAltText("Проверочный билет сохранённого макета")).toBeTruthy();
+	expect(screen.getByText("Проверьте контраст QR-кода")).toBeTruthy();
+	expect(close).not.toHaveBeenCalled();
+	fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+	expect(close).toHaveBeenCalledOnce();
 });
 
 test.each(["preparation", "request"])("a %s failure unlocks closing and allows retry", async stage =>
@@ -114,6 +120,7 @@ test.each([200, 503])("a deferred type B response (%s) cannot save the previous 
 	const fetchMock = vi.fn((url: RequestInfo | URL, options?: RequestInit) =>
 	{
 		if (options?.method == "POST") return Promise.resolve(new Response(JSON.stringify(typeB)));
+		if (String(url).endsWith("/preview")) return Promise.resolve(new Response(JSON.stringify({ image: null, warnings: [] })));
 		return new Promise<Response>(resolve => { finish = resolve; });
 	});
 	vi.stubGlobal("fetch", fetchMock);
@@ -135,7 +142,8 @@ test.each([200, 503])("a deferred type B response (%s) cannot save the previous 
 	}
 	await waitFor(() => expect(screen.getByRole("button", { name: "Сохранить" })).toHaveProperty("disabled", false));
 	fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-	await waitFor(() => expect(close).toHaveBeenCalledOnce());
+	await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+	expect(close).not.toHaveBeenCalled();
 	expect(fetchMock.mock.calls[1][0]).toBe("/api/ticket_types/10");
 	expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body)).pattern).toMatchObject({ width: 333, height: 444 });
 });

@@ -116,7 +116,7 @@ def _delivery(session: Session, context: OrderContext) -> BackgroundJob | None:
 
 def test_complete_paid_order_issues_one_atomic_linked_set(db_session: Session, paid_order: OrderContext):
     context = paid_order
-    assert issue_order(context.order_id, now=ISSUED_AT) is True
+    assert issue_order(context.order_id, now=ISSUED_AT).issued is True
     order = _order(db_session, context)
     assert order.paidAt == PAID_AT and order.issuedAt == ISSUED_AT
     assert order.reservationState == ReservationState.consumed and order.fulfillmentState == FulfillmentState.issued
@@ -167,7 +167,7 @@ def test_paid_promise_honors_archived_and_changed_future_sale_terms(
     with pytest.raises(PublicError):
         Ticket.new(admin, variant, event, "Manual visitor", "", "", "", db_sess=db_session)
     db_session.rollback()
-    assert issue_order(context.order_id, now=ISSUED_AT) is True
+    assert issue_order(context.order_id, now=ISSUED_AT).issued is True
     order = _order(db_session, context)
     assert order.fulfillmentState == FulfillmentState.issued
     assert sum(ticket.price for ticket in _tickets(db_session, context)) == context.total
@@ -175,7 +175,7 @@ def test_paid_promise_honors_archived_and_changed_future_sale_terms(
 
 def test_issued_replay_preserves_deleted_tickets_and_later_refund(db_session: Session, paid_order: OrderContext):
     context = paid_order
-    assert issue_order(context.order_id, now=ISSUED_AT) is True
+    assert issue_order(context.order_id, now=ISSUED_AT).issued is True
     _order(db_session, context)
     codes = {ticket.code for ticket in _tickets(db_session, context)}
     for ticket in _tickets(db_session, context):
@@ -187,7 +187,7 @@ def test_issued_replay_preserves_deleted_tickets_and_later_refund(db_session: Se
     assert event is not None
     event.date += timedelta(days=1)
     db_session.commit()
-    assert issue_order(context.order_id, now=ISSUED_AT + timedelta(days=1)) is True
+    assert issue_order(context.order_id, now=ISSUED_AT + timedelta(days=1)).issued is True
     order = _order(db_session, context)
     tickets = _tickets(db_session, context)
     assert order.issuedAt == ISSUED_AT and order.fulfillmentState == FulfillmentState.issued
@@ -198,13 +198,13 @@ def test_issued_replay_preserves_deleted_tickets_and_later_refund(db_session: Se
 
 def test_unpaid_order_remains_available_for_later_payment(db_session: Session, reserved_order: OrderContext):
     context = reserved_order
-    assert issue_order(context.order_id, now=ISSUED_AT) is False
+    assert issue_order(context.order_id, now=ISSUED_AT).issued is False
     order = _order(db_session, context)
     assert order.fulfillmentState == FulfillmentState.pending and order.reservationState == ReservationState.held
     assert order.paidAt is None and order.attentionCode is None
     assert not _tickets(db_session, context) and _delivery(db_session, context) is None
     _mark_paid(db_session, context)
-    assert issue_order(context.order_id, now=ISSUED_AT) is True
+    assert issue_order(context.order_id, now=ISSUED_AT).issued is True
 
 
 @pytest.mark.parametrize("problem", ["missing", "partial", "expected", "refund", "pending", "bank_id", "multiple", "order_state"])
@@ -229,7 +229,7 @@ def test_contradictory_paid_facts_need_review_without_issuing(
         assert order is not None
         order.paymentState = PaymentState.pending
         db_session.commit()
-    assert issue_order(context.order_id, now=ISSUED_AT) is False
+    assert issue_order(context.order_id, now=ISSUED_AT).issued is False
     order = _order(db_session, context)
     assert order.paidAt == PAID_AT and order.fulfillmentState == FulfillmentState.manual_review
     assert order.attentionCode == "fulfillment_payment_unverified"
@@ -237,7 +237,7 @@ def test_contradictory_paid_facts_need_review_without_issuing(
     logs = Log.query(db_sess=db_session).filter_by(tableName=Order.__tablename__, recordId=order.id).all()
     assert len(logs) == 1 and logs[0].userId is None
     assert {key for key, _old, _new in logs[0].changes} == {"fulfillmentState", "attentionCode", "source"}
-    assert issue_order(context.order_id, now=ISSUED_AT + timedelta(minutes=1)) is False
+    assert issue_order(context.order_id, now=ISSUED_AT + timedelta(minutes=1)).issued is False
     db_session.rollback()
     assert Log.query(db_sess=db_session).filter_by(tableName=Order.__tablename__, recordId=context.order_id).count() == 1
 
@@ -253,7 +253,7 @@ def test_issuer_never_reacquires_or_clears_manual_attention(db_session: Session,
     else:
         order.fulfillmentState = FulfillmentState.manual_review
     db_session.commit()
-    assert issue_order(context.order_id, now=ISSUED_AT) is False
+    assert issue_order(context.order_id, now=ISSUED_AT).issued is False
     order = _order(db_session, context)
     assert order.attentionCode == "existing_review" and order.fulfillmentState == FulfillmentState.manual_review
     assert order.reservationState == (ReservationState.released if condition == "released" else ReservationState.held)
@@ -275,7 +275,7 @@ def test_changed_promised_service_needs_review(db_session: Session, paid_order: 
         connection.execute(delete(TicketTypeDay.__table__).where(TicketTypeDay.typeId == context.type_ids[0]))
         connection.execute(TicketTypeDay.__table__.insert().values(typeId=context.type_ids[0], eventDayId=day_id))
     db_session.commit()
-    assert issue_order(context.order_id, now=ISSUED_AT) is False
+    assert issue_order(context.order_id, now=ISSUED_AT).issued is False
     order = _order(db_session, context)
     assert order.paidAt == PAID_AT and order.attentionCode == "fulfillment_promise_changed"
     assert order.fulfillmentState == FulfillmentState.manual_review and not _tickets(db_session, context)
@@ -299,7 +299,7 @@ def test_preexisting_links_are_not_adopted_or_duplicated(
         )
         ticket.deleted = deleted
     db_session.commit()
-    assert issue_order(context.order_id, now=ISSUED_AT) is False
+    assert issue_order(context.order_id, now=ISSUED_AT).issued is False
     order = _order(db_session, context)
     assert order.issuedAt is None and order.attentionCode == "fulfillment_inconsistent"
     assert len(_tickets(db_session, context)) == len(selected) and _delivery(db_session, context) is None
@@ -329,7 +329,7 @@ def test_failure_midway_rolls_back_tickets_numbers_audit_and_outbox(db_session: 
     sale = Sale.get(context.sale_id, db_sess=db_session)
     assert event is not None and event.lastTicketNumber == context.ticket_number
     assert sale is not None and sale.catalogVersion == context.catalog_version
-    assert issue_order(context.order_id, now=ISSUED_AT) is True
+    assert issue_order(context.order_id, now=ISSUED_AT).issued is True
 
 
 @pytest.mark.parametrize("error_code", [1205, 1213])
@@ -351,7 +351,7 @@ def test_database_conflict_retries_only_the_whole_issuer(db_session: Session, pa
         return session
 
     monkeypatch.setattr(session_factory, "create_session", conflicted_factory)
-    assert issue_order(context.order_id, now=ISSUED_AT) is True
+    assert issue_order(context.order_id, now=ISSUED_AT).issued is True
     order = _order(db_session, context)
     assert order.issuedAt == ISSUED_AT and len(_tickets(db_session, context)) == 3
     assert Log.query(db_sess=db_session).filter_by(tableName=Ticket.__tablename__).count() == 3
@@ -384,13 +384,13 @@ def test_unknown_commit_recovers_links_or_leaves_whole_command_for_retry(
 
     monkeypatch.setattr(session_factory, "create_session", unreliable_factory)
     if committed:
-        assert issue_order(context.order_id, now=ISSUED_AT) is True
+        assert issue_order(context.order_id, now=ISSUED_AT).issued is True
     else:
         with pytest.raises(DBAPIError):
             issue_order(context.order_id, now=ISSUED_AT)
     order = _order(db_session, context)
     assert order.paidAt == PAID_AT and len(_tickets(db_session, context)) == (3 if committed else 0)
-    assert issue_order(context.order_id, now=ISSUED_AT) is True
+    assert issue_order(context.order_id, now=ISSUED_AT).issued is True
     _order(db_session, context)
     assert len(_tickets(db_session, context)) == 3
     delivery = _delivery(db_session, context)
@@ -411,7 +411,7 @@ def test_runtime_issue_time_is_read_after_current_promise_locks(db_session: Sess
 
     monkeypatch.setattr(TicketType, "refresh_current_relations", delayed_refresh)
     monkeypatch.setattr(fulfillment, "get_datetime_utc", lambda: clock["value"])
-    assert issue_order(context.order_id) is True
+    assert issue_order(context.order_id).issued is True
     order = _order(db_session, context)
     assert order.issuedAt == ISSUED_AT + timedelta(minutes=15)
     assert all(ticket.createdDate == order.issuedAt for ticket in _tickets(db_session, context))
@@ -429,7 +429,7 @@ def test_two_mysql_issuers_create_one_complete_set(app: Flask, db_session: Sessi
         with app.app_context():
             try:
                 barrier.wait(timeout=10)
-                results.put(issue_order(context.order_id, now=ISSUED_AT))
+                results.put(issue_order(context.order_id, now=ISSUED_AT).issued)
             except Exception as error:
                 results.put(error)
 
@@ -466,7 +466,7 @@ def test_mysql_old_snapshot_reads_current_paid_fact(app: Flask, db_session: Sess
 
     monkeypatch.setattr(session_factory, "create_session", stale_factory)
     try:
-        assert issue_order(context.order_id, now=ISSUED_AT) is True
+        assert issue_order(context.order_id, now=ISSUED_AT).issued is True
     finally:
         stale.close()
     order = _order(db_session, context)

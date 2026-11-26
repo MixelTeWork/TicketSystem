@@ -18,6 +18,14 @@ class GatewayState(str, Enum):
     unknown = "unknown"
 
 
+class ObservationReason(str, Enum):
+    disputed = "disputed"
+    authorization_reversed = "authorization_reversed"
+    partial_payment = "partial_payment"
+    unsupported_status = "unsupported_status"
+    inconsistent_status = "inconsistent_status"
+
+
 GatewayErrorCode = Literal[
     "bank_profile_not_ready",
     "bank_invalid_request",
@@ -78,6 +86,11 @@ class PaymentObservation:
     paid_amount_kopecks: int
     refunded_amount_kopecks: int
     state: GatewayState
+    uncertainty_reason: ObservationReason | None = None
+    disputed: bool = False
+    provider_order_status: int | None = None
+    provider_action_code: int | None = None
+    provider_payment_state: str | None = None
 
 
 class PaymentGateway(Protocol):

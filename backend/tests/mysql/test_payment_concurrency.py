@@ -120,7 +120,7 @@ def test_expiry_cannot_release_a_registration_while_bank_reply_is_inflight(
     merchant_id = gateway.register_calls[0].merchant_order_id
     gateway.pay(merchant_id)
     with app.app_context():
-        assert reconcile_order_payment(purchase.order_id, gateway=gateway, now=NOW + timedelta(minutes=22)) is True
+        assert reconcile_order_payment(purchase.order_id, gateway=gateway, now=NOW + timedelta(minutes=22)).reconciliation_done is True
     db_session.rollback()
     order = Order.get(purchase.order_id, db_sess=db_session)
     assert order.paidAt is not None and order.reservationState.value == "held"
@@ -141,7 +141,7 @@ def test_reconciliation_uses_fresh_reads_inside_an_old_repeatable_read_snapshot(
     attempt = PaymentAttempt.query(db_sess=db_session).filter_by(orderId=purchase.order_id).one()
     gateway.pay(attempt.merchantOrderId)
     with app.app_context():
-        assert reconcile_order_payment(purchase.order_id, gateway=gateway, now=NOW + timedelta(minutes=1)) is True
+        assert reconcile_order_payment(purchase.order_id, gateway=gateway, now=NOW + timedelta(minutes=1)).reconciliation_done is True
     db_session.expire_all()
     assert Order.get(purchase.order_id, db_sess=db_session).paymentState.value == "pending"
     db_session.rollback()
@@ -175,5 +175,5 @@ def test_bank_calls_run_after_financial_lock_transaction_has_finished(
     assert isinstance(_start(app, purchase, gateway, purchase.request_id), dict)
     gateway.pay(gateway.register_calls[0].merchant_order_id)
     with app.app_context():
-        assert reconcile_order_payment(purchase.order_id, gateway=gateway, now=NOW + timedelta(minutes=1)) is True
+        assert reconcile_order_payment(purchase.order_id, gateway=gateway, now=NOW + timedelta(minutes=1)).reconciliation_done is True
     assert observed == ["register", "status"]

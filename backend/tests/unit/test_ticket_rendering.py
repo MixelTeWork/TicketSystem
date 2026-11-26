@@ -9,6 +9,7 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
+from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw
 
 from utils import ticket_rendering as rendering
@@ -19,8 +20,11 @@ from utils.ticket_rendering import (
     TicketRenderBatch,
     TicketRenderData,
     TicketRenderResources,
+    preview_ticket_png,
     render_ticket_png,
     ticket_render_fingerprint,
+    validate_font_bytes,
+    validate_ticket_pattern,
 )
 
 
@@ -92,9 +96,9 @@ def test_standard_service_labels_flatten_c0_del_but_preserve_raw_fingerprint(tic
     assert getattr(raw, label_field) == f"  До{controls}  После  "
 
 
-def test_visitor_name_controls_still_require_supported_glyphs(ticket):
-    with pytest.raises(RenderError, match="unsupported_glyph"):
-        render_ticket_png(replace(ticket, person_name="До\x1bПосле"), TicketRenderResources())
+def test_missing_visitor_glyph_does_not_prevent_ticket_generation(ticket):
+    result = render_ticket_png(replace(ticket, person_name="До\x1bПосле 太陽 🐾"), TicketRenderResources())
+    assert png_size(result.png) == (1200, 700)
 
 
 def test_current_geometry_uses_actual_background_and_preserves_canvas_baseline(ticket, design, monkeypatch):
@@ -173,18 +177,55 @@ def test_missing_or_malformed_design_uses_standard_ticket(ticket, design, patter
 
 @pytest.mark.parametrize("geometry", [
     {"w": 0}, {"h": -10}, {"x": float("nan")}, {"x": float("inf")},
-    {"w": 1_000_000}, {"x": -1000}, {"x": 2000}, {"h": 200}, {"c": "#ffffff"}, {"c": "#0000"},
+    {"w": 1_000_000},
 ])
-def test_invalid_or_unscannable_qr_uses_standard_ticket(ticket, design, geometry):
+def test_structurally_invalid_qr_uses_standard_ticket_for_legacy_design(ticket, design, geometry):
     pattern = {**design.pattern, "objects": [dict(obj) for obj in design.pattern["objects"]]}
     pattern["objects"][-1].update(geometry)
     assert png_size(render_ticket_png(ticket, replace(design, pattern=pattern)).png) == (1200, 700)
 
 
-def test_low_contrast_background_uses_standard_ticket(ticket, design):
+@pytest.mark.parametrize("geometry", [{"x": -1000}, {"x": 2000}, {"h": 200}, {"c": "#ffffff"}, {"c": "#0000"}, {"w": 0.1}])
+def test_cosmetic_qr_problems_preserve_custom_design(ticket, design, geometry):
+    pattern = {**design.pattern, "objects": [dict(obj) for obj in design.pattern["objects"]]}
+    pattern["objects"][-1].update(geometry)
+    validate_ticket_pattern(pattern)
+    changed = replace(design, pattern=pattern)
+    assert png_size(render_ticket_png(ticket, changed).png) == (1280, 720)
+    _, messages = preview_ticket_png(ticket, changed)
+    assert messages
+
+
+def test_low_contrast_background_preserves_custom_design_and_warns_on_preview(ticket, design):
     with Image.new("RGB", (1280, 720), "black") as image:
         image.save(design.image_path)
-    assert png_size(render_ticket_png(ticket, design).png) == (1200, 700)
+    assert png_size(render_ticket_png(ticket, design).png) == (1280, 720)
+    _, messages = preview_ticket_png(ticket, design)
+    assert any("контраст" in message for message in messages)
+
+
+def test_white_qr_on_dark_background_is_drawn_without_inverting_ticket(ticket, design):
+    with Image.new("RGB", (1280, 720), "black") as image:
+        ImageDraw.Draw(image).rectangle((0, 0, 50, 50), fill=(255, 0, 0))
+        image.save(design.image_path)
+    pattern = {**design.pattern, "objects": [dict(obj) for obj in design.pattern["objects"]]}
+    pattern["objects"][-1]["c"] = "#fff"
+    result, messages = preview_ticket_png(ticket, replace(design, pattern=pattern))
+    with Image.open(BytesIO(result.png)) as image:
+        assert image.size == (1280, 720)
+        assert image.getpixel((10, 10)) == (255, 0, 0)
+        assert image.getpixel((800, 700)) == (0, 0, 0)
+    assert not messages
+
+
+def test_overlapping_objects_follow_the_saved_canvas_order(ticket, design):
+    objects = [
+        {"type": "qr", "x": 20, "y": 20, "w": 240, "h": 240, "c": "#000"},
+        {"type": "name", "x": 50, "y": 50, "w": 150, "h": 100, "c": "#f00"},
+    ]
+    first = render_ticket_png(ticket, replace(design, pattern={"objects": objects})).png
+    second = render_ticket_png(ticket, replace(design, pattern={"objects": list(reversed(objects))})).png
+    assert first != second
 
 
 @pytest.mark.parametrize("kind", ["missing", "malformed", "oversized", "unsafe", "url"])
@@ -224,13 +265,80 @@ def test_corrupt_custom_font_uses_packaged_fallback(ticket, design, tmp_path):
     assert ticket_render_fingerprint(ticket, changed) != first
 
 
-def test_unsupported_unicode_is_explicit_and_does_not_leak_text(ticket):
-    private = "Иван 太陽"
-    with pytest.raises(RenderError) as error:
-        render_ticket_png(replace(ticket, person_name=private), TicketRenderResources())
-    assert error.value.code == "unsupported_glyph"
-    assert not error.value.retryable
-    assert private not in str(error.value)
+def test_preview_warns_when_loaded_custom_font_needs_fallback_glyphs(ticket, design, tmp_path):
+    path = tmp_path / "latin-only.ttf"
+    with TTFont(FALLBACK_FONT_PATH) as font:
+        for table in font["cmap"].tables:
+            table.cmap = {codepoint: glyph for codepoint, glyph in table.cmap.items() if codepoint < 128}
+        font.save(path)
+    pattern = {**design.pattern, "objects": [dict(obj, f=3) if obj["type"] == "name" else obj for obj in design.pattern["objects"]]}
+    changed = replace(design, pattern=pattern, font_paths={3: path})
+
+    preview, messages = preview_ticket_png(ticket, changed)
+
+    assert messages == ["Для части текста используется запасной шрифт: выбранный шрифт недоступен или не содержит нужных символов."]
+    assert preview.png == render_ticket_png(ticket, changed).png
+    assert preview.fingerprint == ticket_render_fingerprint(ticket, changed)
+    assert ticket.person_name == "Иванова Мария Ёжикова"
+
+
+def test_preview_warns_about_tofu_without_changing_the_rendered_ticket(ticket, design):
+    changed = replace(ticket, person_name="Иван 太陽")
+
+    preview, messages = preview_ticket_png(changed, design)
+
+    assert messages == ["Часть символов не поддерживается выбранным и запасным шрифтом и показана квадратиками."]
+    assert preview.png == render_ticket_png(changed, design).png
+    assert preview.fingerprint == ticket_render_fingerprint(changed, design)
+    assert changed.person_name == "Иван 太陽" and changed.code == ticket.code
+
+
+def test_preview_checks_glyphs_only_for_text_present_in_the_saved_design(ticket, design):
+    changed = replace(ticket, person_name="太陽")
+    pattern = {"objects": [obj for obj in design.pattern["objects"] if obj["type"] == "qr"]}
+    resources = replace(design, pattern=pattern)
+
+    preview, messages = preview_ticket_png(changed, resources)
+
+    assert messages == []
+    assert preview.png == render_ticket_png(changed, resources).png
+
+
+def test_unsupported_unicode_uses_drawn_tofu_without_changing_ticket_payload(ticket, monkeypatch):
+    observed = []
+    original = TicketRenderBatch._qr_matrix
+
+    def capture(batch, code):
+        observed.append(code)
+        return original(batch, code)
+
+    monkeypatch.setattr(TicketRenderBatch, "_qr_matrix", capture)
+    changed = replace(ticket, person_name="Иван 太陽")
+    result = render_ticket_png(changed, TicketRenderResources())
+    assert png_size(result.png) == (1200, 700)
+    assert observed == [ticket.code]
+    assert changed.person_name == "Иван 太陽"
+    assert result.png != render_ticket_png(replace(ticket, person_name="Иван"), TicketRenderResources()).png
+
+
+def test_pattern_validation_accepts_negative_coordinates_and_rejects_unsafe_structure(design):
+    pattern = {**design.pattern, "objects": [dict(obj) for obj in design.pattern["objects"]]}
+    pattern["objects"][0]["x"] = -100
+    pattern["objects"][0]["y"] = -20
+    validate_ticket_pattern(pattern)
+    pattern["objects"][0]["w"] = float("nan")
+    with pytest.raises(RenderError, match="invalid_ticket_pattern"):
+        validate_ticket_pattern(pattern)
+
+
+def test_upload_font_validation_agrees_with_server_formats_and_limits():
+    data = FALLBACK_FONT_PATH.read_bytes()
+    validate_font_bytes(data)
+    for malformed in (b"wOFF" + data[4:], b"wOF2" + data[4:], b"not a font", data[:16]):
+        with pytest.raises(RenderError, match="invalid_font"):
+            validate_font_bytes(malformed)
+    with pytest.raises(RenderError, match="invalid_font"):
+        validate_font_bytes(data, maximum=len(data) - 1)
 
 
 def test_temporary_storage_io_error_requires_retry(ticket, design, monkeypatch):

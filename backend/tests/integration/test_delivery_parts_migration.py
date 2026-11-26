@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from parallel_databases import migration_database_name
+
 from datetime import date, datetime, timedelta
 import json
 import os
@@ -102,7 +104,7 @@ def test_delivery_migration_preserves_existing_schema_and_refuses_any_used_histo
         app_path = os.environ.get("TEST_MYSQL_DBPATH")
         assert path and app_path and path != app_path
         url = get_mysql_url(path)
-        assert url.database == "ticketsystem_migration_test"
+        assert url.database == migration_database_name()
         assert url.database != get_mysql_url(app_path).database
     else:
         url = sa.URL.create("sqlite", database=str(tmp_path / "delivery-migration.db"))

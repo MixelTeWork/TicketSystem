@@ -1,6 +1,8 @@
 """Upgrade actual pre-sprint schemas, separately from the application's test DB."""
 from __future__ import annotations
 
+from parallel_databases import migration_database_name
+
 from typing import TYPE_CHECKING
 
 import os
@@ -34,7 +36,7 @@ def test_event_calendar_date_upgrade_boundaries(app: Flask, tmp_path: Path):
         path = os.environ.get("TEST_MYSQL_MIGRATION_DBPATH")
         assert path and path != os.environ.get("TEST_MYSQL_DBPATH")
         url = get_mysql_url(path)
-        assert url.database == "ticketsystem_migration_test"
+        assert url.database == migration_database_name()
     else:
         url = sa.URL.create("sqlite", database=str(tmp_path / "event_calendar.db"))
     engine = sa.create_engine(url)
@@ -108,7 +110,7 @@ def test_legacy_multiday_upgrade_preserves_data(app: Flask, tmp_path: Path):
         assert path, "MySQL legacy migration requires isolated TEST_MYSQL_MIGRATION_DBPATH"
         assert path != os.environ.get("TEST_MYSQL_DBPATH")
         url = get_mysql_url(path)
-        assert url.database == "ticketsystem_migration_test", "Refusing a non-migration database"
+        assert url.database == migration_database_name(), "Refusing a non-migration database"
     else:
         url = sa.URL.create("sqlite", database=str(tmp_path / "legacy.db"))
     engine = sa.create_engine(url)

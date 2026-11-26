@@ -41,33 +41,13 @@ interface TicketData
 
 export function parseCheckTicketResponse(response: ResponseCheckTicket, expectedOperation?: "entry" | "merch"): CheckTicketResult
 {
-	const invalid = () => new ApiError("Некорректный ответ проверки билета");
-	if (!response || (response.operation != "entry" && response.operation != "merch") || (expectedOperation && response.operation != expectedOperation) || typeof response.success != "boolean" || response.checkin === undefined) throw invalid();
-	const operation = response.operation;
-	if (response.errorCode == "notExist")
-	{
-		if (response.success || response.ticket !== null || response.event !== null || response.checkin !== null) throw invalid();
-		return { ...response, ticket: null, event: null, checkin: null };
-	}
-	if (!response.ticket) throw invalid();
-	const ticket = parseTicketResponse(response.ticket);
-	if (response.errorCode == "event")
-	{
-		if (response.success || !response.event || response.checkin !== null) throw invalid();
-		return { operation, success: false, errorCode: "event", ticket, event: parseEventResponse(response.event), checkin: null };
-	}
-	if (response.event !== null) throw invalid();
-	if (operation == "merch")
-	{
-		if (response.checkin !== null || !ticket.merchIssuedAt || !((response.success && response.errorCode === null) || (!response.success && response.errorCode == "merchIssued"))) throw invalid();
-		return response.success
-			? { operation, success: true, errorCode: null, ticket, event: null, checkin: null }
-			: { operation, success: false, errorCode: "merchIssued", ticket, event: null, checkin: null };
-	}
-	if (!response.success && response.errorCode == "date" && response.checkin === null) return { operation, success: false, errorCode: "date", ticket, event: null, checkin: null };
-	if (!response.checkin) throw invalid();
-	const checkin = parseCheckinResponse(response.checkin);
-	if (!response.success && response.errorCode == "scanned") return { operation, success: false, errorCode: "scanned", ticket, event: null, checkin };
-	if (!response.success || response.errorCode !== null || !checkin.checkedAt) throw invalid();
-	return { operation, success: true, errorCode: null, ticket, event: null, checkin: { ...checkin, checkedAt: checkin.checkedAt } };
+	if (expectedOperation && response.operation != expectedOperation)
+		throw new ApiError("Получен ответ другой операции сканера");
+	// The backend owns scan outcomes; this boundary only converts timestamp types.
+	return {
+		...response,
+		ticket: response.ticket === null ? null : parseTicketResponse(response.ticket),
+		event: response.event === null ? null : parseEventResponse(response.event),
+		checkin: response.checkin === null ? null : parseCheckinResponse(response.checkin),
+	} as CheckTicketResult;
 }
