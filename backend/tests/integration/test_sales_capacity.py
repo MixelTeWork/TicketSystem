@@ -15,8 +15,8 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from data.event import Event
-    from data.order import Order
-    from data.sale import Sale
+    from data.sales.order import Order
+    from data.sales.sale import Sale
     from data.ticket_type import TicketType
     from data.user import User
 
@@ -34,9 +34,9 @@ class CapacityCatalog:
 
 @pytest.fixture
 def capacity_catalog(db_session: Session, admin: User, user_factory: Callable[..., User]) -> CapacityCatalog:
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
-    from data.sale import Sale
+    from data.sales.sale import Sale
     from data.ticket_category import TicketCategory
     from data.ticket_type import TicketType
 
@@ -54,9 +54,9 @@ def capacity_catalog(db_session: Session, admin: User, user_factory: Callable[..
 
 def hold(db_session: Session, catalog: CapacityCatalog, variant: TicketType, *, state: str = "held", paid: bool = False) -> Order:
     from data.event import Event
-    from data.order import Order
-    from data.order_item import OrderItem
-    from data.sales_states import ReservationState
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
+    from data.sales.states import ReservationState
 
     Event.get(catalog.event.id, for_update=True, db_sess=db_session)
     order = Order(
@@ -81,7 +81,7 @@ def hold(db_session: Session, catalog: CapacityCatalog, variant: TicketType, *, 
 def test_all_held_places_count_even_after_deadline_and_when_paid(
     db_session: Session, admin: User, capacity_catalog: CapacityCatalog, paid: bool,
 ):
-    from data.capacity import CapacityCounts, get_capacity_counts
+    from services.sales.capacity import CapacityCounts, get_capacity_counts
     from data.event import Event
     from data.ticket import Ticket
 
@@ -98,7 +98,7 @@ def test_all_held_places_count_even_after_deadline_and_when_paid(
 def test_released_and_consumed_holds_do_not_consume_places_twice(
     db_session: Session, capacity_catalog: CapacityCatalog, state: str,
 ):
-    from data.capacity import get_capacity_counts
+    from services.sales.capacity import get_capacity_counts
     from data.event import Event
 
     catalog = capacity_catalog
@@ -112,7 +112,7 @@ def test_capacity_current_read_requires_event_lock_but_catalog_snapshot_does_not
 ):
     from bafser import ForUpdateRequiredError
 
-    from data.capacity import get_capacity_counts
+    from services.sales.capacity import get_capacity_counts
 
     catalog = capacity_catalog
     with pytest.raises(ForUpdateRequiredError):
@@ -125,7 +125,7 @@ def test_capacity_current_read_requires_event_lock_but_catalog_snapshot_does_not
 def test_held_promises_reject_affected_destructive_changes(
     db_session: Session, admin: User, capacity_catalog: CapacityCatalog, operation: str,
 ):
-    from data.capacity import ActiveReservationsError
+    from services.sales.capacity import ActiveReservationsError
 
     catalog = capacity_catalog
     hold(db_session, catalog, catalog.first)
@@ -147,12 +147,12 @@ def test_archived_catalog_preserves_existing_hold_and_http_replay_but_prevents_n
     logged_in_admin: FlaskClient, monkeypatch: pytest.MonkeyPatch, tmp_path,
     archive: str,
 ):
-    from data.capacity import get_capacity_counts
+    from services.sales.capacity import get_capacity_counts
     from data.event import Event
-    from data.order import Order
-    from data.order_item import OrderItem
-    from data.sales_config import SalesConfig
-    from data.sales_states import ReservationState
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
+    from services.sales.config import SalesConfig
+    from data.sales.states import ReservationState
 
     catalog = capacity_catalog
     origin = "https://tickets.example.test"
@@ -195,8 +195,8 @@ def test_archived_catalog_preserves_existing_hold_and_http_replay_but_prevents_n
 def test_live_paid_online_ticket_blocks_date_shift_without_blocking_other_event_edits(
     db_session: Session, admin: User, capacity_catalog: CapacityCatalog,
 ):
-    from data.capacity import PaidTicketsInUseError
-    from data.order_item import OrderItem
+    from services.sales.capacity import PaidTicketsInUseError
+    from data.sales.order import OrderItem
     from data.ticket import Ticket
 
     catalog = capacity_catalog
@@ -243,9 +243,9 @@ def test_paid_date_guard_sees_ticket_issued_after_earlier_snapshot(
         pytest.skip("requires production-compatible MySQL REPEATABLE READ")
     from bafser import db_session as session_factory
 
-    from data.capacity import PaidTicketsInUseError
+    from services.sales.capacity import PaidTicketsInUseError
     from data.event import Event
-    from data.order_item import OrderItem
+    from data.sales.order import OrderItem
     from data.ticket import Ticket
     from data.user import User
 
@@ -272,7 +272,7 @@ def test_paid_date_guard_sees_ticket_issued_after_earlier_snapshot(
 def test_period_shrink_rejects_only_holds_on_removed_days(
     db_session: Session, admin: User, capacity_catalog: CapacityCatalog,
 ):
-    from data.capacity import ActiveReservationsError
+    from services.sales.capacity import ActiveReservationsError
 
     catalog = capacity_catalog
     hold(db_session, catalog, catalog.first)
@@ -303,7 +303,7 @@ def test_unrelated_types_and_future_price_quota_name_edits_remain_available(
 def test_manual_creation_warning_includes_holds_and_override_keeps_the_hold(
     db_session: Session, capacity_catalog: CapacityCatalog, logged_in_admin: FlaskClient,
 ):
-    from data.capacity import get_capacity_counts
+    from services.sales.capacity import get_capacity_counts
     from data.event import Event
 
     catalog = capacity_catalog
@@ -331,7 +331,7 @@ def test_online_flag_requires_paid_type_and_configured_seller(
 ):
     from bafser import PublicError
 
-    from data.sales_config import SalesConfig
+    from services.sales.config import SalesConfig
 
     catalog = capacity_catalog
     with app.app_context():
@@ -354,9 +354,9 @@ def test_protected_catalog_edits_of_retained_online_type_work_with_disabled_part
     app: Flask, db_session: Session, admin: User, capacity_catalog: CapacityCatalog,
     logged_in_admin: FlaskClient, monkeypatch: pytest.MonkeyPatch, tmp_path,
 ):
-    from data.order_item import OrderItem
-    from data.sales_config import SalesConfig
-    from data.sales_states import ReservationState
+    from data.sales.order import OrderItem
+    from services.sales.config import SalesConfig
+    from data.sales.states import ReservationState
 
     catalog = capacity_catalog
     origin = "https://tickets.example.test"
@@ -429,7 +429,7 @@ def test_direct_online_flag_update_still_requires_boolean(
 def test_catalog_version_and_durable_job_follow_domain_rollback(
     db_session: Session, admin: User, capacity_catalog: CapacityCatalog,
 ):
-    from data.background_job import BackgroundJob, JobKind
+    from data.sales.jobs import BackgroundJob, JobKind
     from data.event import Event
 
     catalog = capacity_catalog
@@ -476,7 +476,7 @@ def test_omitted_online_flag_keeps_current_value_under_old_repeatable_read_snaps
     from bafser import db_session as session_factory
 
     from data.event import Event
-    from data.sales_config import SalesConfig
+    from services.sales.config import SalesConfig
     from data.ticket_type import TicketType
     from data.user import User
 

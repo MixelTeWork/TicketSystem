@@ -5,7 +5,7 @@ from bafser import Log, TJson, doc_api, get_db_session, get_log_fpath, jsonify_l
 from flask import Blueprint, Response, request
 
 import bafser_config
-from data._operations import Operations
+from data import Operations
 
 bp = Blueprint("debug", __name__)
 PSIZE = 100

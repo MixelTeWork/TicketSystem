@@ -1,15 +1,17 @@
 import { parseUtcDate } from "../utils/dates";
 import type { EventData } from "./events";
 import { keepPreviousData, useQuery, type QueryClient } from "@tanstack/react-query";
-import { fetchJsonPost } from "../utils/fetch";
+import { fetchJsonGet, fetchJsonPost } from "../utils/fetch";
 import { queryListAddItem, queryListDeleteItem, queryListUpdateItem, queryInvalidate, itemQuery, type ItemId } from "../utils/query";
 import { stdMutation, stdMutationNoRes } from "../utils/mutations";
-import { queryKeyTicketPurchase } from "./ticketPurchases";
+import { useHasPermission } from "./operations";
+import { useSessionVersion } from "./session";
 
 const url = "/api/tickets";
 export const queryKey = (id: ItemId) => ["tickets", `${id}`];
 export const queryKeyStats = (id: ItemId) => ["ticket_stats", `${id}`];
 export const queryKeyPages = (id: ItemId) => ["ticket_pages", `${id}`];
+export const queryKeyTicketPurchase = (ticketId: ItemId) => ["ticket_purchase", String(ticketId)];
 
 export interface TicketFilters
 {
@@ -58,6 +60,22 @@ export function useTicketPage(eventId: ItemId, filters: TicketFilters, page: num
 	});
 }
 
+export function useTicketPurchase(ticketId: ItemId)
+{
+	const version = useSessionVersion();
+	const allowed = useHasPermission("page_events");
+	const enabled = allowed && Number.isInteger(Number(ticketId)) && Number(ticketId) > 0;
+	const query = useQuery({
+		queryKey: [...queryKeyTicketPurchase(ticketId), version],
+		queryFn: ({ signal }) => fetchJsonGet<TicketPurchaseData | null>(`${url}/${ticketId}/purchase`, signal),
+		enabled,
+		staleTime: 0,
+		gcTime: 0,
+	});
+	// Recheck access before showing cached purchase details, including after a focus change.
+	return { ...query, data: enabled && query.isSuccess && !query.isFetching ? query.data : undefined };
+}
+
 export function parseTicketResponse(responseTicket: ResponseTicket): Ticket
 {
 	return { ...responseTicket, createdDate: parseUtcDate(responseTicket.createdDate), checkins: responseTicket.checkins.map(parseCheckinResponse), merchIssuedAt: responseTicket.merchIssuedAt === null ? null : parseUtcDate(responseTicket.merchIssuedAt) };
@@ -69,11 +87,7 @@ export function parseCheckinResponse(checkin: ResponseCheckin): TicketCheckin
 
 const useTickets = itemQuery<ResponseTicket[], Ticket[]>(queryKey, id => `/api/events/${id}/tickets`, tickets => tickets.map(parseTicketResponse));
 export default useTickets;
-export function parseTicketStats(rows: TicketStats[]): TicketStats[]
-{
-	return rows;
-}
-export const useTicketStats = itemQuery<TicketStats[], TicketStats[]>(queryKeyStats, id => `/api/events/${id}/tickets_stats`, parseTicketStats);
+export const useTicketStats = itemQuery<TicketStats[]>(queryKeyStats, id => `/api/events/${id}/tickets_stats`);
 
 export function updateTicketCache(client: QueryClient, ticket: Ticket)
 {
@@ -166,4 +180,16 @@ export interface TicketStats
 	merchIssued: number,
 	checkinCount: number,
 	byDay: { eventDayId: number, dayOffset: number, date: string, checkedIn: number, eligible: number }[],
+}
+
+export interface TicketPurchaseData
+{
+	orderRef: string;
+	buyerEmail: string;
+	bankOrderId: string;
+	bankPosition: number;
+	basePrice: number;
+	discountAmount: number;
+	finalPrice: number;
+	promoCode: string | null;
 }

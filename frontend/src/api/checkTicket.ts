@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useSessionMutation } from "../utils/useSessionMutation";
 import { getSessionVersion } from "./session";
 import { ApiError } from "./dataTypes";
-import { parseEventResponse, queryKeyScanner } from "./events";
+import { queryKeyScanner } from "./events";
 import { parseTicketResponse, parseCheckinResponse, updateTicketCache, type CheckTicketResult, type ResponseCheckTicket } from "./tickets";
 import { fetchJsonPost } from "../utils/fetch";
 
@@ -47,7 +47,7 @@ export function parseCheckTicketResponse(response: ResponseCheckTicket, expected
 	return {
 		...response,
 		ticket: response.ticket === null ? null : parseTicketResponse(response.ticket),
-		event: response.event === null ? null : parseEventResponse(response.event),
+		event: response.event,
 		checkin: response.checkin === null ? null : parseCheckinResponse(response.checkin),
 	} as CheckTicketResult;
 }

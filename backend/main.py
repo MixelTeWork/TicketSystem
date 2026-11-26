@@ -6,9 +6,9 @@ import bafser_config
 
 from bafser import AppConfig, ImageProcessingConfig, TrustedClientIP, create_app
 
-from data.sales_config import SalesConfig
-from data.sales_worker import WorkerConfig
 from scripts.init_dev_values import init_dev_values
+from services.sales.config import SalesConfig
+from services.sales.worker import WorkerConfig
 
 sales_config = SalesConfig(
     enabled=bafser_config.sales_enabled,

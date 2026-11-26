@@ -9,9 +9,9 @@ import pytest
 from factories import single_day_variant
 from sqlalchemy import select
 
-from data.rate_limit_bucket import RateLimitBucket
-from data.sales_config import SalesConfig
-from utils.sales_rate_limit import SalesRateLimitError, check_sales_rate_limit
+from data.rate_limit import RateLimitBucket
+from services.sales.config import SalesConfig
+from services.sales.http import SalesRateLimitError, check_sales_rate_limit
 
 ORIGIN = "https://tickets.example.test"
 SALE_KEY = "a" * 32
@@ -42,7 +42,7 @@ def fake_status():
 
 
 def test_quote_accepts_guest_ignores_invalid_staff_cookie_and_suppresses_personal_logs(client, app, monkeypatch, sales_config):
-    from data import sales_commands
+    from services.sales import orders as sales_commands
 
     captured = []
     monkeypatch.setattr(sales_commands, "quote_cart", lambda key, cart, **kwargs: captured.append((key, cart)) or fake_quote())
@@ -95,7 +95,7 @@ def test_public_preflight_rejects_unexpected_methods_or_headers(client, sales_co
 
 
 def test_order_endpoint_does_not_block_idempotent_domain_replay_when_sales_are_closed(client, app, monkeypatch, sales_config):
-    from data import sales_commands
+    from services.sales import orders as sales_commands
 
     monkeypatch.setitem(app.config, "SALES_CONFIG", replace(sales_config, enabled=False))
     captured = []
@@ -121,7 +121,7 @@ def test_status_requires_a_bearer_secret_header(client, sales_config, authorizat
 
 
 def test_status_passes_bearer_secret_only_to_domain_and_does_not_renew_staff_cookie(client, monkeypatch, sales_config):
-    from data import sales_commands
+    from services.sales import orders as sales_commands
 
     captured = []
     monkeypatch.setattr(sales_commands, "get_order_status", lambda ref, token, **kwargs: captured.append((ref, token)) or fake_status())
@@ -167,9 +167,9 @@ def test_public_post_rejects_malformed_json_with_400(client, sales_config, suffi
 
 @pytest.fixture
 def real_public_sale(app, db_session, admin, user_factory, monkeypatch, sales_config):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
-    from data.sale import Sale
+    from data.sales.sale import Sale
 
     seller = user_factory("public-http-seller", "Seller", Roles.owner)
     event = Event.new(admin, "Public HTTP replay", date(2026, 12, 1))
@@ -188,8 +188,8 @@ def real_public_sale(app, db_session, admin, user_factory, monkeypatch, sales_co
 def test_real_http_replay_survives_lower_cart_limit_and_incomplete_disabled_config(
     client, app, db_session, monkeypatch, real_public_sale,
 ):
-    from data.order import Order
-    from data.order_item import OrderItem
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
 
     key, type_id, config = real_public_sale
     cart = {"buyerEmail": "buyer@example.test", "items": [
@@ -267,7 +267,7 @@ def test_rate_limiter_uses_shared_database_and_stable_utc_windows_without_raw_ip
 
 
 def test_rate_response_sets_retry_after_and_cannot_be_bypassed_by_forwarded_for(client, app, monkeypatch, sales_config):
-    from data import sales_commands
+    from services.sales import orders as sales_commands
 
     monkeypatch.setitem(app.config, "SALES_CONFIG", replace(sales_config, quote_rate=1))
     monkeypatch.setattr(sales_commands, "quote_cart", lambda *args, **kwargs: fake_quote())

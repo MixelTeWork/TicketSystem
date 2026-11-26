@@ -8,7 +8,7 @@ import traceback
 
 import pytest
 
-from utils.sales_mail import MailConfig, MailError, MailPartData, PngAttachment, SMTPConfig, SMTPMailTransport, build_ticket_message
+from integrations.mail import MailConfig, MailError, MailPartData, PngAttachment, SMTPConfig, SMTPMailTransport, build_ticket_message
 
 NOW = datetime(2026, 11, 20, 10, 30)
 PRIVATE_MARKER = "private-value-must-not-leak"

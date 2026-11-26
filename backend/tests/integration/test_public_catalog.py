@@ -12,14 +12,14 @@ from uuid import uuid4
 from factories import single_day_variant
 import pytest
 
-from data.public_catalog import build_catalog, publish_catalog
-from data.sales_config import SalesConfig
+from services.sales.catalog import build_catalog, publish_catalog
+from services.sales.config import SalesConfig
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from data.event import Event
-    from data.sale import Sale
+    from data.sales.sale import Sale
     from data.ticket_type import TicketType
     from data.user import User
 
@@ -42,9 +42,9 @@ class PublicCatalogContext:
 
 @pytest.fixture
 def public_catalog_context(db_session: Session, admin: User, user_factory, tmp_path: Path) -> PublicCatalogContext:
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
-    from data.sale import Sale
+    from data.sales.sale import Sale
 
     seller = user_factory("catalog-seller", "Seller", Roles.owner)
     event = Event.new(admin, "Public concert", date(2026, 11, 20))
@@ -67,8 +67,8 @@ def public_catalog_context(db_session: Session, admin: User, user_factory, tmp_p
 
 
 def _held_order(db_session: Session, context: PublicCatalogContext) -> int:
-    from data.order import Order
-    from data.order_item import OrderItem
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
 
     variant = context.variants[1]
     order = Order(
@@ -178,7 +178,7 @@ def test_missing_or_corrupt_public_file_is_repaired(
 def test_replace_failure_keeps_old_file_and_does_not_acknowledge_new_version(
     db_session: Session, public_catalog_context: PublicCatalogContext, monkeypatch: pytest.MonkeyPatch,
 ):
-    from data import public_catalog
+    from services.sales import catalog as public_catalog
     from data.event import Event
 
     context = public_catalog_context
@@ -206,7 +206,7 @@ def test_replace_failure_keeps_old_file_and_does_not_acknowledge_new_version(
 def test_paused_old_publisher_cannot_overwrite_newer_snapshot(
     db_session: Session, public_catalog_context: PublicCatalogContext, monkeypatch: pytest.MonkeyPatch, remove_new_file: bool,
 ):
-    from data import public_catalog
+    from services.sales import catalog as public_catalog
     from data.event import Event
 
     context = public_catalog_context
@@ -256,7 +256,7 @@ def test_paused_old_publisher_cannot_overwrite_newer_snapshot(
 
 
 def test_overlapping_file_lock_defers_publication(public_catalog_context: PublicCatalogContext):
-    from data import public_catalog
+    from services.sales import catalog as public_catalog
 
     context = public_catalog_context
     path = context.config.private_dir / "catalog-locks" / f"{context.sale.publicKey}.lock"
@@ -274,7 +274,7 @@ def test_unsafe_public_key_never_reaches_filesystem(
     from sqlalchemy import update
     from sqlalchemy.exc import DataError
 
-    from data.sale import Sale
+    from data.sales.sale import Sale
 
     context = public_catalog_context
     # Direct SQL models a corrupt pre-existing database rather than an ORM edit.

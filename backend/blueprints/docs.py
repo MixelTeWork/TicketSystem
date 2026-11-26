@@ -1,7 +1,7 @@
 from bafser import get_app_config, protected_route, render_dashboard_page, render_docs_page
 from flask import Blueprint, abort
 
-from data._operations import Operations
+from data import Operations
 
 bp = Blueprint("docs", __name__)
 

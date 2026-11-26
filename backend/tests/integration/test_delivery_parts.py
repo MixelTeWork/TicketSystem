@@ -10,10 +10,10 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from data.delivery_part import DeliveryPart, DeliveryPartState
-from data.order import Order
-from data.order_fulfillment import issue_order
-from data.order_item import OrderItem
+from data.sales.delivery import DeliveryPart, DeliveryPartState
+from data.sales.order import Order
+from services.sales.orders import issue_order
+from data.sales.order import OrderItem
 from data.ticket import Ticket
 from test_order_fulfillment import ISSUED_AT, OrderContext, paid_order as paid_order, reserved_order as reserved_order
 from test_sales_commands import sales_context as sales_context

@@ -17,7 +17,7 @@ from bafser import (
 )
 from flask import Blueprint, abort, current_app, jsonify
 
-from data._operations import Operations
+from data import Operations
 from data.event import Event
 from data.font import Font
 from data.img import Image

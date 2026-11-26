@@ -12,25 +12,17 @@ export const queryKeyLists = () => ["ticket_types"];
 export const queryKeyList = (id: ItemId) => [...queryKeyLists(), `${id}`];
 export const queryKeyCatalog = (id: ItemId) => ["ticket_catalog", `${id}`];
 
-export function parseTicketType(type: TicketType): TicketType
-{
-	return type;
-}
-export function parseTicketCatalog(catalog: TicketCatalog): TicketCatalog
-{
-	return catalog;
-}
 export interface TicketPreview { image: string | null; warnings: string[]; }
 export const getTicketPreview = (typeId: number, signal?: AbortSignal) => fetchJsonGet<TicketPreview>(`${url}/${typeId}/preview`, signal);
-const useTypes = itemQuery<TicketType[], TicketType[]>(queryKeyList, id => `/api/events/${id}/ticket_types`, types => types.map(parseTicketType));
+const useTypes = itemQuery<TicketType[]>(queryKeyList, id => `/api/events/${id}/ticket_types`);
 export function useTicketTypes(eventId: ItemId)
 {
 	const query = useTypes(eventId);
 	useQueryListItems(query.data, query.dataUpdatedAt, queryKey);
 	return query;
 }
-export const useTicketType = itemQuery<TicketType, TicketType>(queryKey, url, parseTicketType);
-export const useTicketCatalog = itemQuery<TicketCatalog, TicketCatalog>(queryKeyCatalog, id => `/api/events/${id}/ticket_categories`, parseTicketCatalog);
+export const useTicketType = itemQuery<TicketType>(queryKey, url);
+export const useTicketCatalog = itemQuery<TicketCatalog>(queryKeyCatalog, id => `/api/events/${id}/ticket_categories`);
 export interface CatalogVariant extends TicketType { deleted: boolean; available: boolean; }
 export interface TicketCategory { id: number; name: string; variants: CatalogVariant[]; }
 export interface TicketCatalog { eventId: number; categories: TicketCategory[]; }
@@ -46,7 +38,7 @@ export interface CatalogChanges
 export function useMutationUpdateCatalog(eventId: ItemId, onSuccess?: () => void)
 {
 	const client = useQueryClient();
-	const useUpdate = stdMutation<CatalogChanges, TicketCatalog, TicketCatalog>(`/api/events/${eventId}/ticket_types`, (client, data, input) =>
+	const useUpdate = stdMutation<CatalogChanges, TicketCatalog>(`/api/events/${eventId}/ticket_types`, (client, data, input) =>
 	{
 		const previous = client.getQueryData<TicketCatalog>(queryKeyCatalog(eventId));
 		for (const category of previous?.categories ?? [])
@@ -57,7 +49,7 @@ export function useMutationUpdateCatalog(eventId: ItemId, onSuccess?: () => void
 			if (variant.deleted) client.removeQueries({ queryKey: queryKey(variant.id), exact: true });
 		void client.invalidateQueries({ queryKey: ["ticket_type"] });
 		return Promise.all([queryKeyList(eventId), ticketsKey(eventId), queryKeyStats(eventId), queryKeyPages(eventId)].map(key => queryInvalidate(client, key, false)));
-	}, undefined, parseTicketCatalog);
+	});
 	return useUpdate(onSuccess, error =>
 	{
 		if (error instanceof ApiError && error.code == "catalog_outdated")
@@ -67,14 +59,14 @@ export function useMutationUpdateCatalog(eventId: ItemId, onSuccess?: () => void
 		}
 	});
 }
-export const useMutationUpdateTicketType = itemMutation<UpdateTicketTypeData, TicketType, TicketType>(url, (client, data) =>
+export const useMutationUpdateTicketType = itemMutation<UpdateTicketTypeData, TicketType>(url, (client, data) =>
 {
 	client.setQueryData(queryKey(data.id), data);
 	void client.invalidateQueries({ queryKey: ["ticket_catalog"] });
 	for (const [key, items] of client.getQueriesData<TicketType[]>({ queryKey: queryKeyLists() }))
 		if (items?.some(item => item.id == data.id))
 			queryListUpdateItem(client, key, data);
-}, undefined, parseTicketType);
+});
 
 export interface UpdateTicketTypeData
 {

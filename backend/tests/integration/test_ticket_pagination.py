@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 def ticket_page_context(db_session: Session, user_factory: UserFactory, login: Login):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.ticket import Ticket
     from data.ticket_type import TicketType
@@ -193,7 +193,7 @@ def test_invalid_pagination_and_filters_return_400(ticket_page_context: TicketPa
 
 
 def test_page_does_not_expose_unassigned_events(ticket_page_context: TicketPageContext, login: Login, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
 
     client, _, event, _, _, _ = ticket_page_context
     user_factory("other", "Other", Roles.manager)
@@ -202,7 +202,7 @@ def test_page_does_not_expose_unassigned_events(ticket_page_context: TicketPageC
 
 
 def test_usher_cannot_read_ticket_pages(ticket_page_context: TicketPageContext, login: Login, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
 
     client, manager, event, _, _, _ = ticket_page_context
     usher = user_factory("usher", "Usher", Roles.usher)

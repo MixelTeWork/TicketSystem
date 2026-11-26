@@ -88,7 +88,7 @@ def test_event_api_stores_calendar_part_without_timezone_conversion(logged_in_ad
     from bafser import Log
     from sqlalchemy import Date, DateTime, inspect
 
-    from data._tables import Tables
+    from data import Tables
     from data.event import Event
 
     response = logged_in_admin.post("/api/events", json={"name": "Calendar event", "date": value})

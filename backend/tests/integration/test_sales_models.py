@@ -15,11 +15,11 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from data.event import Event
-    from data.order import Order
-    from data.order_item import OrderItem
-    from data.payment_attempt import PaymentAttempt
-    from data.promo_code import PromoCode
-    from data.sale import Sale
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
+    from data.sales.payment import PaymentAttempt
+    from data.sales.promo import PromoCode
+    from data.sales.sale import Sale
     from data.ticket_type import TicketType
     from data.user import User
 
@@ -53,7 +53,7 @@ class SalesCatalog:
 
 @pytest.fixture
 def sales_catalog(db_session: Session, admin: User, user_factory: Callable[..., User]) -> SalesCatalog:
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
 
     seller = user_factory("sale-owner", "Seller", Roles.owner)
@@ -67,7 +67,7 @@ def sales_catalog(db_session: Session, admin: User, user_factory: Callable[..., 
 @pytest.fixture
 def sale(db_session: Session, admin: User, sales_catalog: SalesCatalog) -> Sale:
     from data.event import Event
-    from data.sale import Sale
+    from data.sales.sale import Sale
 
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
     sale = Sale.configure(admin, sales_catalog.event, sales_catalog.seller)
@@ -78,7 +78,7 @@ def sale(db_session: Session, admin: User, sales_catalog: SalesCatalog) -> Sale:
 @pytest.fixture
 def promo(db_session: Session, admin: User, sales_catalog: SalesCatalog) -> PromoCode:
     from data.event import Event
-    from data.promo_code import PromoCode
+    from data.sales.promo import PromoCode
 
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
     promo = PromoCode.add(admin, sales_catalog.event, "ORIGINAL", "percent", 20, 8, EXPIRY)
@@ -140,9 +140,9 @@ def _payment_values(order: Order, **changes: Any) -> dict[str, Any]:
 def financial_records(
     db_session: Session, sale: Sale, sales_catalog: SalesCatalog
 ) -> tuple[Order, OrderItem, PaymentAttempt]:
-    from data.order import Order
-    from data.order_item import OrderItem
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
+    from data.sales.payment import PaymentAttempt
 
     order = Order(**_order_values(sale))
     db_session.add(order)
@@ -160,7 +160,7 @@ def test_sale_configuration_defaults_and_audit_follow_outer_rollback(
     from bafser import Log
 
     from data.event import Event
-    from data.sale import Sale
+    from data.sales.sale import Sale
 
     before_logs = db_session.query(Log).count()
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
@@ -187,9 +187,9 @@ def test_sale_configuration_requires_admin_and_live_owner_seller(
 ):
     from bafser import PublicError
 
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
-    from data.sale import Sale
+    from data.sales.sale import Sale
 
     actor = admin
     seller = sales_catalog.seller
@@ -218,7 +218,7 @@ def test_sale_configuration_requires_admin_and_live_owner_seller(
 def test_sale_configuration_requires_current_event_lock(db_session: Session, admin: User, sales_catalog: SalesCatalog):
     from bafser import ForUpdateRequiredError
 
-    from data.sale import Sale
+    from data.sales.sale import Sale
 
     with pytest.raises(ForUpdateRequiredError):
         Sale.configure(admin, sales_catalog.event, sales_catalog.seller)
@@ -232,7 +232,7 @@ def test_sale_configuration_rejects_foreign_sessions(
     from sqlalchemy.orm import Session
 
     from data.event import Event
-    from data.sale import Sale
+    from data.sales.sale import Sale
     from data.user import User
 
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
@@ -249,9 +249,9 @@ def test_configured_sale_cannot_change_seller(
 ):
     from bafser import PublicError
 
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
-    from data.sale import Sale
+    from data.sales.sale import Sale
 
     other_seller = user_factory("other-owner", "Other seller", Roles.owner)
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
@@ -272,9 +272,9 @@ def test_promo_management_requires_manager_and_event_access(
 ):
     from bafser import PublicError
 
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
-    from data.promo_code import PromoCode
+    from data.sales.promo import PromoCode
 
     actor = user_factory("promo-actor", "Promo actor", getattr(Roles, role_name))
     if grant_access:
@@ -307,7 +307,7 @@ def test_promo_commands_require_current_event_lock(
 ):
     from bafser import ForUpdateRequiredError
 
-    from data.promo_code import PromoCode
+    from data.sales.promo import PromoCode
 
     with pytest.raises(ForUpdateRequiredError):
         if operation == "add":
@@ -334,7 +334,7 @@ def test_promo_usage_requires_its_own_current_lock(db_session: Session, sales_ca
     from bafser import ForUpdateRequiredError
 
     from data.event import Event
-    from data.promo_code import PromoCode
+    from data.sales.promo import PromoCode
 
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
     with pytest.raises(ForUpdateRequiredError):
@@ -350,7 +350,7 @@ def test_promo_commands_reject_foreign_sessions(
     from sqlalchemy.orm import Session
 
     from data.event import Event
-    from data.promo_code import PromoCode
+    from data.sales.promo import PromoCode
     from data.user import User
 
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
@@ -368,7 +368,7 @@ def test_promo_commands_reject_foreign_sessions(
 
 def test_promo_cannot_be_used_or_edited_under_another_event_lock(db_session: Session, admin: User, promo: PromoCode):
     from data.event import Event
-    from data.promo_code import PromoCode
+    from data.sales.promo import PromoCode
 
     other_event = Event.new(admin, "Wrong promo event", date(2026, 11, 21))
     Event.get(other_event.id, for_update=True, db_sess=db_session)
@@ -386,7 +386,7 @@ def test_promo_normalization_preserves_unicode_and_script_distinctions(
     from bafser import PublicError
 
     from data.event import Event
-    from data.promo_code import PromoCode, PromoCodeAlias, normalize_promo_code
+    from data.sales.promo import PromoCode, PromoCodeAlias, normalize_promo_code
 
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
     canonical = PromoCode.add(admin, sales_catalog.event, " \tЕ\u0308лКа-2026_\n", "percent", 20, 8, EXPIRY)
@@ -414,7 +414,7 @@ def test_invalid_promo_codes_leave_no_claims(db_session: Session, admin: User, s
     from bafser import PublicError
 
     from data.event import Event
-    from data.promo_code import PromoCode, PromoCodeAlias
+    from data.sales.promo import PromoCode, PromoCodeAlias
 
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
     with pytest.raises(PublicError):
@@ -429,7 +429,7 @@ def test_promo_old_alias_blocks_reuse_without_remaining_a_current_code(
     from bafser import PublicError
 
     from data.event import Event
-    from data.promo_code import PromoCode, PromoCodeAlias, normalize_promo_code
+    from data.sales.promo import PromoCode, PromoCodeAlias, normalize_promo_code
 
     original_hash = promo.codeHash
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
@@ -464,7 +464,7 @@ def test_promo_creation_and_rename_follow_outer_rollback(db_session: Session, ad
     from bafser import Log
 
     from data.event import Event
-    from data.promo_code import PromoCode, PromoCodeAlias
+    from data.sales.promo import PromoCode, PromoCodeAlias
 
     before_logs = db_session.query(Log).count()
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
@@ -493,7 +493,7 @@ def test_promo_creation_and_rename_follow_outer_rollback(db_session: Session, ad
 
 @pytest.mark.parametrize("mutation", ["rename", "delete"])
 def test_permanent_promo_alias_cannot_be_changed_or_deleted(db_session: Session, promo: PromoCode, mutation: str):
-    from data.promo_code import PromoCodeAlias
+    from data.sales.promo import PromoCodeAlias
 
     alias = db_session.query(PromoCodeAlias).filter_by(promoCodeId=promo.id).one()
     original_hash = alias.codeHash
@@ -513,10 +513,10 @@ def test_promo_usage_counts_positions_and_retains_paid_or_unknown_reservations(
     from bafser import PublicError
 
     from data.event import Event
-    from data.order import Order
-    from data.order_item import OrderItem
-    from data.promo_code import PromoCode
-    from data.sales_states import PaymentState, ReservationState
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
+    from data.sales.promo import PromoCode
+    from data.sales.states import PaymentState, ReservationState
     from data.ticket import Ticket
 
     scenarios = [
@@ -574,9 +574,9 @@ def test_changing_promo_terms_does_not_rewrite_reserved_item(
     db_session: Session, admin: User, sales_catalog: SalesCatalog, sale: Sale, promo: PromoCode
 ):
     from data.event import Event
-    from data.order import Order
-    from data.order_item import OrderItem
-    from data.promo_code import PromoCode
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
+    from data.sales.promo import PromoCode
 
     order = Order(**_order_values(sale, total=80))
     db_session.add(order)
@@ -656,8 +656,8 @@ def test_unknown_payment_occupies_slot_until_closed(
 ):
     from sqlalchemy.exc import IntegrityError
 
-    from data.payment_attempt import PaymentAttempt
-    from data.sales_states import PaymentState
+    from data.sales.payment import PaymentAttempt
+    from data.sales.states import PaymentState
 
     order, _, attempt = financial_records
     attempt.state = PaymentState.unknown
@@ -686,8 +686,8 @@ def test_unknown_payment_occupies_slot_until_closed(
 
 @pytest.mark.parametrize("state", ["registering", "pending", "unknown", "manual_review", "paid", "closed"])
 def test_payment_slot_and_state_must_agree_in_database(db_session: Session, sale: Sale, state: str):
-    from data.order import Order
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.order import Order
+    from data.sales.payment import PaymentAttempt
 
     order = Order(**_order_values(sale))
     db_session.add(order)
@@ -708,7 +708,7 @@ def test_payment_slot_and_state_must_agree_in_database(db_session: Session, sale
     [{"total": 0}, {"total": None}, {"total": 92233720368547759}, {"currency": "USD"}, {"expiresAt": NOW}, {"accessExpiresAt": NOW}],
 )
 def test_invalid_order_money_and_expiry_are_rejected_by_database(db_session: Session, sale: Sale, changes: dict[str, Any]):
-    from data.order import Order
+    from data.sales.order import Order
 
     with _expect_constraint_rejection():
         with db_session.begin_nested():
@@ -730,8 +730,8 @@ def test_invalid_order_money_and_expiry_are_rejected_by_database(db_session: Ses
 def test_invalid_item_money_and_incomplete_promo_snapshots_are_rejected_by_database(
     db_session: Session, sale: Sale, sales_catalog: SalesCatalog, promo: PromoCode, changes: dict[str, Any]
 ):
-    from data.order import Order
-    from data.order_item import OrderItem
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
 
     order = Order(**_order_values(sale, total=80))
     db_session.add(order)
@@ -755,8 +755,8 @@ def test_invalid_item_money_and_incomplete_promo_snapshots_are_rejected_by_datab
 def test_invalid_payment_amounts_and_states_are_rejected_by_database(
     db_session: Session, sale: Sale, changes: dict[str, Any]
 ):
-    from data.order import Order
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.order import Order
+    from data.sales.payment import PaymentAttempt
 
     order = Order(**_order_values(sale))
     db_session.add(order)
@@ -768,7 +768,7 @@ def test_invalid_payment_amounts_and_states_are_rejected_by_database(
 
 
 def test_bank_facts_preserve_partial_ruble_refund(db_session: Session, financial_records: tuple[Order, OrderItem, PaymentAttempt]):
-    from data.sales_states import PaymentState
+    from data.sales.states import PaymentState
 
     order, _, attempt = financial_records
     attempt.state = PaymentState.paid

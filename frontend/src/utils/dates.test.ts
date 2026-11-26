@@ -1,8 +1,6 @@
 import { expect, test } from "vitest";
 import { dateToString, datetimeToString, isCalendarDate, moscowDateTimeInput, parseMoscowDateTimeInput, parseUtcDate } from "./dates";
 import getTicketPrefix from "./getTicketPrefix";
-import { parseEventResponse } from "../api/events";
-import { eventFixture } from "../test/fixtures";
 import { calendarDate } from "./multiday";
 
 test("timestamps require an explicit timezone", () =>
@@ -13,8 +11,6 @@ test("timestamps require an explicit timezone", () =>
 });
 test("event dates preserve the calendar day and ticket prefix", () =>
 {
-	for (const date of ["1000-01-01", "2026-12-31", "9999-12-31"])
-		expect(parseEventResponse(eventFixture({ date })).date).toBe(date);
 	expect(getTicketPrefix(7, "2027-01-01")).toBe("007-70101-");
 	expect(calendarDate("2026-10-31")).toBe("10.31");
 	expect(calendarDate("2026-10-31", true)).toBe("31.10.2026");

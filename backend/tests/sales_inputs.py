@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 
-from data.sales_contracts import CartItemJson, CartJson
+from services.sales.contracts import CartItemJson, CartJson
 
 
 def make_visitor(client_id: str, type_id: int, name: str, link: str = "") -> CartItemJson:

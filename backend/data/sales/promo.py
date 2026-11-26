@@ -25,8 +25,7 @@ from sqlalchemy import (
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapped, Mapper, Session, mapped_column
 
-from data._roles import Roles
-from data._tables import Tables
+from data import Roles, Tables
 from data.event import Event
 from data.user import User
 from utils.dates import as_moscow, as_utc_naive
@@ -193,10 +192,9 @@ class PromoCode(SqlAlchemyBase, IdMixin):
 
     def usage(self, event: Event) -> PromoUsage:
         """Count current uses under the caller's Event and current Promo locks."""
-        from data.order import Order
-        from data.order_item import OrderItem
-        from data.sale import Sale
-        from data.sales_states import ReservationState
+        from data.sales.order import Order, OrderItem
+        from data.sales.sale import Sale
+        from data.sales.states import ReservationState
 
         event.require_for_update()
         session = event.db_sess
@@ -221,7 +219,15 @@ class PromoCode(SqlAlchemyBase, IdMixin):
         return {"paid": paid, "held": held, "remaining": max(0, self.maxUses - paid - held)}
 
     def update(
-        self, actor: User, event: Event, code: str, kind: PromoKind, value: int, maxUses: int, expiresAt: datetime | None, enabled: bool
+        self,
+        actor: User,
+        event: Event,
+        code: str,
+        kind: PromoKind,
+        value: int,
+        maxUses: int,
+        expiresAt: datetime | None,
+        enabled: bool,
     ) -> None:
         session = PromoCode._check_actor(actor, event)
         self.require_for_update()

@@ -1,8 +1,7 @@
 from bafser import TJson, doc_api, get_json_values_from_req, jsonify_list, protected_route, randstr, response_msg, response_not_found
 from flask import Blueprint
 
-from data._operations import Operations
-from data._roles import Roles
+from data import Operations, Roles
 from data.user import User, UserData, UserWithPasswordData
 
 bp = Blueprint("managers", __name__)

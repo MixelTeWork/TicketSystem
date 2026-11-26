@@ -28,7 +28,7 @@ def test_visual_claim_prevents_another_promo_but_does_not_accept_an_alternate_co
     db_session, admin, promo_event, original, lookalike,
 ):
     from data.event import Event
-    from data.promo_code import PromoCode
+    from data.sales.promo import PromoCode
 
     Event.get(promo_event.id, for_update=True, db_sess=db_session)
     first = PromoCode.add(admin, promo_event, original, "fixed", 10, 10, None)
@@ -49,7 +49,7 @@ def test_visual_claim_prevents_another_promo_but_does_not_accept_an_alternate_co
 
 def test_historical_visual_claim_stays_reserved_after_a_rename(db_session, admin, promo_event):
     from data.event import Event
-    from data.promo_code import PromoCode
+    from data.sales.promo import PromoCode
 
     Event.get(promo_event.id, for_update=True, db_sess=db_session)
     first = PromoCode.add(admin, promo_event, "CODE", "fixed", 10, 10, None)

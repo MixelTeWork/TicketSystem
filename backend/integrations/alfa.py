@@ -15,7 +15,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, OpenerDirector, ProxyHandler, Request, build_opener
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from data.payment_gateway import (
+from services.sales.config import is_canonical_https_origin
+from services.sales.gateway import (
     PAYMENT_URL_MAX_LENGTH,
     BasketItem,
     GatewayError,
@@ -30,25 +31,11 @@ from data.payment_gateway import (
     valid_merchant_id,
     validate_registration_intent,
 )
-from data.sales_config import is_canonical_https_origin
 from utils.dates import as_utc_naive
 
 _API_BASES = {"https://alfa.rbsuat.com/payment/rest", "https://payment.alfabank.ru/payment/rest"}
 _MAX_WIRE_AMOUNT = 999_999_999_999
 _MAX_RESPONSE_BYTES = 1024 * 1024
-
-
-def _safe_url_origin(value: object) -> str | None:
-    if not isinstance(value, str) or not value.isascii() or any(ord(char) <= 32 or ord(char) == 127 or char == "\\" for char in value):
-        return None
-    try:
-        parsed = urlsplit(value)
-    except ValueError:
-        return None
-    origin = f"{parsed.scheme}://{parsed.netloc}"
-    if not is_canonical_https_origin(origin) or "#" in value:
-        return None
-    return origin
 
 
 @dataclass(frozen=True)
@@ -127,45 +114,6 @@ class AlfaConfig:
             object.__setattr__(self, "_expiration_zone", zone)
         if self.registration_enabled and (self.receipt is None or self._expiration_zone is None):
             raise ValueError("Enabling Alfa registration requires an explicit fiscal and expiration profile")
-
-
-class _NoRedirectHandler(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # HTTPRedirectHandler turns None into HTTPError; the boundary sanitizes it.
-        return None
-
-
-def _strict_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate JSON key")
-        result[key] = value
-    return result
-
-
-def _reject_constant(value: str) -> None:
-    raise ValueError("Non-finite JSON number")
-
-
-def _integer(value: object, *, maximum: int = 2**63 - 1) -> int:
-    if type(value) is int:
-        number = value
-    elif isinstance(value, str) and 1 <= len(value) <= 20 and value.isascii() and value.isdecimal():
-        number = int(value)
-    else:
-        raise GatewayError("bank_invalid_response")
-    if not 0 <= number <= maximum:
-        raise GatewayError("bank_invalid_response")
-    return number
-
-
-def _action_code(value: object) -> int:
-    if type(value) is int and -99999 <= value <= 99999:
-        return value
-    if isinstance(value, str) and re.fullmatch(r"-?[0-9]{1,5}", value):
-        return int(value)
-    raise GatewayError("bank_invalid_response")
 
 
 @dataclass(frozen=True, init=False)
@@ -410,3 +358,55 @@ class AlfaGateway:
             provider_action_code=action,
             provider_payment_state=payment_state,
         )
+
+
+def _safe_url_origin(value: object) -> str | None:
+    if not isinstance(value, str) or not value.isascii() or any(ord(char) <= 32 or ord(char) == 127 or char == "\\" for char in value):
+        return None
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    if not is_canonical_https_origin(origin) or "#" in value:
+        return None
+    return origin
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # HTTPRedirectHandler turns None into HTTPError; the boundary sanitizes it.
+        return None
+
+
+def _strict_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value: str) -> None:
+    raise ValueError("Non-finite JSON number")
+
+
+def _integer(value: object, *, maximum: int = 2**63 - 1) -> int:
+    if type(value) is int:
+        number = value
+    elif isinstance(value, str) and 1 <= len(value) <= 20 and value.isascii() and value.isdecimal():
+        number = int(value)
+    else:
+        raise GatewayError("bank_invalid_response")
+    if not 0 <= number <= maximum:
+        raise GatewayError("bank_invalid_response")
+    return number
+
+
+def _action_code(value: object) -> int:
+    if type(value) is int and -99999 <= value <= 99999:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]{1,5}", value):
+        return int(value)
+    raise GatewayError("bank_invalid_response")

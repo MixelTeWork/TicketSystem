@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from data.event import Event
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.payment import PaymentAttempt
     from data.ticket import Ticket
     from data.ticket_type import TicketType
     from data.user import User
@@ -31,10 +31,10 @@ def ticket_catalog(db_session: Session, admin: User) -> tuple[Event, TicketType]
 
 @pytest.fixture
 def paid_ticket(db_session: Session, admin: User, ticket_catalog: tuple[Event, TicketType]) -> Ticket:
-    from data.order import Order
-    from data.order_item import OrderItem
-    from data.sale import Sale
-    from data.sales_states import FulfillmentState, PaymentState, ReservationState
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
+    from data.sales.sale import Sale
+    from data.sales.states import FulfillmentState, PaymentState, ReservationState
     from data.ticket import Ticket
 
     event, variant = ticket_catalog
@@ -440,7 +440,7 @@ def test_hard_delete_preserves_online_ticket_link_and_purchase_history(
 ):
     from sqlalchemy.exc import IntegrityError
 
-    from data.order_item import OrderItem
+    from data.sales.order import OrderItem
     from data.ticket import OnlineTicketImmutableError, Ticket
 
     ticket_id = paid_ticket.id
@@ -500,8 +500,8 @@ def test_manual_ticket_retains_ordinary_hard_delete(db_session: Session, admin: 
 
 @pytest.fixture
 def paid_attempt(db_session: Session, paid_ticket: Ticket) -> PaymentAttempt:
-    from data.payment_attempt import PaymentAttempt
-    from data.sales_states import PaymentState
+    from data.sales.payment import PaymentAttempt
+    from data.sales.states import PaymentState
 
     item = paid_ticket.orderItem
     assert item is not None
@@ -518,7 +518,7 @@ def paid_attempt(db_session: Session, paid_ticket: Ticket) -> PaymentAttempt:
 def test_purchase_details_use_historical_payment_after_refund(
     db_session: Session, paid_ticket: Ticket, paid_attempt: PaymentAttempt, logged_in_admin: FlaskClient,
 ):
-    from data.sales_states import PaymentState
+    from data.sales.states import PaymentState
 
     url = f"/api/tickets/{paid_ticket.id}/purchase"
     response = logged_in_admin.get(url)
@@ -542,8 +542,8 @@ def test_purchase_details_reject_inconsistent_links_without_private_values(
     db_session: Session, admin: User, paid_ticket: Ticket, paid_attempt: PaymentAttempt, logged_in_admin: FlaskClient, problem: str,
 ):
     from data.event import Event
-    from data.payment_attempt import PaymentAttempt
-    from data.sales_states import PaymentState
+    from data.sales.payment import PaymentAttempt
+    from data.sales.states import PaymentState
     from data.ticket import Ticket
 
     if problem == "missing_payment":
@@ -573,7 +573,7 @@ def test_purchase_details_require_page_permission_and_event_access(
     db_session: Session, admin: User, paid_ticket: Ticket, paid_attempt: PaymentAttempt, user_factory: UserFactory, login: Login,
     role_name: str, grant: bool, status: int,
 ):
-    from data._roles import Roles
+    from data import Roles
 
     actor = user_factory("purchase-viewer", "Purchase viewer", getattr(Roles, role_name))
     if grant:
@@ -680,10 +680,10 @@ def test_purchase_discount_uses_item_snapshot_after_promo_changes(
     db_session: Session, admin: User, paid_ticket: Ticket, paid_attempt: PaymentAttempt, logged_in_admin: FlaskClient,
 ):
     from data.event import Event
-    from data.order import Order
-    from data.order_item import OrderItem
-    from data.payment_attempt import PaymentAttempt
-    from data.promo_code import PromoCode
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
+    from data.sales.payment import PaymentAttempt
+    from data.sales.promo import PromoCode
     from data.ticket import Ticket
 
     event = Event.get(paid_ticket.eventId, for_update=True, db_sess=db_session)

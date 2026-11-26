@@ -9,8 +9,7 @@ from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKe
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapped, Mapper, mapped_column
 
-from data._roles import Roles
-from data._tables import Tables
+from data import Roles, Tables
 from data.event import Event
 from data.user import User
 from utils.dates import as_utc_naive
@@ -51,21 +50,21 @@ class Sale(SqlAlchemyBase, IdMixin):
         if existing is not None:
             if existing.sellerId != seller.id:
                 raise PublicError("Продавец уже настроенной продажи не меняется", status=409)
-            from data.catalog_state import queue_initial_catalog
+            from services.sales.catalog import queue_initial_catalog
 
             queue_initial_catalog(existing)
             return existing
         sale = Sale(eventId=event.id, sellerId=seller.id, publicKey=uuid4().hex, createdAt=as_utc_naive(get_datetime_utc()))
         session.add(sale)
         Log.added(sale, actor, commit=False, db_sess=session)
-        from data.catalog_state import queue_initial_catalog
+        from services.sales.catalog import queue_initial_catalog
 
         queue_initial_catalog(sale)
         return sale
 
     def set_enabled(self, actor: User, event: Event, enabled: bool) -> None:
         """Stage a developer-operated sales switch; existing holds remain promises."""
-        from data.catalog_state import queue_catalog_update
+        from services.sales.catalog import queue_catalog_update
 
         event.require_for_update()
         self.require_for_update()

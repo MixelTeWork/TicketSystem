@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 from bafser import JsonObj, JsonParseError, PublicError
 
-from data.sales_contracts import CartItemJson, CartJson, OrderIntent, OrderJson, normalize_buyer_email, validate_cart, validate_intent
+from services.sales.contracts import CartItemJson, CartJson, OrderIntent, OrderJson, normalize_buyer_email, validate_cart, validate_intent
 from sales_inputs import make_cart, make_visitor
 
 
@@ -149,14 +149,14 @@ def test_public_api_documentation_uses_the_external_items_field():
 @pytest.mark.parametrize("rate_name", ["quote_rate", "order_rate", "status_rate"])
 @pytest.mark.parametrize("value", [0, True, 2**31 - 1, 2**31])
 def test_sales_config_rejects_rates_outside_saturating_counter_bounds(rate_name, value):
-    from data.sales_config import SalesConfig
+    from services.sales.config import SalesConfig
 
     with pytest.raises(ValueError):
         SalesConfig(**{rate_name: value})
 
 
 def test_sales_config_accepts_the_maximum_rate_without_overflow():
-    from data.sales_config import SalesConfig
+    from services.sales.config import SalesConfig
 
     config = SalesConfig(quote_rate=2**31 - 2, order_rate=2**31 - 2, status_rate=2**31 - 2)
     assert config.quote_rate == 2**31 - 2
@@ -164,28 +164,28 @@ def test_sales_config_accepts_the_maximum_rate_without_overflow():
 
 @pytest.mark.parametrize("origin", ["https://example.test:abc", "https://example.test:65536", "https://example.test:0", "https://example.test:"])
 def test_sales_config_rejects_invalid_origin_ports(origin):
-    from data.sales_config import SalesConfig
+    from services.sales.config import SalesConfig
 
     with pytest.raises(ValueError):
         SalesConfig(public_origin=origin)
 
 
 def test_sales_config_accepts_explicit_https_port():
-    from data.sales_config import SalesConfig
+    from services.sales.config import SalesConfig
 
     assert SalesConfig(public_origin="https://example.test:8443").public_origin == "https://example.test:8443"
 
 
 @pytest.mark.parametrize("origin", ["https://example.test:443", "https://example.test:08443", "https://пример.рф"])
 def test_sales_config_rejects_noncanonical_browser_origins(origin):
-    from data.sales_config import SalesConfig
+    from services.sales.config import SalesConfig
 
     with pytest.raises(ValueError, match="canonical ASCII HTTPS origin"):
         SalesConfig(public_origin=origin)
 
 
 def test_sales_config_accepts_canonical_punycode_origin():
-    from data.sales_config import SalesConfig
+    from services.sales.config import SalesConfig
 
     origin = "https://xn--e1afmkfd.xn--p1ai"
     assert SalesConfig(public_origin=origin).public_origin == origin
@@ -196,7 +196,7 @@ def test_sales_config_accepts_canonical_punycode_origin():
     "https://0x7f000001", "https://2130706433", "https://foo.1", "https://example\\test", "https://exa\x00mple.test",
 ])
 def test_sales_config_rejects_rewritten_or_invalid_origin_hosts(origin):
-    from data.sales_config import SalesConfig
+    from services.sales.config import SalesConfig
 
     with pytest.raises(ValueError):
         SalesConfig(public_origin=origin)
@@ -207,6 +207,6 @@ def test_sales_config_rejects_rewritten_or_invalid_origin_hosts(origin):
     "https://example.test", "https://example.test.", "https://xn--e1afmkfd.xn--p1ai",
 ])
 def test_sales_config_accepts_plain_dns_and_canonical_ip_origin_hosts(origin):
-    from data.sales_config import SalesConfig
+    from services.sales.config import SalesConfig
 
     assert SalesConfig(public_origin=origin).public_origin == origin

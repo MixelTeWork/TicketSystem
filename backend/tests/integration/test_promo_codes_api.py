@@ -57,9 +57,9 @@ def test_promo_routes_require_manager_and_event_grant(
     db_session: Session, admin: User, promo_event: Event, user_factory: UserFactory, login: Login,
     role_name: str, grant: bool, allowed: bool,
 ):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
-    from data.promo_code import PromoCode
+    from data.sales.promo import PromoCode
 
     Event.get(promo_event.id, for_update=True, db_sess=db_session)
     promo = PromoCode.add(admin, promo_event, "Existing", "fixed", 10, 3, datetime(2026, 11, 21))
@@ -107,11 +107,11 @@ def test_promo_usage_keeps_paid_and_unknown_holds_and_rejects_lower_limit(
     db_session: Session, admin: User, logged_in_admin: FlaskClient, promo_event: Event,
 ):
     from data.event import Event
-    from data.order import Order
-    from data.order_item import OrderItem
-    from data.promo_code import PromoCode
-    from data.sale import Sale
-    from data.sales_states import PaymentState, ReservationState
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
+    from data.sales.promo import PromoCode
+    from data.sales.sale import Sale
+    from data.sales.states import PaymentState, ReservationState
 
     Event.get(promo_event.id, for_update=True, db_sess=db_session)
     variant = single_day_variant(admin, promo_event, "Promo variant", 100, datetime(2026, 11, 19))

@@ -1,7 +1,7 @@
 from bafser import TJson, doc_api, get_json_values_from_req, protected_route
 from flask import Blueprint, abort
 
-from data._operations import Operations
+from data import Operations
 from data.img import Image
 from data.user import User
 

@@ -5,7 +5,7 @@ from dataclasses import FrozenInstanceError, replace
 import pytest
 from bafser import Constants
 
-from data.pricing import DiscountTerms, PriceInput, calculate_prices
+from services.sales.pricing import DiscountTerms, PriceInput, calculate_prices
 
 
 PERCENT = DiscountTerms(1, "Лето-25", "percent", 25, 1)

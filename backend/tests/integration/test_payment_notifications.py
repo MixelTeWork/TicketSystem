@@ -12,7 +12,7 @@ from test_order_payments import payment_case as payment_case
 from test_sales_commands import NOW
 from test_sales_commands import sales_context as sales_context
 
-from data.background_job import BackgroundJob, JobKind
+from data.sales.jobs import BackgroundJob, JobKind
 
 if TYPE_CHECKING:
     from flask import Flask
@@ -24,8 +24,8 @@ PRIVATE_CANARY = "CALLBACK_PRIVATE_CANARY_5f01"
 
 
 def _financial_state(session: Session, case: PaymentCase):
-    from data.order import Order
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.order import Order
+    from data.sales.payment import PaymentAttempt
     from data.ticket import Ticket
 
     session.rollback()
@@ -115,7 +115,7 @@ def test_invalid_notification_cannot_change_jobs_or_financial_state(
 def test_notification_rate_limit_has_retry_after_and_does_not_resignal_when_rejected(
     client, app: Flask, db_session: Session, payment_case: PaymentCase, monkeypatch,
 ):
-    import utils.sales_rate_limit as rates
+    import services.sales.http as rates
 
     case = payment_case
     _start(case)

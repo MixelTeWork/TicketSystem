@@ -23,9 +23,9 @@ from sqlalchemy import (
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapped, Mapper, mapped_column
 
-from data._tables import Tables
-from data.payment_gateway import PAYMENT_URL_MAX_LENGTH
-from data.sales_states import PaymentState
+from data import Tables
+from data.sales.states import PaymentState
+from services.sales.gateway import PAYMENT_URL_MAX_LENGTH
 
 
 class PaymentAttempt(SqlAlchemyBase, IdMixin):

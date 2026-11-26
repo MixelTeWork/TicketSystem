@@ -12,13 +12,13 @@ import pytest
 from sqlalchemy import create_engine, delete, update
 from sqlalchemy.orm import sessionmaker
 
-from data._roles import Roles
+from data import Roles
 from data.event import Event
-from data.public_catalog import publish_catalog
-from data.sale import Sale
-from data.sales_config import SalesConfig
+from services.sales.catalog import publish_catalog
+from data.sales.sale import Sale
+from services.sales.config import SalesConfig
 from data.user import User
-from utils.catalog_recovery import recover_catalogs
+from services.sales.catalog import recover_catalogs
 from utils.file_lock import try_file_lock
 
 if TYPE_CHECKING:
@@ -64,7 +64,7 @@ def recovery_context(db_session: Session, admin: User, user_factory, tmp_path: P
 def _metadata(context: RecoveryContext) -> tuple[int, int, str | None, int | None, int, int]:
     from bafser import db_session
 
-    from data.background_job import BackgroundJob, JobKind
+    from data.sales.jobs import BackgroundJob, JobKind
 
     with db_session.create_session() as session:
         sale = Sale.get(context.sale_id, db_sess=session)
@@ -215,7 +215,7 @@ def test_first_publication_failure_keeps_its_initial_pending_target(
         raise OSError("disposable first publication failure")
 
     with monkeypatch.context() as patch:
-        patch.setattr("data.public_catalog._write_catalog", fail_write)
+        patch.setattr("services.sales.catalog._write_catalog", fail_write)
         for _ in range(2):
             with pytest.raises(OSError, match="first publication failure"):
                 publish_catalog(context.sale_id, config=context.config, now=NOW)
@@ -243,7 +243,7 @@ def test_repeated_filesystem_failure_reuses_durable_version_and_queue_generation
         raise OSError("disposable test filesystem unavailable")
 
     with monkeypatch.context() as patch:
-        patch.setattr("data.public_catalog._write_catalog", fail_write)
+        patch.setattr("services.sales.catalog._write_catalog", fail_write)
         for _ in range(3):
             with pytest.raises(OSError, match="disposable test"):
                 publish_catalog(context.sale_id, config=config, now=NOW)
@@ -256,7 +256,7 @@ def test_repeated_filesystem_failure_reuses_durable_version_and_queue_generation
 def test_unchanged_pending_target_does_not_revive_exhausted_publication_job(
     db_session: Session, recovery_context: RecoveryContext,
 ):
-    from data.background_job import BackgroundJob, JobKind, JobState
+    from data.sales.jobs import BackgroundJob, JobKind, JobState
 
     context = recovery_context
     assert publish_catalog(context.sale_id, config=context.config, now=NOW)
@@ -284,7 +284,7 @@ def test_written_file_without_db_ack_requires_matching_durable_meaning(
         raise RuntimeError("disposable acknowledgement loss")
 
     with monkeypatch.context() as patch:
-        patch.setattr("data.public_catalog._mark_published", lost_ack)
+        patch.setattr("services.sales.catalog._mark_published", lost_ack)
         with pytest.raises(RuntimeError, match="acknowledgement loss"):
             publish_catalog(context.sale_id, config=context.config, now=NOW)
     assert _read(context)["catalogVersion"] == 1
@@ -338,8 +338,8 @@ def test_busy_recovery_process_does_not_wait_or_touch_sales(recovery_context: Re
 def test_catalog_io_runs_without_database_connections(recovery_context: RecoveryContext, monkeypatch: pytest.MonkeyPatch):
     from bafser import db_session
 
-    from data import public_catalog
-    from utils import catalog_recovery
+    from services.sales import catalog as public_catalog
+    from services.sales import catalog as catalog_recovery
 
     context = recovery_context
     engine = db_session.get_engine()

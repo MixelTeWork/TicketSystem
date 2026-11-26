@@ -122,7 +122,7 @@ def test_multipart_upload_accepts_matching_csrf_token(
 
 
 def test_cookie_delete_requires_csrf_token(csrf_client: tuple[FlaskClient, str], user_factory: UserFactory, db_session: Session):
-    from data._roles import Roles
+    from data import Roles
     from data.user import User
 
     client, token = csrf_client

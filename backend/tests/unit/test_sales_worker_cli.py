@@ -1,4 +1,5 @@
 from __future__ import annotations
+from services.sales import admin
 
 import builtins
 from contextlib import contextmanager
@@ -42,7 +43,7 @@ def test_python_module_help_works_with_no_application_environment():
 
 
 def test_worker_cleanup_limit_matches_both_maintenance_consumers():
-    from data.sales_worker import WorkerConfig
+    from services.sales.worker import WorkerConfig
 
     assert WorkerConfig(cleanup_limit=10000).cleanup_limit == 10000
     with pytest.raises(ValueError, match="Invalid sales worker limits"):
@@ -92,11 +93,11 @@ def test_cli_dispatches_inside_the_runtime_context_without_running_setup(
 ):
     from dataclasses import dataclass
 
-    import data.order_delivery as delivery
-    import data.payment_commands as payments
-    import data.sales_worker as worker
-    from data.sales_worker import WorkerConfig
-    import utils.sales_gateway as gateways
+    import services.sales.delivery as delivery
+    import services.sales.payments as payments
+    import services.sales.worker as worker
+    from services.sales.worker import WorkerConfig
+    import services.sales.payments as gateways
 
     calls = []
     entered = {"active": False}
@@ -175,10 +176,10 @@ def test_cli_dispatches_inside_the_runtime_context_without_running_setup(
     runtime.app = Application()
     monkeypatch.setitem(sys.modules, "main", runtime)
     monkeypatch.setattr(worker, "run_worker", run)
-    monkeypatch.setattr(worker, "list_jobs", list_jobs)
-    monkeypatch.setattr(worker, "retry_job", retry_job)
-    monkeypatch.setattr(worker, "find_orders", find_orders)
-    monkeypatch.setattr(worker, "inspect_order", inspect_order)
+    monkeypatch.setattr(admin, "list_jobs", list_jobs)
+    monkeypatch.setattr(admin, "retry_job", retry_job)
+    monkeypatch.setattr(admin, "find_orders", find_orders)
+    monkeypatch.setattr(admin, "inspect_order", inspect_order)
     monkeypatch.setattr(gateways, "get_sales_gateway", get_gateway)
     monkeypatch.setattr(payments, "reconcile_order_payment", reconcile_order_payment)
     monkeypatch.setattr(payments, "confirm_unpaid_closure", close_order)

@@ -1,6 +1,6 @@
 # Проверка TicketSystem
 
-Python 3.10. Зависимости: `backend/requirements-dev.txt`; frontend — `npm ci`.
+Python 3.10. Зависимости: `backend/requirements-dev.txt`; frontend – `npm ci`.
 Тестовые БД и storage должны быть отдельными от рабочих: тесты удаляют данные.
 
 ## Backend
@@ -10,7 +10,7 @@ Python 3.10. Зависимости: `backend/requirements-dev.txt`; frontend �
 ```sh
 python -m pytest -q
 python -m pytest -q -m release_migration
-python -m pytest --cov=blueprints --cov=data --cov=utils --cov-branch --cov-report=term-missing
+python -m pytest --cov=blueprints --cov=data --cov=services --cov=integrations --cov=utils --cov-branch --cov-report=term-missing
 ```
 
 Обычный запуск использует временный SQLite. Тесты current reads, блокировок и

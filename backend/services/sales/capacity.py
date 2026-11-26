@@ -8,10 +8,9 @@ from bafser import PublicError
 from sqlalchemy import select
 
 from data.event import Event
-from data.order import Order
-from data.order_item import OrderItem
-from data.sale import Sale
-from data.sales_states import ReservationState
+from data.sales.order import Order, OrderItem
+from data.sales.sale import Sale
+from data.sales.states import ReservationState
 from data.ticket import Ticket
 from data.ticket_type import TicketType
 

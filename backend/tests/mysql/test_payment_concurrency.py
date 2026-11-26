@@ -14,8 +14,8 @@ from sqlalchemy import text
 from test_reservation_concurrency import NOW, ConcurrentSale, _intent
 from test_reservation_concurrency import concurrent_sale as concurrent_sale
 
-from data.payment_commands import reconcile_order_payment, start_order_payment
-from data.sales_commands import expire_order, reserve_order
+from services.sales.payments import reconcile_order_payment, start_order_payment
+from services.sales.orders import expire_order, reserve_order
 
 if TYPE_CHECKING:
     from flask import Flask
@@ -40,7 +40,7 @@ class PaymentPurchase:
 
 
 def _reserve(session: Session, context: ConcurrentSale) -> PaymentPurchase:
-    from data.order import Order
+    from data.sales.order import Order
 
     intent = _intent(context)
     accepted = reserve_order(context.sale_key, intent, config=context.config, now=NOW)
@@ -61,7 +61,7 @@ def _start(app: Flask, purchase: PaymentPurchase, gateway: FakeGateway, request_
 def test_inflight_registration_does_not_hold_locks_or_register_twice(
     app: Flask, db_session: Session, concurrent_sale: ConcurrentSale, same_request: bool,
 ):
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.payment import PaymentAttempt
 
     purchase = _reserve(db_session, concurrent_sale)
     gateway = FakeGateway()
@@ -96,7 +96,7 @@ def test_inflight_registration_does_not_hold_locks_or_register_twice(
 def test_expiry_cannot_release_a_registration_while_bank_reply_is_inflight(
     app: Flask, db_session: Session, concurrent_sale: ConcurrentSale,
 ):
-    from data.order import Order
+    from data.sales.order import Order
 
     purchase = _reserve(db_session, concurrent_sale)
     gateway = FakeGateway()
@@ -130,8 +130,8 @@ def test_expiry_cannot_release_a_registration_while_bank_reply_is_inflight(
 def test_reconciliation_uses_fresh_reads_inside_an_old_repeatable_read_snapshot(
     app: Flask, db_session: Session, concurrent_sale: ConcurrentSale,
 ):
-    from data.order import Order
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.order import Order
+    from data.sales.payment import PaymentAttempt
 
     purchase = _reserve(db_session, concurrent_sale)
     gateway = FakeGateway()

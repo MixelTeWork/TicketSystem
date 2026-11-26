@@ -5,7 +5,7 @@ import { queryKey as ticketsKey, queryKeyStats as ticketStatsKey, queryKeyPages 
 import { queryKeyList as ticketTypesKey, queryKeyCatalog } from "./ticketTypes";
 import { queryKeyEvent as eventStaffKey } from "./staff";
 import { fetchJsonGet } from "../utils/fetch";
-import { type CalendarDate } from "../utils/dates";
+import type { CalendarDate } from "../utils/dates";
 import { queryListAddItem, queryListDeleteItem, queryListUpdateItem, queryInvalidate, useQueryListItems, stdQuery, itemQuery, type ItemId } from "../utils/query";
 import { stdMutation, stdMutationNoRes, itemMutation, itemDeleteMutation } from "../utils/mutations";
 
@@ -15,23 +15,18 @@ export const queryKeyFull = () => ["events_full"];
 export const queryKey = (id: ItemId) => ["event", `${id}`];
 export const queryKeyScanner = (id: ItemId) => ["scanner_event", `${id}`];
 
-export function parseEventResponse<T extends EventData>(event: T): T
-{
-	return event;
-}
-
 export function useEvents(options: { staleTime?: number, enabled?: boolean } = {})
 {
 	const query = useQuery({
 		queryKey: queryKeyList(),
-		queryFn: async ({ signal }) => (await fetchJsonGet<EventListData[]>(url, signal)).map(parseEventResponse),
+		queryFn: ({ signal }) => fetchJsonGet<EventListData[]>(url, signal),
 		...options,
 	});
 	useQueryListItems(query.data, query.dataUpdatedAt, queryKey);
 	return query;
 }
-export const useEventsFull = stdQuery<EventDataFull[], EventDataFull[]>(queryKeyFull(), "/api/events_full", events => events.map(parseEventResponse));
-export const useEvent = itemQuery<EventData, EventData>(queryKey, url, parseEventResponse);
+export const useEventsFull = stdQuery<EventDataFull[]>(queryKeyFull(), "/api/events_full");
+export const useEvent = itemQuery<EventData>(queryKey, url);
 
 export function useScannerEvent(eventId: ItemId)
 {
@@ -41,7 +36,7 @@ export function useScannerEvent(eventId: ItemId)
 		{
 			try
 			{
-				const event = parseEventResponse(await fetchJsonGet<EventData>(`/api/scanner_events/${eventId}`, signal));
+				const event = await fetchJsonGet<EventData>(`/api/scanner_events/${eventId}`, signal);
 				return { status: "active", event } as const;
 			}
 			catch (error)
@@ -59,20 +54,20 @@ export function useScannerEvent(eventId: ItemId)
 
 interface NewEventData { name: string; date: CalendarDate; twoDays?: boolean; }
 interface UpdateEventData extends NewEventData { active?: boolean; }
-export const useMutationNewEvent = stdMutation<NewEventData, EventData, EventData>(url, (client, data) =>
+export const useMutationNewEvent = stdMutation<NewEventData, EventData>(url, (client, data) =>
 {
 	client.setQueryData(queryKey(data.id), data);
 	queryListAddItem(client, queryKeyList(), { ...data, ticketCount: 0 });
 	return queryInvalidate(client, queryKeyFull());
-}, undefined, parseEventResponse);
-export const useMutationUpdateEvent = itemMutation<UpdateEventData, EventData, EventData>(url, (client, data) =>
+});
+export const useMutationUpdateEvent = itemMutation<UpdateEventData, EventData>(url, (client, data) =>
 {
 	void client.invalidateQueries({ queryKey: ["ticket_type"] });
 	client.setQueryData(queryKey(data.id), data);
 	const existing = client.getQueryData<EventListData[]>(queryKeyList())?.find(event => event.id == data.id);
 	queryListUpdateItem(client, queryKeyList(), { ...existing, ...data });
 	return Promise.all([queryKeyFull(), queryKeyScanner(data.id), ticketTypesKey(data.id), queryKeyCatalog(data.id), ticketsKey(data.id), ticketStatsKey(data.id), ticketPagesKey(data.id)].map(key => queryInvalidate(client, key, false)));
-}, undefined, parseEventResponse);
+});
 
 export function removeEventQueries(client: QueryClient, id: ItemId)
 {

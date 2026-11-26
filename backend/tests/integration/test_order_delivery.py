@@ -18,19 +18,19 @@ from test_order_fulfillment import paid_order as paid_order, reserved_order as r
 from test_sales_commands import NOW, SalesContext, _cart, _intent
 from test_sales_commands import sales_context as sales_context
 
-from data.background_job import BackgroundJob, JobKind, JobLease
-from data.delivery_part import DeliveryPart, DeliveryPartState
-from data.order import Order
-import data.order_delivery as delivery
-from data.order_delivery import DeliveryConfig, deliver_order, exhaust_order_delivery, retry_order_delivery
-from data.order_fulfillment import issue_order
-from data.order_item import OrderItem
-from data.sales_commands import reserve_order
-from data.sales_states import DeliveryState
+from data.sales.jobs import BackgroundJob, JobKind, JobLease
+from data.sales.delivery import DeliveryPart, DeliveryPartState
+from data.sales.order import Order
+import services.sales.delivery as delivery
+from services.sales.delivery import DeliveryConfig, deliver_order, exhaust_order_delivery, retry_order_delivery
+from services.sales.orders import issue_order
+from data.sales.order import OrderItem
+from services.sales.orders import reserve_order
+from data.sales.states import DeliveryState
 from data.ticket import Ticket
-from utils.sales_mail import MailConfig, MailError, PngAttachment
+from integrations.mail import MailConfig, MailError, PngAttachment
 from utils.ticket_rendering import RenderedTicket, RenderError, RenderLimits
-from utils.ticket_spool import SpoolConfig
+from services.sales.spool import SpoolConfig
 
 if TYPE_CHECKING:
     from flask import Flask
@@ -637,7 +637,7 @@ def test_durable_render_error_can_be_retried_without_financial_mutation(
 
 
 def test_job_retry_records_the_operator_through_delivery_delegation(db_session: Session, delivery_case: DeliveryCase, renderer):
-    from data.sales_worker import retry_job
+    from services.sales.admin import retry_job
 
     case = delivery_case
     renderer.error = RenderError("unsupported_glyph")

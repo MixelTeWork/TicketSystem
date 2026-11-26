@@ -8,7 +8,7 @@ import re
 from threading import Lock
 from uuid import NAMESPACE_URL, uuid5
 
-from data.payment_gateway import (
+from services.sales.gateway import (
     GatewayError, GatewayErrorCode, GatewayState, PaymentLookup, PaymentObservation,
     Registration, RegistrationIntent, valid_bank_id, validate_registration_intent,
 )

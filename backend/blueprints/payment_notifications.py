@@ -3,10 +3,9 @@
 from bafser import JsonObj, RequestPolicy, TJson, doc_api, request_policy
 from flask import Blueprint, Response, jsonify
 
-from data.payment_commands import signal_payment
-from data.sales_config import get_sales_config
-from utils.sales_http import parse_sales_json
-from utils.sales_rate_limit import SalesRateLimitError, check_sales_rate_limit
+from services.sales.config import get_sales_config
+from services.sales.http import SalesRateLimitError, check_sales_rate_limit, parse_sales_json
+from services.sales.payments import signal_payment
 
 bp = Blueprint("payment_notifications", __name__)
 

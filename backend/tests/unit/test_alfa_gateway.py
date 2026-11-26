@@ -14,8 +14,8 @@ from urllib.request import HTTPSHandler, OpenerDirector, ProxyHandler, Request
 
 import pytest
 
-from data.alfa_gateway import AlfaConfig, AlfaGateway, AlfaReceiptProfile
-from data.payment_gateway import BasketItem, GatewayError, GatewayState, PaymentLookup, RegistrationIntent
+from integrations.alfa import AlfaConfig, AlfaGateway, AlfaReceiptProfile
+from services.sales.gateway import BasketItem, GatewayError, GatewayState, PaymentLookup, RegistrationIntent
 
 MERCHANT_ID = "a" * 32
 BANK_ID = "58c4f76e-c68e-4bd9-a88c-665ed1cd12b4"
@@ -197,7 +197,7 @@ def test_config_and_gateway_are_immutable_and_fingerprint_tracks_semantics(confi
 
 
 def test_default_transport_verifies_tls_disables_proxy_and_never_follows_redirect(config: AlfaConfig, monkeypatch):
-    import data.alfa_gateway as alfa
+    import integrations.alfa as alfa
 
     captured = []
 

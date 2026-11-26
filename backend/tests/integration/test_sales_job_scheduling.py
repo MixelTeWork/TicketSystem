@@ -10,7 +10,7 @@ from test_order_payments import payment_case as payment_case
 from test_sales_commands import NOW
 from test_sales_commands import sales_context as sales_context
 
-from data.background_job import BackgroundJob, JobKind, JobLease, JobState
+from data.sales.jobs import BackgroundJob, JobKind, JobLease, JobState
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -41,7 +41,7 @@ def _snapshot(job: BackgroundJob) -> tuple:
 def test_untrusted_payment_signals_preserve_backoff_attempts_and_exhaustion(
     client, db_session: Session, payment_case: PaymentCase, monkeypatch, producer: str, exhausted: bool,
 ):
-    import data.payment_commands as commands
+    import services.sales.payments as commands
 
     case = payment_case
     started = _start(case)
@@ -205,7 +205,7 @@ def test_stale_lease_cannot_mutate_the_replacement_workers_job(db_session: Sessi
 
 
 def test_claim_starts_its_lease_after_the_current_job_read(db_session: Session, monkeypatch):
-    import data.background_job as jobs
+    import data.sales.jobs as jobs
 
     job = BackgroundJob.enqueue(JobKind.reconcile_payment, 15, now=NOW, db_sess=db_session)
     db_session.commit()
@@ -232,7 +232,7 @@ def test_claim_starts_its_lease_after_the_current_job_read(db_session: Session, 
 
 @pytest.mark.parametrize("operation", ["complete", "retry", "defer", "postpone_retry", "fail"])
 def test_finish_rechecks_expiry_after_the_current_job_read(db_session: Session, monkeypatch, operation: str):
-    import data.background_job as jobs
+    import data.sales.jobs as jobs
 
     job = BackgroundJob.enqueue(JobKind.deliver_order, 16, now=NOW, db_sess=db_session)
     lease = BackgroundJob.claim(now=NOW, lease_seconds=10, db_sess=db_session)

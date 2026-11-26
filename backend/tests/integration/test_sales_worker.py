@@ -20,20 +20,21 @@ from test_payment_notifications import _financial_state
 from test_sales_commands import NOW
 from test_sales_commands import sales_context as sales_context
 
-from data.background_job import BackgroundJob, JobKind, JobState
-from data.delivery_part import DeliveryPart, DeliveryPartState
-from data.order import Order
-from data.order_delivery import DeliveryConfig
-from data.rate_limit_bucket import RateLimitBucket
-from data.sales_config import SalesConfig
-from data.sales_states import DeliveryState, FulfillmentState, PaymentState, ReservationState
-import data.sales_worker as worker
-from data.sales_worker import WorkerConfig, run_worker
+from data.sales.jobs import BackgroundJob, JobKind, JobState
+from data.sales.delivery import DeliveryPart, DeliveryPartState
+from data.sales.order import Order
+from services.sales.delivery import DeliveryConfig
+from data.rate_limit import RateLimitBucket
+from services.sales.config import SalesConfig
+from data.sales.states import DeliveryState, FulfillmentState, PaymentState, ReservationState
+import services.sales.worker as worker
+from services.sales import admin
+from services.sales.worker import WorkerConfig, run_worker
 from data.ticket import Ticket
 from utils.file_lock import try_file_lock
-from utils.sales_mail import MailConfig
+from integrations.mail import MailConfig
 from utils.ticket_rendering import RenderLimits
-from utils.ticket_spool import SpoolConfig, store_spooled_png
+from services.sales.spool import SpoolConfig, store_spooled_png
 
 if TYPE_CHECKING:
     from flask import Flask
@@ -53,16 +54,16 @@ class WorkerCase:
 
 @pytest.fixture
 def worker_case(payment_case: PaymentCase, monkeypatch) -> WorkerCase:
-    import data.background_job as jobs
-    import data.order_delivery as delivery
-    import data.order_fulfillment as fulfillment
-    import data.payment_commands as payments
-    import data.public_catalog as catalogs
-    import data.sales_commands as sales
-    import utils.catalog_recovery as recovery
+    import data.sales.jobs as jobs
+    import services.sales.delivery as delivery
+    import services.sales.orders as fulfillment
+    import services.sales.payments as payments
+    import services.sales.catalog as catalogs
+    import services.sales.orders as sales
+    import services.sales.catalog as recovery
 
     case = WorkerCase(payment_case, payment_case.context.config)
-    for module in (worker, jobs, delivery, fulfillment, payments, catalogs, sales, recovery):
+    for module in (admin, worker, jobs, delivery, fulfillment, payments, catalogs, sales, recovery):
         monkeypatch.setattr(module, "get_datetime_utc", lambda: case.instant)
     monkeypatch.setattr(worker, "monotonic", lambda: case.elapsed)
     # Publish the initial reservation catalog before scenarios that isolate a
@@ -367,7 +368,7 @@ def test_repeated_authenticated_paid_status_preserves_issuance_backoff_and_exhau
 
 
 def test_paid_issuance_has_priority_over_another_ready_reconciliation(db_session: Session, worker_case: WorkerCase):
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.payments import reconcile_order_payment
 
     case = worker_case
     _start(case.payment)
@@ -406,7 +407,7 @@ def test_worker_stops_after_max_jobs_and_leaves_remaining_work_ready(db_session:
 def test_repeating_healthy_polls_cannot_starve_ready_catalog_and_mail(
     app: Flask, db_session: Session, tmp_path, monkeypatch, max_jobs: int,
 ):
-    import data.background_job as jobs
+    import data.sales.jobs as jobs
 
     instant = [NOW]
     calls: list[JobKind] = []
@@ -490,8 +491,8 @@ def test_spool_cleanup_runs_without_delivery_work_and_respects_its_batch_limit(
 def test_production_worker_rejects_testing_only_services(
     app: Flask, db_session: Session, worker_case: WorkerCase, renderer, monkeypatch, service: str,
 ):
-    from data.order_fulfillment import issue_order
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment
 
     case = worker_case
     _start(case.payment)
@@ -547,7 +548,7 @@ def test_explicit_cli_retry_requeues_work_without_changing_payment_facts(
     queued = _job(db_session, case)
     assert queued.state == JobState.ready and queued.attempts == 0 and queued.lastErrorCode is None
     assert queued.generation == generation + 1 and len(case.payment.gateway.status_calls) == 1
-    diagnostic = json.dumps(worker.list_jobs(problem_only=False))
+    diagnostic = json.dumps(admin.list_jobs(problem_only=False))
     assert case.payment.access_token not in diagnostic and "buyer@example.test" not in diagnostic
     db_session.rollback()
     order = Order.get(case.payment.order_id, db_sess=db_session)
@@ -559,7 +560,7 @@ def test_explicit_cli_retry_requeues_work_without_changing_payment_facts(
 def test_broken_maintenance_storage_does_not_block_already_confirmed_paid_issuance(
     app: Flask, db_session: Session, worker_case: WorkerCase, monkeypatch, unavailable_store: str,
 ):
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.payments import reconcile_order_payment
 
     case = worker_case
     case.sales = replace(case.sales, private_dir=case.sales.private_dir / "maintenance-failure")
@@ -616,7 +617,7 @@ def test_worker_removes_expired_rate_buckets_in_bounded_batches_and_keeps_live_r
 
 
 def test_worker_rate_cleanup_cannot_reopen_a_saturated_request_window(app: Flask, db_session: Session, worker_case: WorkerCase):
-    from utils.sales_rate_limit import SalesRateLimitError, check_sales_rate_limit
+    from services.sales.http import SalesRateLimitError, check_sales_rate_limit
 
     case = worker_case
     with app.test_request_context(environ_base={"REMOTE_ADDR": "198.51.100.22"}):

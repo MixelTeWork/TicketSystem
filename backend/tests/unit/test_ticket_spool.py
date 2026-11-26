@@ -7,8 +7,8 @@ import traceback
 
 import pytest
 
-from utils.ticket_spool import SpoolConfig, SpoolError, cleanup_spooled_png, delete_spooled_png, load_spooled_png, store_spooled_png
-import utils.ticket_spool as spool
+from services.sales.spool import SpoolConfig, SpoolError, cleanup_spooled_png, delete_spooled_png, load_spooled_png, store_spooled_png
+import services.sales.spool as spool
 
 NOW = datetime(2026, 11, 20, 10, 30)
 FINGERPRINT = "a" * 64

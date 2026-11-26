@@ -9,7 +9,7 @@ from sqlalchemy import JSON, Boolean, CheckConstraint, ForeignKey, Integer, Stri
 from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Mapped, Session, UOWTransaction, mapped_column
 
-from data._tables import Tables
+from data import Tables
 from data.event import Event
 from data.img import Image
 from data.user import User
@@ -115,8 +115,8 @@ class TicketType(SqlAlchemyBase, ObjMixin):
         """Stage an explicit category/day variant under the caller's Event lock."""
         event.require_for_update()
         db_sess = actor.db_sess
-        from data.catalog_state import queue_catalog_update
         from data.ticket_type_day import TicketTypeDay
+        from services.sales.catalog import queue_catalog_update
 
         offsets = TicketType.normalize_offsets(dayOffsets)
         TicketType.validate_quantity(quantity)
@@ -187,7 +187,7 @@ class TicketType(SqlAlchemyBase, ObjMixin):
         now: datetime | None = None,
     ) -> None:
         """Update future sales without changing already reserved order positions."""
-        from data.catalog_state import queue_catalog_update
+        from services.sales.catalog import queue_catalog_update
 
         event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=self.db_sess)
         if event is None:
@@ -229,7 +229,7 @@ class TicketType(SqlAlchemyBase, ObjMixin):
         Log.updated(self, actor, commit=False)
 
     def _on_delete(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
-        from data.catalog_state import queue_catalog_update
+        from services.sales.catalog import queue_catalog_update
 
         event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
         if event is None:
@@ -267,9 +267,9 @@ class TicketType(SqlAlchemyBase, ObjMixin):
     def _on_restore(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
         from sqlalchemy.orm.attributes import set_committed_value
 
-        from data.catalog_state import queue_catalog_update
         from data.ticket_category import TicketCategory
         from data.ticket_type_day import TicketTypeDay
+        from services.sales.catalog import queue_catalog_update
 
         event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
         if event is None:
@@ -341,8 +341,8 @@ class TicketType(SqlAlchemyBase, ObjMixin):
             raise PublicError("Флаг онлайн-продажи должен быть логическим значением")
         if not enabled:
             return
-        from data.sale import Sale
-        from data.sales_config import get_sales_config
+        from data.sales.sale import Sale
+        from services.sales.config import get_sales_config
 
         event.require_for_update()
         sale = Sale.query(for_update=True, db_sess=event.db_sess).filter_by(eventId=event.id).first()

@@ -5,7 +5,7 @@ from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint, 
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapped, Mapper, mapped_column
 
-from data._tables import Tables
+from data import Tables
 
 
 class RequestOperation(SqlAlchemyBase, IdMixin):

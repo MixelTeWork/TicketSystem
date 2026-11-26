@@ -10,7 +10,7 @@ from bafser import (
 )
 from flask import Blueprint, jsonify
 
-from data._operations import Operations
+from data import Operations
 from data.event import Event, EventData, EventListData, FullEventData
 from data.ticket import Ticket
 from data.user import User

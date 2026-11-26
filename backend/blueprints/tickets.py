@@ -3,13 +3,13 @@ import json
 from uuid import UUID
 
 from bafser import (
+    UD,
     Constants,
     JsonObj,
     JsonOpt,
     PublicError,
     RequestPolicy,
     TJson,
-    UD,
     doc_api,
     get_datetime_utc,
     get_json_values_from_req,
@@ -23,15 +23,15 @@ from flask import Blueprint, abort, jsonify
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from data._operations import Operations
-from data.capacity import get_capacity_counts
+from data import Operations
 from data.event import Event
 from data.request_operation import RequestOperation
 from data.ticket import Ticket, TicketData, TicketPageData, TicketPageJson, TicketStatsData
 from data.ticket_checkin import TicketCheckin
-from data.ticket_purchase import TicketPurchaseData, get_ticket_purchase
 from data.ticket_type import TicketType
 from data.user import User
+from services.sales.admin import TicketPurchaseData, get_ticket_purchase
+from services.sales.capacity import get_capacity_counts
 from utils import access_required_by_eventId
 from utils.dates import as_moscow
 

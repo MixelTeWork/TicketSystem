@@ -1,6 +1,6 @@
 from bafser import RolesBase
 
-from data._operations import Operations
+from data import Operations
 
 
 class Roles(RolesBase):

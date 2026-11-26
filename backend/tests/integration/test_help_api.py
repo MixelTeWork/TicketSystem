@@ -17,7 +17,7 @@ def test_help_requires_authentication(client, path):
 
 @pytest.mark.parametrize("role,organizer", [("manager", True), ("owner", True), ("clerk", False), ("usher", False)])
 def test_help_audiences_and_permissions(client, user_factory, login, role, organizer):
-    from data._roles import Roles
+    from data import Roles
 
     user_factory("reader", "Reader", getattr(Roles, role))
     login("reader")
@@ -41,7 +41,7 @@ def test_help_audiences_and_permissions(client, user_factory, login, role, organ
 
 def test_admin_and_combined_owner_role_have_full_help(client, logged_in_admin, user_factory, login, db_session):
     from bafser import UserRole
-    from data._roles import Roles
+    from data import Roles
     from data.help_content import repository
 
     assert len(client.get("/api/help").get_json()["articles"]) == len(repository().articles)
@@ -54,7 +54,7 @@ def test_admin_and_combined_owner_role_have_full_help(client, logged_in_admin, u
 
 
 def test_staff_cannot_read_or_search_organizer_material(client, user_factory, login):
-    from data._roles import Roles
+    from data import Roles
 
     user_factory("usher", "Usher", Roles.usher)
     login("usher")
@@ -73,7 +73,7 @@ def test_staff_cannot_read_or_search_organizer_material(client, user_factory, lo
 def test_article_permission_filter_uses_all_effective_permissions(client, user_factory, login, db_session, monkeypatch):
     from dataclasses import replace
     from bafser import UserRole
-    from data._roles import Roles
+    from data import Roles
     from data.help_content import repository
 
     repo = repository()
@@ -100,7 +100,7 @@ def test_search_normalizes_yo_case_and_ranks_titles(logged_in_admin):
 
 
 def test_protected_illustrations_and_path_boundaries(app, client, user_factory, login, tmp_path, monkeypatch):
-    from data._roles import Roles
+    from data import Roles
     from data.help_content import HELP_ROOT, HelpRepository
 
     content = tmp_path / "help"
@@ -126,7 +126,7 @@ def test_protected_illustrations_and_path_boundaries(app, client, user_factory, 
 
 
 def test_existing_user_notices_acknowledge_for_account_on_all_devices(app, client, user_factory, login, db_session):
-    from data._roles import Roles
+    from data import Roles
     from data.help_acknowledgement import HelpAcknowledgement
 
     user = user_factory("manager", "Manager", Roles.manager)
@@ -152,7 +152,7 @@ def test_existing_user_notices_acknowledge_for_account_on_all_devices(app, clien
 
 
 def test_new_users_skip_old_notices_but_receive_future_notices(client, user_factory, login, monkeypatch):
-    from data._roles import Roles
+    from data import Roles
     from data.help_content import repository
 
     user = user_factory("new", "New", Roles.manager)
@@ -200,7 +200,7 @@ def test_acknowledgements_reject_json_null(logged_in_admin):
 
 
 def test_acknowledgements_accept_the_maximum_list_size(client, user_factory, login, db_session):
-    from data._roles import Roles
+    from data import Roles
     from data.help_acknowledgement import HelpAcknowledgement
 
     user = user_factory("manager", "Manager", Roles.manager)
@@ -213,7 +213,7 @@ def test_acknowledgements_accept_the_maximum_list_size(client, user_factory, log
 
 
 def test_unknown_notice_batch_is_atomic(client, user_factory, login, db_session):
-    from data._roles import Roles
+    from data import Roles
     from data.help_acknowledgement import HelpAcknowledgement
 
     user = user_factory("manager", "Manager", Roles.manager)
@@ -228,7 +228,7 @@ def test_unknown_notice_batch_is_atomic(client, user_factory, login, db_session)
 
 
 def test_staff_cannot_acknowledge_organizer_notice(client, user_factory, login):
-    from data._roles import Roles
+    from data import Roles
 
     user_factory("staff", "Staff", Roles.clerk)
     login("staff")

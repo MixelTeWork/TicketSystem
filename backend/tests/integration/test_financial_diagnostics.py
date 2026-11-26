@@ -14,13 +14,13 @@ from test_sales_commands import NOW
 from test_sales_commands import sales_context as sales_context
 from test_sales_worker import worker_case as worker_case
 
-from data.background_job import BackgroundJob, JobKind, JobState
-from data.order import Order
-from data.order_fulfillment import IssueStatus, issue_order
-from data.payment_commands import ReconcileStatus, confirm_unpaid_closure, reconcile_order_payment, resolve_payment_review
-from data.payment_gateway import GatewayState, ObservationReason
-from data.sales_states import FulfillmentState, PaymentState, ReservationState
-from data.sales_worker import find_orders, inspect_order
+from data.sales.jobs import BackgroundJob, JobKind, JobState
+from data.sales.order import Order
+from services.sales.orders import IssueStatus, issue_order
+from services.sales.payments import ReconcileStatus, confirm_unpaid_closure, reconcile_order_payment, resolve_payment_review
+from services.sales.gateway import GatewayState, ObservationReason
+from data.sales.states import FulfillmentState, PaymentState, ReservationState
+from services.sales.admin import find_orders, inspect_order
 from data.ticket import Ticket
 
 
@@ -184,7 +184,7 @@ def test_job_duration_and_expired_lease_results_are_fenced(db_session):
 
 
 def test_worker_records_monotonic_execution_duration(db_session, worker_case, monkeypatch):
-    import data.sales_worker as worker
+    import services.sales.worker as worker
 
     case = worker_case
     _start(case.payment)
@@ -390,7 +390,7 @@ def test_post_commit_observation_error_reuses_original_status_reply(db_session, 
 
 @pytest.mark.parametrize("phase", ["after_commit", "after_transaction_end"])
 def test_transaction_adapter_does_not_claim_second_job_after_post_commit_error(db_session, monkeypatch, phase: str):
-    from data.sales_commands import retry_sales_transaction
+    from services.sales.orders import retry_sales_transaction
 
     for reference in (987, 988):
         BackgroundJob.enqueue(JobKind.publish_catalog, reference, now=NOW, db_sess=db_session)

@@ -8,25 +8,11 @@ from uuid import UUID
 
 from bafser import Constants, JsonObj, JsonParseError, PublicError
 
-from data.promo_code import normalize_promo_code
+from data.sales.promo import normalize_promo_code
 
 _HEX_SECRET = re.compile(r"[0-9a-f]{64}\Z")
 _EMAIL_LOCAL = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]{1,64}\Z")
 _DOMAIN_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
-
-
-def _invalid_input() -> PublicError:
-    # Parser exceptions may contain unknown attacker-controlled field names.
-    return PublicError("Некорректные данные заказа", code="invalid_order_input")
-
-
-def _text(value: str, maximum: int, *, required: bool = False) -> str:
-    if not isinstance(value, str):
-        raise _invalid_input()
-    normalized = unicodedata.normalize("NFC", value.strip())
-    if len(normalized) > maximum or required and not normalized or any(unicodedata.category(char).startswith("C") for char in normalized):
-        raise _invalid_input()
-    return normalized
 
 
 def normalize_buyer_email(value: str) -> str:
@@ -160,3 +146,17 @@ class OrderStatusData(TypedDict):
 
 class OrderData(QuoteData, OrderStatusData):
     pass
+
+
+def _invalid_input() -> PublicError:
+    # Parser exceptions may contain unknown attacker-controlled field names.
+    return PublicError("Некорректные данные заказа", code="invalid_order_input")
+
+
+def _text(value: str, maximum: int, *, required: bool = False) -> str:
+    if not isinstance(value, str):
+        raise _invalid_input()
+    normalized = unicodedata.normalize("NFC", value.strip())
+    if len(normalized) > maximum or required and not normalized or any(unicodedata.category(char).startswith("C") for char in normalized):
+        raise _invalid_input()
+    return normalized

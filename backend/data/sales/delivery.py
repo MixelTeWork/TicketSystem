@@ -11,7 +11,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.mutable import MutableList
 from sqlalchemy.orm import Mapped, Mapper, mapped_column
 
-from data._tables import Tables
+from data import Tables
 
 
 class DeliveryPartState(str, Enum):

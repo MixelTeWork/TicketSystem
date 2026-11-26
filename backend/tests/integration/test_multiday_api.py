@@ -220,7 +220,7 @@ def test_failure_after_ticket_flush_rolls_back_everything(multiday: MultidayCont
 
 @pytest.mark.parametrize("target", ["event_new", "event_update", "catalog", "ticket_new", "ticket_update", "staff_access"])
 def test_mutations_hide_unexpected_exception_text_and_metadata(multiday: MultidayContext, monkeypatch: pytest.MonkeyPatch, user_factory: UserFactory, admin: User, target: str):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.ticket import Ticket
     from data.user import User
@@ -418,7 +418,7 @@ def test_restore_image_rolls_back_with_next_catalog_error(multiday: MultidayCont
 
 
 def test_replay_authorization_and_manual_work_of_other_actor(multiday: MultidayContext, user_factory: UserFactory, db_session: Session):
-    from data._roles import Roles
+    from data import Roles
     from data.permission_access import PermissionAccess
     from data.user import User
 

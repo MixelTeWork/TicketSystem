@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from data.catalog_state import queue_catalog_update
+from services.sales.catalog import queue_catalog_update
 from data.event import Event
-from data.sale import Sale
-from data.sales_config import SalesConfig
+from data.sales.sale import Sale
+from services.sales.config import SalesConfig
 
 if TYPE_CHECKING:
     from flask import Flask
@@ -33,7 +33,7 @@ class PublicationContext:
 def publication_context(app: Flask, db_session: Session, admin: User, user_factory, tmp_path: Path, monkeypatch):
     from bafser import db_session as session_factory
 
-    from data._roles import Roles
+    from data import Roles
 
     seller = user_factory("publication-owner", "Seller", Roles.owner)
     event = Event.new(admin, "Transactional catalog", date(2026, 12, 1))
@@ -64,7 +64,7 @@ def publication_context(app: Flask, db_session: Session, admin: User, user_facto
             calls.append((sale_id, current.catalogVersion))
         return True
 
-    monkeypatch.setattr("data.public_catalog.publish_catalog", published)
+    monkeypatch.setattr("services.sales.catalog.publish_catalog", published)
     with app.app_context():
         yield PublicationContext(*identifiers, calls)
 
@@ -146,14 +146,14 @@ def test_nested_rollback_preserves_the_outer_publication_signal(db_session: Sess
 def test_publication_failure_leaves_successful_commit_and_durable_recovery_job(
     db_session: Session, publication_context: PublicationContext, monkeypatch, caplog,
 ):
-    from data.background_job import BackgroundJob, JobKind, JobState
+    from data.sales.jobs import BackgroundJob, JobKind, JobState
 
     context = publication_context
 
     def fail_publish(*args, **kwargs):
         raise OSError("disposable test output unavailable")
 
-    monkeypatch.setattr("data.public_catalog.publish_catalog", fail_publish)
+    monkeypatch.setattr("services.sales.catalog.publish_catalog", fail_publish)
     _touch(db_session, context)
     db_session.commit()
 

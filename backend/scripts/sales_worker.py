@@ -48,11 +48,11 @@ def main(argv: list[str] | None = None) -> int:
     # The production main config keeps AUTO_SETUP=False for ordinary imports.
     from bafser import PublicError
 
-    from data.order_delivery import retry_order_delivery
-    from data.payment_commands import confirm_unpaid_closure, reconcile_order_payment, resolve_payment_review
-    from data.sales_worker import WorkerConfig, find_orders, inspect_order, list_jobs, retry_job, run_worker
     from main import app
-    from utils.sales_gateway import get_sales_gateway
+    from services.sales.admin import find_orders, inspect_order, list_jobs, retry_job
+    from services.sales.delivery import retry_order_delivery
+    from services.sales.payments import confirm_unpaid_closure, get_sales_gateway, reconcile_order_payment, resolve_payment_review
+    from services.sales.worker import WorkerConfig, run_worker
 
     try:
         with app.app_context():

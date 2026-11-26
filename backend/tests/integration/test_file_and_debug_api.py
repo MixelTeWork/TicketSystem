@@ -273,7 +273,7 @@ def test_font_rejects_missing_fields_and_file(logged_in_admin: FlaskClient):
 def test_event_image_is_forbidden_without_access(
     logged_in_admin: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session
 ):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
 
     event = Event.new(
@@ -399,7 +399,7 @@ def test_frontend_error_rejects_oversized_payload_before_logging(client: FlaskCl
 
 
 def test_dashboard_uses_existing_debug_permission(client: FlaskClient, login: Login, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
 
     assert client.get("/api/dashboard").status_code == 401
     user_factory("dashboard-clerk", "Clerk", Roles.clerk)

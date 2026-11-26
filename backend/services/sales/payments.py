@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import TypedDict
+from typing import TypedDict, cast
 from uuid import UUID, uuid4
 
 from bafser import Log, PublicError, db_session, get_datetime_utc
@@ -14,13 +14,15 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from data.background_job import BackgroundJob, JobKind
-from data.catalog_state import queue_catalog_update
 from data.event import Event
-from data.order import Order
-from data.order_item import OrderItem
-from data.payment_attempt import PaymentAttempt
-from data.payment_gateway import (
+from data.sales.jobs import BackgroundJob, JobKind
+from data.sales.order import Order, OrderItem
+from data.sales.payment import PaymentAttempt
+from data.sales.sale import Sale
+from data.sales.states import FulfillmentState, PaymentState, ReservationState
+from services.sales.access import hash_order_access_token, matches_order_token
+from services.sales.catalog import queue_catalog_update
+from services.sales.gateway import (
     PAYMENT_URL_MAX_LENGTH,
     BasketItem,
     GatewayError,
@@ -35,9 +37,7 @@ from data.payment_gateway import (
     valid_bank_id,
     valid_merchant_id,
 )
-from data.sale import Sale
-from data.sales_commands import hash_order_access_token, retry_sales_transaction
-from data.sales_states import FulfillmentState, PaymentState, ReservationState
+from services.sales.orders import retry_sales_transaction
 from utils.dates import as_utc_naive
 
 
@@ -111,6 +111,263 @@ _RESOLVABLE_ATTENTION = frozenset(
 )
 
 
+def get_sales_gateway() -> PaymentGateway:
+    """Only deployment-owned code can supply a gateway; requests cannot choose it."""
+    gateway = current_app.extensions.get("sales_gateway")
+    if gateway is None or getattr(gateway, "testing_only", True) and not current_app.testing:
+        raise PublicError("Онлайн-оплата не настроена", code="payment_unavailable", status=503)
+    return cast(PaymentGateway, gateway)
+
+
+def start_order_payment(
+    order_ref: str,
+    access_token: str,
+    request_id: str,
+    *,
+    gateway: PaymentGateway,
+    now: datetime | None = None,
+) -> PaymentData:
+    """Commit one intent and one dispatch marker before any mutating bank request."""
+    token_hash = hash_order_access_token(access_token)
+    try:
+        if not isinstance(request_id, str) or str(UUID(request_id)) != request_id:
+            raise ValueError()
+    except (ValueError, AttributeError, TypeError):
+        raise PublicError("Некорректный ключ оплаты", code="invalid_payment_input") from None
+    profile = _profile(gateway)
+    merchant_id = uuid4().hex
+
+    def create(session: Session) -> int:
+        order, _event = _lock_order(session, order_ref=order_ref)
+        attempts = _attempts(order, session)
+        _authenticate(order, token_hash, _now(now))
+        if attempts:
+            if len(attempts) != 1 or attempts[0].startRequestId != request_id:
+                raise PublicError("Оплата заказа уже начата", code="payment_already_started", status=409)
+            BackgroundJob.enqueue(JobKind.reconcile_payment, order.id, now=_now(now), preserve_retry=True, db_sess=session)
+            return order.id
+        intent = _request(order, merchant_id, session)
+        instant = _now(now)
+        if order.reservationState != ReservationState.held or order.paidAt is not None or order.expiresAt <= instant:
+            raise PublicError("Срок бронирования истёк", code="order_expired", status=409)
+        gateway.validate_registration(intent)
+        session.add(
+            PaymentAttempt(
+                orderId=order.id,
+                number=1,
+                merchantOrderId=merchant_id,
+                expectedAmountKopecks=order.total * 100,
+                createdAt=instant.replace(microsecond=0),
+                startRequestId=request_id,
+                gatewayFingerprint=profile,
+            )
+        )
+        order.paymentState = PaymentState.registering
+        BackgroundJob.enqueue(JobKind.reconcile_payment, order.id, now=instant, db_sess=session)
+        return order.id
+
+    def recover(session: Session) -> int:
+        order, _event = _lock_order(session, order_ref=order_ref)
+        attempts = _attempts(order, session)
+        _authenticate(order, token_hash, _now(now))
+        if len(attempts) == 1 and attempts[0].startRequestId == request_id:
+            return order.id
+        raise PublicError("Повторите тот же запрос оплаты", code="payment_retry_required", status=503)
+
+    try:
+        try:
+            order_id = retry_sales_transaction(create)
+        except DBAPIError as error:
+            if not _recoverable_acknowledgement(error):
+                raise
+            order_id = retry_sales_transaction(recover)
+        _dispatch(order_id, gateway, now)
+    except GatewayError:
+        raise PublicError("Онлайн-оплата временно недоступна", code="payment_unavailable", status=503) from None
+    except DBAPIError as error:
+        if not _recoverable_acknowledgement(error):
+            raise
+        raise PublicError("Результат оплаты уточняется. Повторите тот же запрос", code="payment_retry_required", status=503) from None
+    return _read_view(order_id, token_hash, gateway, now)
+
+
+def reconcile_order_payment(order_id: int, *, gateway: PaymentGateway, now: datetime | None = None) -> ReconcileResult:
+    """Resolve the same bank operation and report facts separately from retry policy."""
+    if type(order_id) is not int or order_id < 1:
+        return ReconcileResult(ReconcileStatus.not_found)
+    profile = _profile(gateway)
+    try:
+        _dispatch(order_id, gateway, now)
+    except PublicError as error:
+        if error.status != 404:
+            raise
+        return ReconcileResult(ReconcileStatus.not_found)
+    except GatewayError as error:
+        _gateway_error(order_id, error.code, now)
+        return _reconciliation_result(order_id)
+
+    def lookup(session: Session) -> PaymentLookup | None:
+        order, _event = _lock_order(session, order_id=order_id)
+        attempts = _attempts(order, session)
+        if len(attempts) != 1:
+            return None
+        attempt = attempts[0]
+        if attempt.gatewayFingerprint != profile or attempt.startRequestId is None:
+            _attention(order, attempt, "payment_profile_changed", _now(now), session)
+            return None
+        if attempt.dispatchedAt is None:
+            return None
+        return _lookup(attempt)
+
+    request = retry_sales_transaction(lookup)
+    if request is None:
+        return _reconciliation_result(order_id)
+    try:
+        observation = gateway.status(request)
+    except GatewayError as error:
+        _gateway_error(order_id, error.code, now)
+        return _reconciliation_result(order_id)
+    _apply_observation(order_id, observation, gateway, now)
+    return _reconciliation_result(order_id)
+
+
+def confirm_unpaid_closure(
+    order_id: int,
+    *,
+    merchant_order_id: str,
+    operator: str,
+    evidence_type: str,
+    evidence_reference: str,
+    now: datetime | None = None,
+) -> ReconcileResult:
+    """Apply an operator's bank-confirmed closure; a timeout/not-found is not evidence.
+
+    The original merchant order must be permanently unpayable, including an
+    in-flight authorization. The operator records the bank's confirmation ID;
+    this command neither cancels a bank operation nor declares a payment paid.
+    """
+    if (
+        type(order_id) is not int
+        or order_id < 1
+        or not valid_merchant_id(merchant_order_id)
+        or evidence_type not in ("bank_closed", "registration_absent")
+        or any(
+            not isinstance(value, str) or not 1 <= len(value.strip()) <= maximum or not value.isprintable()
+            for value, maximum in ((operator, 128), (evidence_reference, 256))
+        )
+    ):
+        raise PublicError("Укажите оператора и подтверждение окончательного закрытия заказа банком", code="invalid_closure_evidence")
+
+    def close(session: Session) -> None:
+        order, event = _lock_order(session, order_id=order_id)
+        attempts = _attempts(order, session)
+        if len(attempts) != 1 or attempts[0].merchantOrderId != merchant_order_id:
+            raise PublicError("Платёжная попытка не соответствует подтверждению банка", code="closure_attempt_mismatch", status=409)
+        attempt = attempts[0]
+        if (
+            order.paidAt is not None
+            or order.issuedAt is not None
+            or attempt.paidAmountKopecks
+            or attempt.refundedAmountKopecks
+            or attempt.disputed
+            or evidence_type == "registration_absent"
+            and attempt.bankOrderId is not None
+        ):
+            raise PublicError("Денежные факты не позволяют снять бронь этой операцией", code="closure_financial_facts", status=409)
+        if order.reservationState == ReservationState.released and attempt.state == PaymentState.closed:
+            return
+        instant = _now(now)
+        if order.reservationState != ReservationState.held or order.expiresAt > instant:
+            raise PublicError("Можно закрыть только истёкшую удерживаемую бронь", code="closure_order_not_expired", status=409)
+        _release(
+            order,
+            attempt,
+            event,
+            "operator_bank_confirmation",
+            instant,
+            session,
+            evidence=(operator.strip(), evidence_type, evidence_reference.strip()),
+        )
+
+    retry_sales_transaction(close)
+    return _reconciliation_result(order_id)
+
+
+def resolve_payment_review(
+    order_id: int,
+    *,
+    merchant_order_id: str,
+    operator: str,
+    evidence_reference: str,
+    gateway: PaymentGateway,
+    now: datetime | None = None,
+) -> ReconcileResult:
+    """Explicitly resume only a repairable payment review after a fresh bank read."""
+    if (
+        type(order_id) is not int
+        or order_id < 1
+        or not valid_merchant_id(merchant_order_id)
+        or any(
+            not isinstance(value, str) or not 1 <= len(value.strip()) <= maximum or not value.isprintable()
+            for value, maximum in ((operator, 128), (evidence_reference, 256))
+        )
+    ):
+        raise PublicError("Укажите исходный номер платежа, оператора и основание проверки", code="invalid_review_evidence")
+    profile = _profile(gateway)
+
+    def prepare(session: Session) -> tuple[PaymentLookup, _ReviewConfirmation] | None:
+        order, _event = _lock_order(session, order_id=order_id)
+        attempts = _attempts(order, session)
+        if len(attempts) != 1 or attempts[0].merchantOrderId != merchant_order_id:
+            raise PublicError("Платёжная попытка не соответствует проверяемому заказу", code="review_attempt_mismatch", status=409)
+        attempt = attempts[0]
+        if order.attentionCode is None and order.paymentState == PaymentState.paid:
+            return None
+        if (
+            order.attentionCode not in _RESOLVABLE_ATTENTION
+            or attempt.gatewayFingerprint != profile
+            or attempt.dispatchedAt is None
+            or attempt.refundedAmountKopecks
+            or attempt.disputed
+            or order.reservationState == ReservationState.released
+        ):
+            raise PublicError("Этот случай нельзя разрешить повторным подтверждением оплаты", code="review_not_resolvable", status=409)
+        return _lookup(attempt), _ReviewConfirmation(
+            merchant_order_id,
+            attempt.id,
+            attempt.observationVersion,
+            order.attentionCode,
+            operator.strip(),
+            evidence_reference.strip(),
+        )
+
+    plan = retry_sales_transaction(prepare)
+    if plan is not None:
+        request, confirmation = plan
+        try:
+            observation = gateway.status(request)
+        except GatewayError as error:
+            _gateway_error(order_id, error.code, now)
+        else:
+            _apply_observation(order_id, observation, gateway, now, confirmation=confirmation)
+    return _reconciliation_result(order_id)
+
+
+def signal_payment(bank_order_id: str, *, now: datetime | None = None) -> bool:
+    """Persist an untrusted known-operation hint; never accept payment facts from it."""
+    if not valid_bank_id(bank_order_id):
+        return False
+
+    def signal(session: Session) -> bool:
+        order_id = session.execute(select(PaymentAttempt.orderId).where(PaymentAttempt.bankOrderId == bank_order_id)).scalar_one_or_none()
+        if order_id is None:
+            return False
+        BackgroundJob.enqueue(JobKind.reconcile_payment, order_id, now=_now(now), preserve_retry=True, db_sess=session)
+        return True
+
+    return retry_sales_transaction(signal)
+
+
 def _now(value: datetime | None) -> datetime:
     return as_utc_naive(value if value is not None else get_datetime_utc())
 
@@ -146,7 +403,7 @@ def _profile(gateway: PaymentGateway) -> bytes:
 
 
 def _authenticate(order: Order, token_hash: bytes, now: datetime) -> None:
-    if not hmac.compare_digest(order.accessTokenHash, token_hash) or order.accessExpiresAt <= now:
+    if not matches_order_token(order, token_hash) or order.accessExpiresAt <= now:
         raise _missing()
 
 
@@ -390,78 +647,6 @@ def _read_view(order_id: int, token_hash: bytes, gateway: PaymentGateway, now: d
         return _view(order, attempts[0] if len(attempts) == 1 else None, gateway, instant)
 
     return retry_sales_transaction(read)
-
-
-def start_order_payment(
-    order_ref: str,
-    access_token: str,
-    request_id: str,
-    *,
-    gateway: PaymentGateway,
-    now: datetime | None = None,
-) -> PaymentData:
-    """Commit one intent and one dispatch marker before any mutating bank request."""
-    token_hash = hash_order_access_token(access_token)
-    try:
-        if not isinstance(request_id, str) or str(UUID(request_id)) != request_id:
-            raise ValueError()
-    except (ValueError, AttributeError, TypeError):
-        raise PublicError("Некорректный ключ оплаты", code="invalid_payment_input") from None
-    profile = _profile(gateway)
-    merchant_id = uuid4().hex
-
-    def create(session: Session) -> int:
-        order, _event = _lock_order(session, order_ref=order_ref)
-        attempts = _attempts(order, session)
-        _authenticate(order, token_hash, _now(now))
-        if attempts:
-            if len(attempts) != 1 or attempts[0].startRequestId != request_id:
-                raise PublicError("Оплата заказа уже начата", code="payment_already_started", status=409)
-            BackgroundJob.enqueue(JobKind.reconcile_payment, order.id, now=_now(now), preserve_retry=True, db_sess=session)
-            return order.id
-        intent = _request(order, merchant_id, session)
-        instant = _now(now)
-        if order.reservationState != ReservationState.held or order.paidAt is not None or order.expiresAt <= instant:
-            raise PublicError("Срок бронирования истёк", code="order_expired", status=409)
-        gateway.validate_registration(intent)
-        session.add(
-            PaymentAttempt(
-                orderId=order.id,
-                number=1,
-                merchantOrderId=merchant_id,
-                expectedAmountKopecks=order.total * 100,
-                createdAt=instant.replace(microsecond=0),
-                startRequestId=request_id,
-                gatewayFingerprint=profile,
-            )
-        )
-        order.paymentState = PaymentState.registering
-        BackgroundJob.enqueue(JobKind.reconcile_payment, order.id, now=instant, db_sess=session)
-        return order.id
-
-    def recover(session: Session) -> int:
-        order, _event = _lock_order(session, order_ref=order_ref)
-        attempts = _attempts(order, session)
-        _authenticate(order, token_hash, _now(now))
-        if len(attempts) == 1 and attempts[0].startRequestId == request_id:
-            return order.id
-        raise PublicError("Повторите тот же запрос оплаты", code="payment_retry_required", status=503)
-
-    try:
-        try:
-            order_id = retry_sales_transaction(create)
-        except DBAPIError as error:
-            if not _recoverable_acknowledgement(error):
-                raise
-            order_id = retry_sales_transaction(recover)
-        _dispatch(order_id, gateway, now)
-    except GatewayError:
-        raise PublicError("Онлайн-оплата временно недоступна", code="payment_unavailable", status=503) from None
-    except DBAPIError as error:
-        if not _recoverable_acknowledgement(error):
-            raise
-        raise PublicError("Результат оплаты уточняется. Повторите тот же запрос", code="payment_retry_required", status=503) from None
-    return _read_view(order_id, token_hash, gateway, now)
 
 
 def _observation_valid(observation: PaymentObservation) -> bool:
@@ -724,180 +909,3 @@ def _reconciliation_result(order_id: int) -> ReconcileResult:
             order.fulfillmentState.value,
             order.attentionCode or (attempt.errorCode if attempt is not None else None),
         )
-
-
-def reconcile_order_payment(order_id: int, *, gateway: PaymentGateway, now: datetime | None = None) -> ReconcileResult:
-    """Resolve the same bank operation and report facts separately from retry policy."""
-    if type(order_id) is not int or order_id < 1:
-        return ReconcileResult(ReconcileStatus.not_found)
-    profile = _profile(gateway)
-    try:
-        _dispatch(order_id, gateway, now)
-    except PublicError as error:
-        if error.status != 404:
-            raise
-        return ReconcileResult(ReconcileStatus.not_found)
-    except GatewayError as error:
-        _gateway_error(order_id, error.code, now)
-        return _reconciliation_result(order_id)
-
-    def lookup(session: Session) -> PaymentLookup | None:
-        order, _event = _lock_order(session, order_id=order_id)
-        attempts = _attempts(order, session)
-        if len(attempts) != 1:
-            return None
-        attempt = attempts[0]
-        if attempt.gatewayFingerprint != profile or attempt.startRequestId is None:
-            _attention(order, attempt, "payment_profile_changed", _now(now), session)
-            return None
-        if attempt.dispatchedAt is None:
-            return None
-        return _lookup(attempt)
-
-    request = retry_sales_transaction(lookup)
-    if request is None:
-        return _reconciliation_result(order_id)
-    try:
-        observation = gateway.status(request)
-    except GatewayError as error:
-        _gateway_error(order_id, error.code, now)
-        return _reconciliation_result(order_id)
-    _apply_observation(order_id, observation, gateway, now)
-    return _reconciliation_result(order_id)
-
-
-def confirm_unpaid_closure(
-    order_id: int,
-    *,
-    merchant_order_id: str,
-    operator: str,
-    evidence_type: str,
-    evidence_reference: str,
-    now: datetime | None = None,
-) -> ReconcileResult:
-    """Apply an operator's bank-confirmed closure; a timeout/not-found is not evidence.
-
-    The original merchant order must be permanently unpayable, including an
-    in-flight authorization. The operator records the bank's confirmation ID;
-    this command neither cancels a bank operation nor declares a payment paid.
-    """
-    if (
-        type(order_id) is not int
-        or order_id < 1
-        or not valid_merchant_id(merchant_order_id)
-        or evidence_type not in ("bank_closed", "registration_absent")
-        or any(
-            not isinstance(value, str) or not 1 <= len(value.strip()) <= maximum or not value.isprintable()
-            for value, maximum in ((operator, 128), (evidence_reference, 256))
-        )
-    ):
-        raise PublicError("Укажите оператора и подтверждение окончательного закрытия заказа банком", code="invalid_closure_evidence")
-
-    def close(session: Session) -> None:
-        order, event = _lock_order(session, order_id=order_id)
-        attempts = _attempts(order, session)
-        if len(attempts) != 1 or attempts[0].merchantOrderId != merchant_order_id:
-            raise PublicError("Платёжная попытка не соответствует подтверждению банка", code="closure_attempt_mismatch", status=409)
-        attempt = attempts[0]
-        if (
-            order.paidAt is not None
-            or order.issuedAt is not None
-            or attempt.paidAmountKopecks
-            or attempt.refundedAmountKopecks
-            or attempt.disputed
-            or evidence_type == "registration_absent"
-            and attempt.bankOrderId is not None
-        ):
-            raise PublicError("Денежные факты не позволяют снять бронь этой операцией", code="closure_financial_facts", status=409)
-        if order.reservationState == ReservationState.released and attempt.state == PaymentState.closed:
-            return
-        instant = _now(now)
-        if order.reservationState != ReservationState.held or order.expiresAt > instant:
-            raise PublicError("Можно закрыть только истёкшую удерживаемую бронь", code="closure_order_not_expired", status=409)
-        _release(
-            order,
-            attempt,
-            event,
-            "operator_bank_confirmation",
-            instant,
-            session,
-            evidence=(operator.strip(), evidence_type, evidence_reference.strip()),
-        )
-
-    retry_sales_transaction(close)
-    return _reconciliation_result(order_id)
-
-
-def resolve_payment_review(
-    order_id: int,
-    *,
-    merchant_order_id: str,
-    operator: str,
-    evidence_reference: str,
-    gateway: PaymentGateway,
-    now: datetime | None = None,
-) -> ReconcileResult:
-    """Explicitly resume only a repairable payment review after a fresh bank read."""
-    if (
-        type(order_id) is not int
-        or order_id < 1
-        or not valid_merchant_id(merchant_order_id)
-        or any(
-            not isinstance(value, str) or not 1 <= len(value.strip()) <= maximum or not value.isprintable()
-            for value, maximum in ((operator, 128), (evidence_reference, 256))
-        )
-    ):
-        raise PublicError("Укажите исходный номер платежа, оператора и основание проверки", code="invalid_review_evidence")
-    profile = _profile(gateway)
-
-    def prepare(session: Session) -> tuple[PaymentLookup, _ReviewConfirmation] | None:
-        order, _event = _lock_order(session, order_id=order_id)
-        attempts = _attempts(order, session)
-        if len(attempts) != 1 or attempts[0].merchantOrderId != merchant_order_id:
-            raise PublicError("Платёжная попытка не соответствует проверяемому заказу", code="review_attempt_mismatch", status=409)
-        attempt = attempts[0]
-        if order.attentionCode is None and order.paymentState == PaymentState.paid:
-            return None
-        if (
-            order.attentionCode not in _RESOLVABLE_ATTENTION
-            or attempt.gatewayFingerprint != profile
-            or attempt.dispatchedAt is None
-            or attempt.refundedAmountKopecks
-            or attempt.disputed
-            or order.reservationState == ReservationState.released
-        ):
-            raise PublicError("Этот случай нельзя разрешить повторным подтверждением оплаты", code="review_not_resolvable", status=409)
-        return _lookup(attempt), _ReviewConfirmation(
-            merchant_order_id,
-            attempt.id,
-            attempt.observationVersion,
-            order.attentionCode,
-            operator.strip(),
-            evidence_reference.strip(),
-        )
-
-    plan = retry_sales_transaction(prepare)
-    if plan is not None:
-        request, confirmation = plan
-        try:
-            observation = gateway.status(request)
-        except GatewayError as error:
-            _gateway_error(order_id, error.code, now)
-        else:
-            _apply_observation(order_id, observation, gateway, now, confirmation=confirmation)
-    return _reconciliation_result(order_id)
-
-
-def signal_payment(bank_order_id: str, *, now: datetime | None = None) -> bool:
-    """Persist an untrusted known-operation hint; never accept payment facts from it."""
-    if not valid_bank_id(bank_order_id):
-        return False
-
-    def signal(session: Session) -> bool:
-        order_id = session.execute(select(PaymentAttempt.orderId).where(PaymentAttempt.bankOrderId == bank_order_id)).scalar_one_or_none()
-        if order_id is None:
-            return False
-        BackgroundJob.enqueue(JobKind.reconcile_payment, order_id, now=_now(now), preserve_retry=True, db_sess=session)
-        return True
-
-    return retry_sales_transaction(signal)

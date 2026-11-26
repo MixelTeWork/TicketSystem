@@ -28,10 +28,10 @@ def require_mysql(app: Flask):
 
 @pytest.fixture
 def sale_catalog(db_session: Session, admin: User, user_factory: UserFactory) -> tuple[int, int, int, int]:
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
-    from data.promo_code import PromoCode
-    from data.sale import Sale
+    from data.sales.promo import PromoCode
+    from data.sales.sale import Sale
 
     owner = user_factory("financial-owner", "Seller", Roles.owner)
     event = Event.new(admin, "Concurrent sales", date(2026, 12, 1))
@@ -47,11 +47,11 @@ def test_promo_usage_ignores_old_repeatable_read_snapshot(sale_catalog: tuple[in
     from bafser import PublicError, db_session
 
     from data.event import Event
-    from data.order import Order
-    from data.order_item import OrderItem
-    from data.payment_attempt import PaymentAttempt
-    from data.promo_code import PromoCode
-    from data.sales_states import PaymentState
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
+    from data.sales.payment import PaymentAttempt
+    from data.sales.promo import PromoCode
+    from data.sales.states import PaymentState
     from data.user import User
 
     event_id, type_id, sale_id, promo_id = sale_catalog
@@ -100,7 +100,7 @@ def test_concurrent_equivalent_promo_codes_have_one_permanent_claim(
     from bafser import PublicError, db_session as session_factory
 
     from data.event import Event
-    from data.promo_code import PromoCode, PromoCodeAlias, normalize_promo_code
+    from data.sales.promo import PromoCode, PromoCodeAlias, normalize_promo_code
     from data.user import User
 
     event_id, _, _, _ = sale_catalog
@@ -134,7 +134,7 @@ def test_usage_requires_refresh_of_stale_promo_limit(sale_catalog: tuple[int, in
     from bafser import ForUpdateRequiredError, db_session
 
     from data.event import Event
-    from data.promo_code import PromoCode
+    from data.sales.promo import PromoCode
     from data.user import User
 
     event_id, _, _, promo_id = sale_catalog

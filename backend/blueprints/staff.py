@@ -14,8 +14,7 @@ from bafser import (
 )
 from flask import Blueprint, jsonify
 
-from data._operations import Operations
-from data._roles import Roles
+from data import Operations, Roles
 from data.event import Event
 from data.user import StaffData, User, UserData, UserWithPasswordData
 from utils import access_required_by_eventId

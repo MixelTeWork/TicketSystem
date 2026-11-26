@@ -1,14 +1,20 @@
+"""Guest checkout input and independent rate counters before financial locks."""
+
 from __future__ import annotations
 
 import hashlib
 import hmac
 from datetime import datetime, timezone
+from typing import TypeVar
 
-from bafser import RateLimitError, db_session, get_datetime_utc
+from bafser import JsonObj, PublicError, RateLimitError, db_session, get_datetime_utc, get_json
 from flask import current_app, request
+from werkzeug.exceptions import BadRequest, UnsupportedMediaType
 
-from data.rate_limit_bucket import RateLimitBucket
+from data.rate_limit import RateLimitBucket
 from utils.dates import as_utc_naive
+
+_Input = TypeVar("_Input", bound=JsonObj)
 
 
 class SalesRateLimitError(RateLimitError):
@@ -37,3 +43,26 @@ def check_sales_rate_limit(scope: str, maximum: int, *, now: datetime | None = N
         session.commit()
     if count > maximum:
         raise SalesRateLimitError(60 - seconds % 60)
+
+
+def parse_sales_json(schema: type[_Input]) -> _Input:
+    """Use existing DTO validation without echoing submitted keys or private values."""
+    if not request.is_json:
+        raise UnsupportedMediaType()
+    try:
+        body, is_json = get_json(request)
+        if not is_json or not isinstance(body, dict):
+            raise ValueError("JSON object required")
+        value = schema.new(body)
+        if JsonObj.validate(value) is not None:
+            raise ValueError("Invalid sales DTO")
+        return value
+    except (BadRequest, ValueError, TypeError):
+        raise PublicError("Некорректные данные заказа", code="invalid_order_input") from None
+
+
+def get_order_bearer() -> str:
+    authorization = request.headers.get("Authorization", "")
+    if not authorization.startswith("Bearer ") or len(authorization) != 71:
+        raise PublicError("Заказ не найден", code="order_not_found", status=404)
+    return authorization[7:]

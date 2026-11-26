@@ -74,7 +74,7 @@ def test_protected_routes_reject_anonymous_clients(client: FlaskClient, method: 
 def test_role_boundaries(
     client: FlaskClient, login: Login, user_factory: UserFactory, role: str, login_name: str, allowed_path: str, forbidden_path: str
 ):
-    from data._roles import Roles
+    from data import Roles
 
     user_factory(login_name, login_name.title(), getattr(Roles, role))
     login(login_name)

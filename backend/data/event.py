@@ -8,7 +8,7 @@ from bafser import Constants, Log, ObjMixin, PublicError, SqlAlchemyBase, Trunca
 from sqlalchemy import Boolean, CheckConstraint, Date, Integer, orm, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from data._tables import Tables
+from data import Tables
 from data.event_day import EventDayData
 from data.permission_access import PermissionAccess
 from data.user import User, UserData
@@ -130,8 +130,8 @@ class Event(SqlAlchemyBase, ObjMixin):
         return variants
 
     def _on_delete(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
-        from data.capacity import require_no_active_holds
-        from data.catalog_state import queue_catalog_update
+        from services.sales.capacity import require_no_active_holds
+        from services.sales.catalog import queue_catalog_update
 
         Event.get(self.id, includeDeleted=True, for_update=True, db_sess=db_sess)
         require_no_active_holds(self)
@@ -146,7 +146,7 @@ class Event(SqlAlchemyBase, ObjMixin):
 
     def _on_restore(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
         """Restore live variants' images, clearing designs whose files are missing."""
-        from data.catalog_state import queue_catalog_update
+        from services.sales.catalog import queue_catalog_update
 
         Event.get(self.id, includeDeleted=True, for_update=True, db_sess=db_sess)
         for ticket_type in self._ticket_types_for_update(db_sess):
@@ -196,8 +196,8 @@ class Event(SqlAlchemyBase, ObjMixin):
         Event.validate_date(date)
         if not self.is_for_update:
             Event.get(self.id, includeDeleted=True, for_update=True, db_sess=self.db_sess)
-        from data.capacity import require_no_active_holds, require_no_paid_online_tickets
-        from data.catalog_state import queue_catalog_update
+        from services.sales.capacity import require_no_active_holds, require_no_paid_online_tickets
+        from services.sales.catalog import queue_catalog_update
 
         day_count = self.day_count if twoDays is None else (2 if twoDays else 1)
         end = Event.period_end(date, day_count)
@@ -253,8 +253,8 @@ class Event(SqlAlchemyBase, ObjMixin):
     @staticmethod
     def get_dicts(events: list[Event]) -> list[EventData]:
         """Read sales capability once for the list without caching it on models."""
-        from data.sale import Sale
-        from data.sales_config import get_sales_config
+        from data.sales.sale import Sale
+        from services.sales.config import get_sales_config
 
         if not events:
             return []

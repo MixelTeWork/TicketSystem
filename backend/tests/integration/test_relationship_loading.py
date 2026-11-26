@@ -219,7 +219,7 @@ def test_empty_ticket_page_does_not_load_an_auth_ticket(app: Flask, db_session: 
 
 
 def test_user_list_serializes_access_and_permissions_without_extra_queries(db_session: Session, admin: User, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.user import User
 
@@ -242,7 +242,7 @@ def test_user_list_serializes_access_and_permissions_without_extra_queries(db_se
 def test_full_event_list_batches_days_and_access(app: Flask, db_session: Session, admin: User, user_factory: UserFactory):
     from flask import g
 
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
 
     for index in range(6):

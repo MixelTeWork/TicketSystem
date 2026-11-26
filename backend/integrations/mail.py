@@ -36,29 +36,6 @@ class MailError(Exception):
         super().__init__(code)
 
 
-def _email_address(value: str) -> str:
-    if not isinstance(value, str) or len(value) > 254 or value.count("@") != 1 or any(unicodedata.category(char).startswith("C") for char in value):
-        raise ValueError("Invalid mail address")
-    local, domain = value.split("@")
-    if _EMAIL_LOCAL.fullmatch(local) is None or local.startswith(".") or local.endswith(".") or ".." in local:
-        raise ValueError("Invalid mail address")
-    try:
-        domain = domain.encode("idna").decode("ascii").lower()
-    except UnicodeError:
-        raise ValueError("Invalid mail address") from None
-    labels = domain.split(".")
-    if len(labels) < 2 or any(_DOMAIN_LABEL.fullmatch(label) is None for label in labels):
-        raise ValueError("Invalid mail address")
-    address = f"{local}@{domain}"
-    if len(address) > 254:
-        raise ValueError("Invalid mail address")
-    return address
-
-
-def _safe_text(value: str, maximum: int) -> bool:
-    return isinstance(value, str) and 1 <= len(value) <= maximum and not any(ord(char) < 32 or ord(char) == 127 for char in value)
-
-
 @dataclass(frozen=True)
 class MailConfig:
     sender_email: str = field(repr=False)
@@ -123,19 +100,6 @@ class MailTransport(Protocol):
     def send(self, message: bytes, recipient: str) -> None:
         """Return only after SMTP acceptance; errors carry safe delivery codes."""
         ...
-
-
-@lru_cache(maxsize=1)
-def _mail_templates() -> tuple[Template, Template]:
-    from jinja2 import Environment, FileSystemLoader, StrictUndefined
-
-    environment = Environment(
-        loader=FileSystemLoader(Path(__file__).resolve().parent.parent / "resources" / "mail"),
-        autoescape=False,
-        undefined=StrictUndefined,
-        keep_trailing_newline=True,
-    )
-    return environment.get_template("subject.txt"), environment.get_template("body.txt")
 
 
 def build_ticket_message(part: MailPartData, attachments: tuple[PngAttachment, ...], *, config: MailConfig) -> bytes:
@@ -279,3 +243,39 @@ class SMTPMailTransport:
                     connection.close()
                 except (smtplib.SMTPException, OSError):
                     pass
+
+
+def _email_address(value: str) -> str:
+    if not isinstance(value, str) or len(value) > 254 or value.count("@") != 1 or any(unicodedata.category(char).startswith("C") for char in value):
+        raise ValueError("Invalid mail address")
+    local, domain = value.split("@")
+    if _EMAIL_LOCAL.fullmatch(local) is None or local.startswith(".") or local.endswith(".") or ".." in local:
+        raise ValueError("Invalid mail address")
+    try:
+        domain = domain.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        raise ValueError("Invalid mail address") from None
+    labels = domain.split(".")
+    if len(labels) < 2 or any(_DOMAIN_LABEL.fullmatch(label) is None for label in labels):
+        raise ValueError("Invalid mail address")
+    address = f"{local}@{domain}"
+    if len(address) > 254:
+        raise ValueError("Invalid mail address")
+    return address
+
+
+def _safe_text(value: str, maximum: int) -> bool:
+    return isinstance(value, str) and 1 <= len(value) <= maximum and not any(ord(char) < 32 or ord(char) == 127 for char in value)
+
+
+@lru_cache(maxsize=1)
+def _mail_templates() -> tuple[Template, Template]:
+    from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+    environment = Environment(
+        loader=FileSystemLoader(Path(__file__).resolve().parent.parent / "resources" / "mail"),
+        autoescape=False,
+        undefined=StrictUndefined,
+        keep_trailing_newline=True,
+    )
+    return environment.get_template("subject.txt"), environment.get_template("body.txt")

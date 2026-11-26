@@ -7,7 +7,7 @@ from bafser import Log, ObjMixin, SqlAlchemyBase, TruncateString, UserBase, get_
 from sqlalchemy import ForeignKey, Integer, orm, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from data._tables import Tables
+from data import Tables
 from data.ticket_type import CatalogVariantData
 from data.user import User
 
@@ -41,7 +41,7 @@ class TicketCategory(SqlAlchemyBase, ObjMixin):
     @staticmethod
     def add(actor: User, event: Event, name: str, now: datetime) -> TicketCategory:
         event.require_for_update()
-        from data.catalog_state import queue_catalog_update
+        from services.sales.catalog import queue_catalog_update
 
         category = TicketCategory(eventId=event.id, name=name)
         actor.db_sess.add(category)
@@ -50,8 +50,8 @@ class TicketCategory(SqlAlchemyBase, ObjMixin):
         return category
 
     def update(self, actor: User, name: str, *, commit: bool = True, now: datetime | None = None) -> None:
-        from data.catalog_state import queue_catalog_update
         from data.event import Event
+        from services.sales.catalog import queue_catalog_update
 
         event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=self.db_sess)
         self.name = name
@@ -64,9 +64,9 @@ class TicketCategory(SqlAlchemyBase, ObjMixin):
     def _on_delete(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
         from sqlalchemy.orm.attributes import set_committed_value
 
-        from data.catalog_state import queue_catalog_update
         from data.event import Event
         from data.ticket_type import TicketType
+        from services.sales.catalog import queue_catalog_update
 
         event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
 
@@ -84,8 +84,8 @@ class TicketCategory(SqlAlchemyBase, ObjMixin):
         return True
 
     def _on_restore(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
-        from data.catalog_state import queue_catalog_update
         from data.event import Event
+        from services.sales.catalog import queue_catalog_update
 
         event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
         if event is None or event.deleted:

@@ -13,9 +13,9 @@ from factories import single_day_variant
 import pytest
 from sqlalchemy import select
 
-from data.sales_commands import quote_cart, reserve_order
-from data.sales_config import SalesConfig
-from data.sales_contracts import CartJson, OrderIntent
+from services.sales.orders import quote_cart, reserve_order
+from services.sales.config import SalesConfig
+from services.sales.contracts import CartJson, OrderIntent
 from sales_inputs import make_cart, make_visitor
 
 if TYPE_CHECKING:
@@ -46,10 +46,10 @@ class ConcurrentSale:
 
 @pytest.fixture
 def concurrent_sale(db_session: Session, admin: User, user_factory: UserFactory, tmp_path: Path) -> ConcurrentSale:
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
-    from data.promo_code import PromoCode
-    from data.sale import Sale
+    from data.sales.promo import PromoCode
+    from data.sales.sale import Sale
 
     seller = user_factory("concurrent-command-seller", "Seller", Roles.owner)
     event = Event.new(admin, "Concurrent reservations", date(2026, 12, 1))
@@ -78,8 +78,8 @@ def _intent(context: ConcurrentSale, *, promo: str = "") -> OrderIntent:
 
 
 def test_competing_last_place_reservations_have_one_winner(db_session: Session, concurrent_sale: ConcurrentSale):
-    from data.order import Order
-    from data.order_item import OrderItem
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
 
     context = concurrent_sale
     intents = (_intent(context), _intent(context))
@@ -101,8 +101,8 @@ def test_competing_last_place_reservations_have_one_winner(db_session: Session, 
 
 def test_competing_last_promo_use_requires_new_quote_for_loser(db_session: Session, concurrent_sale: ConcurrentSale):
     from data.event import Event
-    from data.order import Order
-    from data.order_item import OrderItem
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
     from data.ticket_type import TicketType
 
     context = concurrent_sale
@@ -130,8 +130,8 @@ def test_competing_last_promo_use_requires_new_quote_for_loser(db_session: Sessi
 
 
 def test_concurrent_same_intention_returns_one_order(db_session: Session, concurrent_sale: ConcurrentSale):
-    from data.order import Order
-    from data.order_item import OrderItem
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
 
     context = concurrent_sale
     intent = _intent(context)
@@ -153,7 +153,7 @@ def test_old_snapshot_cannot_hide_committed_hold_or_replay_positions(
     db_session: Session, concurrent_sale: ConcurrentSale, monkeypatch, replay: bool,
 ):
     from bafser import db_session as session_factory
-    from data.order_item import OrderItem
+    from data.sales.order import OrderItem
 
     context = concurrent_sale
     writer_intent = _intent(context)
@@ -195,11 +195,11 @@ def test_seller_who_scans_tickets_does_not_deadlock_public_capacity_reads(
     from sqlalchemy import event as sql_event
     from sqlalchemy.exc import OperationalError
 
-    from data._roles import Roles
-    from data.capacity import get_capacity_counts
+    from data import Roles
+    from services.sales.capacity import get_capacity_counts
     from data.event import Event
     from data.event_day import EventDay
-    from data.sales_commands import _locked_sale, _require_open
+    from services.sales.orders import _locked_sale, _require_open
     from data.ticket import Ticket
     from data.ticket_checkin import TicketCheckin
     from data.ticket_type import TicketType

@@ -3,9 +3,9 @@ from datetime import datetime
 from bafser import Constants, JsonObj, doc_api, protected_route, response_not_found
 from flask import Blueprint, jsonify
 
-from data._operations import Operations
+from data import Operations
 from data.event import Event
-from data.promo_code import PromoCode, PromoCodeData, PromoKind
+from data.sales.promo import PromoCode, PromoCodeData, PromoKind
 from data.user import User
 from utils import access_required_by_eventId
 

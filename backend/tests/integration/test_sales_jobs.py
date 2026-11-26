@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from data.background_job import BackgroundJob, JobKind, JobState
-from data.rate_limit_bucket import RateLimitBucket
+from data.sales.jobs import BackgroundJob, JobKind, JobState
+from data.rate_limit import RateLimitBucket
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session

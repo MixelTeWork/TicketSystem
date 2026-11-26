@@ -3,7 +3,7 @@ from typing import TypedDict
 from bafser import TJson, doc_api, get_json_values_from_req, protected_route, response_msg
 from flask import Blueprint, jsonify, request
 
-from data._operations import Operations
+from data import Operations
 from data.bug_report import BugReport, BugReportListData
 from data.user import User
 

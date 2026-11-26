@@ -2,7 +2,7 @@ from bafser import TJson, doc_api, get_json_values_from_req, jsonify_list, prote
 from flask import Blueprint
 from sqlalchemy import orm
 
-from data._operations import Operations
+from data import Operations
 from data.user import FullUserData, User
 
 bp = Blueprint("user", __name__)

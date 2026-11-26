@@ -29,7 +29,7 @@ def test_change_name_and_password_invalidates_existing_token(logged_in_admin: Fl
 
 @pytest.fixture
 def manager_and_event(db_session: Session, user_factory: UserFactory, login: Login):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
 
     manager = user_factory("manager", "Manager", Roles.manager)
@@ -72,7 +72,7 @@ def test_staff_full_lifecycle(manager_and_event: ManagerAndEvent, db_session: Se
 
 
 def test_staff_access_edit_preserves_unmanaged_grants(manager_and_event: ManagerAndEvent, user_factory: UserFactory, db_session: Session):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.user import User
 
@@ -102,7 +102,7 @@ def test_manager_cannot_modify_another_managers_staff(
     manager_and_event: ManagerAndEvent, user_factory: UserFactory
 ):
     client, manager, _ = manager_and_event
-    from data._roles import Roles
+    from data import Roles
 
     other_manager = user_factory("other-manager", "Other", Roles.manager)
     other_staff = user_factory(
@@ -121,7 +121,7 @@ def test_manager_cannot_modify_another_managers_staff(
 
 def test_duplicate_staff_login_is_rejected(manager_and_event: ManagerAndEvent, user_factory: UserFactory):
     client, manager, _ = manager_and_event
-    from data._roles import Roles
+    from data import Roles
 
     existing = user_factory("taken", "Existing", Roles.clerk, boss_id=manager.id)
     existing.delete(manager)
@@ -135,7 +135,7 @@ def test_duplicate_staff_login_is_rejected(manager_and_event: ManagerAndEvent, u
 
 
 def test_owner_can_create_list_and_delete_manager(client: FlaskClient, login: Login, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
 
     user_factory("owner", "Owner", Roles.owner)
     login("owner")
@@ -160,7 +160,7 @@ def test_manager_delete_rejects_protected_and_non_manager_accounts(
 ):
     from bafser import Log
 
-    from data._roles import Roles
+    from data import Roles
     from data.user import User
 
     if actor_role == "owner":
@@ -182,7 +182,7 @@ def test_manager_delete_rejects_protected_and_non_manager_accounts(
 
 
 def test_manager_delete_rejects_self_deletion(login: Login, user_factory: UserFactory, db_session: Session):
-    from data._roles import Roles
+    from data import Roles
     from data.user import User
 
     owner = user_factory("owner", "Owner", Roles.owner)
@@ -213,7 +213,7 @@ def test_staff_list_and_missing_member_errors(manager_and_event: ManagerAndEvent
 
 
 def test_manager_duplicate_login_and_missing_delete(client: FlaskClient, login: Login, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
 
     user_factory("owner", "Owner", Roles.owner)
     existing = user_factory("taken", "Existing", Roles.manager)
@@ -232,7 +232,7 @@ def test_manager_duplicate_login_and_missing_delete(client: FlaskClient, login: 
 
 
 def test_manager_requires_login(client: FlaskClient, login: Login, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
 
     user_factory("owner", "Owner", Roles.owner)
     login("owner")

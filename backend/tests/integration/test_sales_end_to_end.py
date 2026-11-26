@@ -22,20 +22,20 @@ from test_order_delivery import FakeMail
 from test_sales_commands import NOW, SalesContext
 from test_sales_commands import sales_context as sales_context
 
-from data.capacity import CapacityCounts, get_capacity_counts
-from data.delivery_part import DeliveryPart, DeliveryPartState
+from services.sales.capacity import CapacityCounts, get_capacity_counts
+from data.sales.delivery import DeliveryPart, DeliveryPartState
 from data.event import Event
-from data.order import Order
-from data.order_delivery import DeliveryConfig
-from data.order_item import OrderItem
-from data.payment_attempt import PaymentAttempt
-from data.sales_contracts import QuoteData
-from data.sales_states import DeliveryState, FulfillmentState, PaymentState, ReservationState
-from data.sales_worker import WorkerConfig, run_worker
+from data.sales.order import Order
+from services.sales.delivery import DeliveryConfig
+from data.sales.order import OrderItem
+from data.sales.payment import PaymentAttempt
+from services.sales.contracts import QuoteData
+from data.sales.states import DeliveryState, FulfillmentState, PaymentState, ReservationState
+from services.sales.worker import WorkerConfig, run_worker
 from data.ticket import Ticket
-from utils.sales_mail import MailConfig
+from integrations.mail import MailConfig
 from utils.ticket_rendering import RenderLimits
-from utils.ticket_spool import SpoolConfig
+from services.sales.spool import SpoolConfig
 
 if TYPE_CHECKING:
     from flask import Flask
@@ -107,15 +107,15 @@ class SalesFlowCase:
 def sales_flow_case(
     app: Flask, sales_context: SalesContext, monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[SalesFlowCase]:
-    import data.background_job as jobs
-    import data.order_delivery as delivery
-    import data.order_fulfillment as fulfillment
-    import data.payment_commands as payments
-    import data.public_catalog as catalogs
-    import data.sales_commands as sales
-    import data.sales_worker as worker
-    import utils.catalog_recovery as recovery
-    import utils.sales_rate_limit as rates
+    import data.sales.jobs as jobs
+    import services.sales.delivery as delivery
+    import services.sales.orders as fulfillment
+    import services.sales.payments as payments
+    import services.sales.catalog as catalogs
+    import services.sales.orders as sales
+    import services.sales.worker as worker
+    import services.sales.catalog as recovery
+    import services.sales.http as rates
 
     limits = RenderLimits()
     config = DeliveryConfig(

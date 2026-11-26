@@ -26,11 +26,6 @@ export interface PromoCodeData extends PromoCodeUpdate
 export const queryKeyPromoCodes = (eventId: ItemId) => ["promo_codes", String(eventId)];
 const url = (eventId: ItemId) => `/api/events/${eventId}/promo_codes`;
 
-export function parsePromoCode(data: PromoCodeData): PromoCodeData
-{
-	return data;
-}
-
 export function usePromoCodes(eventId: ItemId)
 {
 	const version = useSessionVersion();
@@ -38,11 +33,7 @@ export function usePromoCodes(eventId: ItemId)
 	const enabled = allowed && Number.isInteger(Number(eventId)) && Number(eventId) > 0;
 	const query = useQuery({
 		queryKey: [...queryKeyPromoCodes(eventId), version],
-		queryFn: async ({ signal }) =>
-		{
-			const data = await fetchJsonGet<PromoCodeData[]>(url(eventId), signal);
-			return data.map(parsePromoCode);
-		},
+		queryFn: ({ signal }) => fetchJsonGet<PromoCodeData[]>(url(eventId), signal),
 		enabled,
 		staleTime: 0,
 		gcTime: 5 * 60 * 1000,
@@ -52,12 +43,12 @@ export function usePromoCodes(eventId: ItemId)
 
 export function useMutationCreatePromoCode(eventId: ItemId, onSuccess?: () => void)
 {
-	const useCreate = stdMutation<PromoCodeInput, PromoCodeData, PromoCodeData>(url(eventId), client => queryInvalidate(client, queryKeyPromoCodes(eventId), false), undefined, parsePromoCode);
+	const useCreate = stdMutation<PromoCodeInput, PromoCodeData>(url(eventId), client => queryInvalidate(client, queryKeyPromoCodes(eventId), false));
 	return useCreate(onSuccess);
 }
 
 export function useMutationUpdatePromoCode(eventId: ItemId, promoId: ItemId, onSuccess?: () => void)
 {
-	const useUpdate = stdMutation<PromoCodeUpdate, PromoCodeData, PromoCodeData>(`${url(eventId)}/${promoId}`, client => queryInvalidate(client, queryKeyPromoCodes(eventId), false), undefined, parsePromoCode);
+	const useUpdate = stdMutation<PromoCodeUpdate, PromoCodeData>(`${url(eventId)}/${promoId}`, client => queryInvalidate(client, queryKeyPromoCodes(eventId), false));
 	return useUpdate(onSuccess);
 }

@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 def scanner_context(db_session: Session, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.ticket import Ticket
     from data.ticket_type import TicketType
@@ -37,7 +37,7 @@ def scanner_context(db_session: Session, user_factory: UserFactory):
 @pytest.mark.parametrize("role", ["admin", "manager", "clerk", "usher"])
 @pytest.mark.parametrize("scan_path", ["/api/check_ticket", "/api/issue_merch"])
 def test_all_roles_can_scan_only_assigned_events(scanner_context: ScannerContext, client: FlaskClient, login: Login, user_factory: UserFactory, admin: User, role: str, scan_path: str):
-    from data._roles import Roles
+    from data import Roles
 
     manager, _, event, _, ticket = scanner_context
     if role == "admin":
@@ -76,7 +76,7 @@ def test_all_roles_can_scan_only_assigned_events(scanner_context: ScannerContext
 def test_authenticated_user_without_scan_permission_is_rejected(client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session, method: str, path: str, body: JsonValue):
     from bafser import UserRole
 
-    from data._roles import Roles
+    from data import Roles
 
     user = user_factory("unprivileged", "Unprivileged", Roles.clerk)
     db_session.query(UserRole).filter_by(userId=user.id).delete()
@@ -89,7 +89,7 @@ def test_authenticated_user_without_scan_permission_is_rejected(client: FlaskCli
 
 @pytest.mark.parametrize("role", ["admin", "manager", "clerk", "usher"])
 def test_event_list_filters_inactive_events_without_page_permission(scanner_context: ScannerContext, client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session, role: str):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
 
     manager, _, active, _, _ = scanner_context
@@ -164,7 +164,7 @@ def test_revoked_assignment_blocks_existing_session(scanner_context: ScannerCont
 
 
 def test_foreign_ticket_details_are_hidden(scanner_context: ScannerContext, login: Login, db_session: Session, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.ticket import Ticket
     from data.ticket_type import TicketType
@@ -218,7 +218,7 @@ def test_usher_repeated_scan_keeps_original_actor_time_and_log(scanner_context: 
 
 @pytest.mark.parametrize("role", ["manager", "clerk"])
 def test_ticket_rendering_assets_remain_available_to_ticket_staff(client: FlaskClient, login: Login, user_factory: UserFactory, role: str):
-    from data._roles import Roles
+    from data import Roles
 
     user_factory("staff", "Staff", getattr(Roles, role))
     login("staff")
@@ -277,7 +277,7 @@ def test_manager_can_disable_and_reenable_scanning_without_resetting_checkin(sca
 
 
 def test_manager_creates_and_assigns_an_usher(client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.user import User
 
@@ -301,7 +301,7 @@ def test_manager_creates_and_assigns_an_usher(client: FlaskClient, login: Login,
 
 @pytest.mark.parametrize("role", ["admin", "manager", "owner", "unknown", 1, True, None, [], {}])
 def test_staff_creation_cannot_assign_privileged_or_invalid_roles(client: FlaskClient, login: Login, user_factory: UserFactory, role: JsonValue):
-    from data._roles import Roles
+    from data import Roles
 
     user_factory("manager", "Manager", Roles.manager)
     login("manager")

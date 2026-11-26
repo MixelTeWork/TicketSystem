@@ -25,7 +25,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapped, Mapper, Session, mapped_column
 from sqlalchemy.orm.attributes import set_committed_value
 
-from data._tables import Tables
+from data import Tables
 from data.event import Event
 from data.event_day import EventDay
 from data.ticket_checkin import TicketCheckin, TicketCheckinData
@@ -34,7 +34,7 @@ from data.user import User
 from utils.dates import moscow_day_utc
 
 if TYPE_CHECKING:
-    from data.order_item import OrderItem
+    from data.sales.order import OrderItem
 
 
 class OnlineTicketImmutableError(PublicError):
@@ -204,7 +204,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
             raise VariantUnavailableError("Разновидность недоступна для выдачи")
         now = get_datetime_utc()
         ticket = Ticket._stage_new(creator, ttype, event, personName, personLink, promocode, code, price, now=now, db_sess=db_sess)
-        from data.catalog_state import queue_catalog_update
+        from services.sales.catalog import queue_catalog_update
 
         queue_catalog_update(event, now=now)
         return ticket
@@ -524,7 +524,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         Log.updated(self, actor, now=now, commit=commit)
 
     def _on_restore(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
-        from data.catalog_state import queue_catalog_update
+        from services.sales.catalog import queue_catalog_update
 
         event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
         # TODO: validate variant quotas before exposing restoration through API.
@@ -534,7 +534,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         return True
 
     def _on_delete(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
-        from data.catalog_state import queue_catalog_update
+        from services.sales.catalog import queue_catalog_update
 
         event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
         if event is not None:
@@ -574,7 +574,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
 
         Log.updated(self, actor, now=now, commit=False)
         if event is not None:
-            from data.catalog_state import queue_catalog_update
+            from services.sales.catalog import queue_catalog_update
 
             queue_catalog_update(event, now=now)
 

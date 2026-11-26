@@ -37,7 +37,7 @@ def single_day_catalog(changes: list[dict[str, JsonValue]]):
 
 @pytest.fixture
 def manager_context(db_session: Session, user_factory: UserFactory, login: Login):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
 
     manager = user_factory("manager", "Manager", Roles.manager)
@@ -476,7 +476,7 @@ def test_ticket_type_batch_is_rolled_back_on_later_error(manager_context: Manage
 
 
 def test_event_access_is_enforced_even_when_role_allows_route(client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session, admin: User):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
 
     user_factory("manager", "Manager", Roles.manager)
@@ -540,7 +540,7 @@ def test_admin_can_list_full_events(logged_in_admin: FlaskClient):
 
 
 def test_admin_add_event_access_errors(logged_in_admin: FlaskClient, db_session: Session, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
 
     manager = user_factory("manager", "Manager", Roles.manager)
@@ -665,7 +665,7 @@ def test_ticket_update_and_delete_error_responses(manager_context: ManagerContex
 
 
 def test_ticket_operations_reject_event_without_access(client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session, admin: User):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.ticket import Ticket
     from data.ticket_type import TicketType
@@ -833,7 +833,7 @@ def test_ticket_type_detail_error_responses(manager_context: ManagerContext, cli
 
 
 def test_ticket_type_detail_rejects_missing_access(client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session, admin: User):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.ticket_type import TicketType
 

@@ -33,7 +33,7 @@ def test_promo_domain_rejects_expiry_without_staging_terms_alias_or_audit_change
     from bafser import Log, PublicError
 
     from data.event import Event
-    from data.promo_code import PromoCode, PromoCodeAlias
+    from data.sales.promo import PromoCode, PromoCodeAlias
 
     Event.get(expiry_event.id, for_update=True, db_sess=db_session)
     before_logs = db_session.query(Log).count()
@@ -73,7 +73,7 @@ def test_promo_domain_preserves_naive_utc_and_persists_whole_seconds(
     db_session: Session, admin: User, expiry_event: Event, expiry: datetime, normalized: datetime,
 ):
     from data.event import Event
-    from data.promo_code import PromoCode
+    from data.sales.promo import PromoCode
 
     Event.get(expiry_event.id, for_update=True, db_sess=db_session)
     promo = PromoCode.add(admin, expiry_event, "Original", "percent", 20, 4, expiry)

@@ -43,6 +43,53 @@ class PricingResult:
     quoteHash: str
 
 
+def summarize_prices(items: tuple[PricedItem, ...]) -> PricingResult:
+    """Summarize trusted priced positions, including immutable accepted order snapshots."""
+    total = sum(item.finalPrice for item in items)
+    discounted_count = sum(item.discountAmount > 0 for item in items)
+    return PricingResult(items, total, discounted_count, _quote_hash(items, total, discounted_count))
+
+
+def calculate_prices(
+    items: Iterable[PriceInput],
+    promo: DiscountTerms | None = None,
+    available_uses: int = 0,
+    *,
+    max_items: int = 20,
+) -> PricingResult:
+    """Price server-owned inputs without reserving uses or consulting mutable state.
+
+    Invalid inputs raise ValueError. Only positions with positive savings receive
+    terms and consume a use; unused availability is excluded from the quote hash.
+    """
+    _require_integer("max_items", max_items, minimum=1)
+    _require_integer("available_uses", available_uses, minimum=0)
+    if promo is not None:
+        _validate_promo(promo)
+    snapshot = _validate_items(items, max_items)
+
+    discounts = [0] * len(snapshot)
+    if promo is not None and available_uses:
+        potential = tuple(_discount_amount(item.basePrice, promo) for item in snapshot)
+        eligible = (index for index, amount in enumerate(potential) if amount > 0)
+        selected = sorted(eligible, key=lambda index: (-potential[index], index))[:available_uses]
+        for index in selected:
+            discounts[index] = potential[index]
+
+    priced_items = tuple(
+        PricedItem(
+            clientItemId=item.clientItemId,
+            typeId=item.typeId,
+            basePrice=item.basePrice,
+            discountAmount=discounts[index],
+            finalPrice=item.basePrice - discounts[index],
+            appliedPromo=promo if discounts[index] > 0 else None,
+        )
+        for index, item in enumerate(snapshot)
+    )
+    return summarize_prices(priced_items)
+
+
 def _require_integer(name: str, value: int, *, minimum: int, maximum: int | None = None) -> None:
     if type(value) is not int or value < minimum or maximum is not None and value > maximum:
         bounds = f"{minimum}..{maximum}" if maximum is not None else f">= {minimum}"
@@ -112,50 +159,3 @@ def _quote_hash(items: tuple[PricedItem, ...], total: int, discounted_count: int
     }
     canonical = json.dumps(facts, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def summarize_prices(items: tuple[PricedItem, ...]) -> PricingResult:
-    """Summarize trusted priced positions, including immutable accepted order snapshots."""
-    total = sum(item.finalPrice for item in items)
-    discounted_count = sum(item.discountAmount > 0 for item in items)
-    return PricingResult(items, total, discounted_count, _quote_hash(items, total, discounted_count))
-
-
-def calculate_prices(
-    items: Iterable[PriceInput],
-    promo: DiscountTerms | None = None,
-    available_uses: int = 0,
-    *,
-    max_items: int = 20,
-) -> PricingResult:
-    """Price server-owned inputs without reserving uses or consulting mutable state.
-
-    Invalid inputs raise ValueError. Only positions with positive savings receive
-    terms and consume a use; unused availability is excluded from the quote hash.
-    """
-    _require_integer("max_items", max_items, minimum=1)
-    _require_integer("available_uses", available_uses, minimum=0)
-    if promo is not None:
-        _validate_promo(promo)
-    snapshot = _validate_items(items, max_items)
-
-    discounts = [0] * len(snapshot)
-    if promo is not None and available_uses:
-        potential = tuple(_discount_amount(item.basePrice, promo) for item in snapshot)
-        eligible = (index for index, amount in enumerate(potential) if amount > 0)
-        selected = sorted(eligible, key=lambda index: (-potential[index], index))[:available_uses]
-        for index in selected:
-            discounts[index] = potential[index]
-
-    priced_items = tuple(
-        PricedItem(
-            clientItemId=item.clientItemId,
-            typeId=item.typeId,
-            basePrice=item.basePrice,
-            discountAmount=discounts[index],
-            finalPrice=item.basePrice - discounts[index],
-            appliedPromo=promo if discounts[index] > 0 else None,
-        )
-        for index, item in enumerate(snapshot)
-    )
-    return summarize_prices(priced_items)

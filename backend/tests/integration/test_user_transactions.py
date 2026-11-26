@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 def test_user_new_rolls_back_user_memberships_and_audit(db_session: Session, admin: User):
     from bafser import Log, UserRole
 
-    from data._roles import Roles
+    from data import Roles
     from data.user import User
 
     previous_log_count = db_session.query(Log).count()
@@ -42,7 +42,7 @@ def test_user_new_rolls_back_user_memberships_and_audit(db_session: Session, adm
 def test_user_new_default_commit_preserves_manual_author_and_manager(db_session: Session, admin: User):
     from bafser import Log
 
-    from data._roles import Roles
+    from data import Roles
     from data.user import User
 
     actor_id = admin.id

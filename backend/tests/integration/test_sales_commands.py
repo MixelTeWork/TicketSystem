@@ -13,9 +13,9 @@ from factories import single_day_variant
 import pytest
 from sqlalchemy.exc import DBAPIError, OperationalError
 
-from data.sales_commands import expire_order, get_order_status, quote_cart, reserve_order
-from data.sales_config import SalesConfig
-from data.sales_contracts import CartJson, OrderIntent
+from services.sales.orders import expire_order, get_order_status, quote_cart, reserve_order
+from services.sales.config import SalesConfig
+from services.sales.contracts import CartJson, OrderIntent
 from sales_inputs import make_cart, make_visitor
 
 if TYPE_CHECKING:
@@ -40,10 +40,10 @@ class SalesContext:
 
 @pytest.fixture
 def sales_context(db_session: Session, admin: User, user_factory: UserFactory, tmp_path: Path) -> SalesContext:
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
-    from data.promo_code import PromoCode
-    from data.sale import Sale
+    from data.sales.promo import PromoCode
+    from data.sales.sale import Sale
     from data.ticket_category import TicketCategory
     from data.ticket_type import TicketType
 
@@ -85,8 +85,8 @@ def _intent(context: SalesContext, cart: CartJson) -> OrderIntent:
 def test_manager_seller_does_not_need_the_system_owner_role(db_session, sales_context):
     from bafser import UserRole
 
-    from data._roles import Roles
-    from data.sale import Sale
+    from data import Roles
+    from data.sales.sale import Sale
 
     seller_id = Sale.get(sales_context.sale_id, db_sess=db_session).sellerId
     db_session.query(UserRole).filter_by(userId=seller_id, roleId=Roles.owner).delete()
@@ -101,9 +101,9 @@ def test_manager_seller_does_not_need_the_system_owner_role(db_session, sales_co
 
 
 def test_reserve_mixed_cart_persists_one_complete_intent_and_recovery_jobs(db_session: Session, sales_context: SalesContext):
-    from data.background_job import BackgroundJob, JobKind
-    from data.order import Order
-    from data.order_item import OrderItem
+    from data.sales.jobs import BackgroundJob, JobKind
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
     from data.ticket import Ticket
 
     context = sales_context
@@ -130,7 +130,7 @@ def test_reserve_mixed_cart_persists_one_complete_intent_and_recovery_jobs(db_se
 
 
 def test_expiry_audits_transition_once_without_duplicate_order_history(db_session: Session, sales_context: SalesContext):
-    from data.order import Order
+    from data.sales.order import Order
 
     context = sales_context
     intent = _intent(context, _cart(context, promo="ДРУГ-20"))
@@ -163,8 +163,8 @@ def test_expiry_audits_transition_once_without_duplicate_order_history(db_sessio
 
 def test_replay_keeps_quote_and_deadline_after_price_stock_and_sale_changes(db_session: Session, sales_context: SalesContext):
     from data.event import Event
-    from data.order import Order
-    from data.sale import Sale
+    from data.sales.order import Order
+    from data.sales.sale import Sale
     from data.ticket_type import TicketType
 
     context = sales_context
@@ -184,7 +184,7 @@ def test_replay_keeps_quote_and_deadline_after_price_stock_and_sale_changes(db_s
 
 @pytest.mark.parametrize("change", ["buyer", "visitor", "link", "quote", "promo"])
 def test_same_key_rejects_changed_intention(db_session: Session, sales_context: SalesContext, change: str):
-    from data.order import Order
+    from data.sales.order import Order
 
     context = sales_context
     intent = _intent(context, _cart(context))
@@ -231,8 +231,8 @@ def test_guest_secret_and_access_expiry_protect_status_and_replay(sales_context:
 
 
 def test_changed_partial_discount_requires_confirmation_without_reserving(db_session: Session, sales_context: SalesContext):
-    from data.order import Order
-    from data.order_item import OrderItem
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
 
     context = sales_context
     cart = _cart(context, type_ids=(context.type_ids[0], context.type_ids[1]), promo="ДРУГ-20")
@@ -253,8 +253,8 @@ def test_changed_partial_discount_requires_confirmation_without_reserving(db_ses
 @pytest.mark.parametrize("invalid", ["foreign", "disabled", "zero_price", "stock", "duplicate", "too_many"])
 def test_invalid_cart_is_atomic(db_session: Session, sales_context: SalesContext, invalid: str):
     from data.event import Event
-    from data.order import Order
-    from data.order_item import OrderItem
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
     from data.ticket_type import TicketType
 
     context = sales_context
@@ -285,7 +285,7 @@ def test_invalid_cart_is_atomic(db_session: Session, sales_context: SalesContext
 
 def test_twenty_positions_and_fixed_discount_floor_are_supported(db_session: Session, sales_context: SalesContext):
     from data.event import Event
-    from data.promo_code import PromoCode
+    from data.sales.promo import PromoCode
 
     context = sales_context
     Event.get(context.event_id, for_update=True, db_sess=db_session)
@@ -299,10 +299,10 @@ def test_twenty_positions_and_fixed_discount_floor_are_supported(db_session: Ses
 
 
 def test_unstarted_expiry_releases_capacity_and_promo_once(db_session: Session, sales_context: SalesContext):
-    from data.capacity import get_capacity_counts
+    from services.sales.capacity import get_capacity_counts
     from data.event import Event
-    from data.order import Order
-    from data.promo_code import PromoCode
+    from data.sales.order import Order
+    from data.sales.promo import PromoCode
 
     context = sales_context
     intent = _intent(context, _cart(context, promo="ДРУГ-20"))
@@ -320,8 +320,8 @@ def test_unstarted_expiry_releases_capacity_and_promo_once(db_session: Session, 
 
 
 def test_failed_expiry_rolls_back_state_and_audit_together(db_session: Session, sales_context: SalesContext, monkeypatch):
-    import data.sales_commands as commands
-    from data.order import Order
+    import services.sales.orders as commands
+    from data.sales.order import Order
 
     context = sales_context
     reserve_order(context.sale_key, _intent(context, _cart(context)), config=context.config, now=NOW)
@@ -349,7 +349,7 @@ def test_expiry_retry_after_unknown_commit_does_not_duplicate_audit(
     db_session: Session, sales_context: SalesContext, monkeypatch, committed: bool,
 ):
     from bafser import db_session as session_factory
-    from data.order import Order
+    from data.sales.order import Order
 
     context = sales_context
     reserve_order(context.sale_key, _intent(context, _cart(context)), config=context.config, now=NOW)
@@ -391,11 +391,11 @@ def test_expiry_retry_after_unknown_commit_does_not_duplicate_audit(
 def test_expiry_never_releases_a_started_payment_by_clock_alone(
     db_session: Session, sales_context: SalesContext, attempt_state: str,
 ):
-    from data.background_job import BackgroundJob, JobKind
+    from data.sales.jobs import BackgroundJob, JobKind
     from data.event import Event
-    from data.order import Order
-    from data.payment_attempt import PaymentAttempt
-    from data.sales_states import PaymentState
+    from data.sales.order import Order
+    from data.sales.payment import PaymentAttempt
+    from data.sales.states import PaymentState
 
     context = sales_context
     intent = _intent(context, _cart(context))
@@ -417,7 +417,7 @@ def test_expiry_never_releases_a_started_payment_by_clock_alone(
 
 def test_unknown_commit_recovers_same_order_without_duplicate(db_session: Session, sales_context: SalesContext, monkeypatch):
     from bafser import db_session as session_factory
-    from data.order import Order
+    from data.sales.order import Order
 
     context = sales_context
     intent = _intent(context, _cart(context))
@@ -446,7 +446,7 @@ def test_unknown_commit_recovers_same_order_without_duplicate(db_session: Sessio
 
 def test_unconfirmed_failed_commit_requests_same_intention_retry(db_session: Session, sales_context: SalesContext, monkeypatch):
     from bafser import db_session as session_factory
-    from data.order import Order
+    from data.sales.order import Order
 
     context = sales_context
     intent = _intent(context, _cart(context))
@@ -481,8 +481,8 @@ def test_retryable_database_conflict_rolls_back_complete_intention(
     db_session: Session, sales_context: SalesContext, monkeypatch, error_code: int,
 ):
     from bafser import db_session as session_factory
-    from data.order import Order
-    from data.order_item import OrderItem
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
 
     context = sales_context
     intent = _intent(context, _cart(context))
@@ -509,8 +509,8 @@ def test_retryable_database_conflict_rolls_back_complete_intention(
 
 def test_administrator_can_stop_new_sales_without_revoking_hold(db_session: Session, admin: User, sales_context: SalesContext):
     from data.event import Event
-    from data.order import Order
-    from data.sale import Sale
+    from data.sales.order import Order
+    from data.sales.sale import Sale
 
     context = sales_context
     intent = _intent(context, _cart(context))
@@ -530,7 +530,7 @@ def test_administrator_can_stop_new_sales_without_revoking_hold(db_session: Sess
 
 
 def test_first_order_response_matches_replay_at_fractional_database_time(db_session: Session, sales_context: SalesContext):
-    from data.order import Order
+    from data.sales.order import Order
 
     context = sales_context
     intent = _intent(context, _cart(context))
@@ -546,8 +546,8 @@ def test_first_order_response_matches_replay_at_fractional_database_time(db_sess
 def test_reservation_deadline_starts_after_blocking_capacity_reads(
     db_session: Session, sales_context: SalesContext, monkeypatch, explicit_now: bool,
 ):
-    import data.sales_commands as commands
-    from data.order import Order
+    import services.sales.orders as commands
+    from data.sales.order import Order
 
     context = sales_context
     intent = _intent(context, _cart(context))
@@ -579,10 +579,10 @@ def test_reservation_deadline_starts_after_blocking_capacity_reads(
 def test_promo_expiry_is_checked_after_usage_read_finishes(
     db_session: Session, sales_context: SalesContext, monkeypatch, operation: str,
 ):
-    import data.sales_commands as commands
+    import services.sales.orders as commands
     from data.event import Event
-    from data.order import Order
-    from data.promo_code import PromoCode
+    from data.sales.order import Order
+    from data.sales.promo import PromoCode
 
     context = sales_context
     Event.get(context.event_id, for_update=True, db_sess=db_session)
@@ -625,10 +625,10 @@ def test_retry_rechecks_clock_instead_of_reusing_first_attempt_time(
     db_session: Session, sales_context: SalesContext, monkeypatch, with_promo: bool,
 ):
     from bafser import db_session as session_factory
-    import data.sales_commands as commands
+    import services.sales.orders as commands
     from data.event import Event
-    from data.order import Order
-    from data.promo_code import PromoCode
+    from data.sales.order import Order
+    from data.sales.promo import PromoCode
 
     context = sales_context
     if with_promo:
@@ -667,7 +667,7 @@ def test_retry_rechecks_clock_instead_of_reusing_first_attempt_time(
 
 
 def test_replay_does_not_extend_deadline_and_checks_access_after_wait(sales_context: SalesContext, monkeypatch):
-    import data.sales_commands as commands
+    import services.sales.orders as commands
 
     context = sales_context
     intent = _intent(context, _cart(context))
@@ -691,7 +691,7 @@ def test_replay_does_not_extend_deadline_and_checks_access_after_wait(sales_cont
 
 def test_status_checks_access_expiry_after_database_lookup(db_session: Session, sales_context: SalesContext, monkeypatch):
     from sqlalchemy import event as sql_event
-    import data.sales_commands as commands
+    import services.sales.orders as commands
 
     context = sales_context
     intent = _intent(context, _cart(context))
@@ -714,7 +714,7 @@ def test_status_checks_access_expiry_after_database_lookup(db_session: Session, 
 
 
 def test_lowered_cart_limit_preserves_replay_and_guards_new_intentions(db_session: Session, sales_context: SalesContext):
-    from data.order import Order
+    from data.sales.order import Order
 
     context = sales_context
     intent = _intent(context, _cart(context, type_ids=context.type_ids))

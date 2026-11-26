@@ -8,7 +8,7 @@ from sqlalchemy import DateTime, ForeignKey, Integer, String, orm
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from werkzeug.datastructures import FileStorage
 
-from data._tables import Tables
+from data import Tables
 from data.user import User
 from utils.ticket_rendering import RenderError, RenderLimits, validate_font_bytes
 

@@ -1,4 +1,4 @@
-import { useTicketPurchase } from "../../api/ticketPurchases";
+import { useTicketPurchase } from "../../api/tickets";
 import displayError from "../../utils/displayError";
 import Spinner from "../Spinner";
 import styles from "./styles.module.css";

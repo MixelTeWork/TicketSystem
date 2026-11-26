@@ -13,14 +13,14 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 from test_sales_commands import NOW, SalesContext, _cart, _intent
 from test_sales_commands import sales_context as sales_context
 
-from data.payment_gateway import GatewayState
-from data.sales_commands import expire_order, reserve_order
+from services.sales.gateway import GatewayState
+from services.sales.orders import expire_order, reserve_order
 
 if TYPE_CHECKING:
     from flask import Flask
     from sqlalchemy.orm import Session
 
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.payment import PaymentAttempt
 
 
 @dataclass(frozen=True)
@@ -36,8 +36,8 @@ class PaymentCase:
 
 @pytest.fixture
 def payment_case(app: Flask, db_session: Session, sales_context: SalesContext, monkeypatch):
-    from data.order import Order
-    import data.payment_commands as commands
+    from data.sales.order import Order
+    import services.sales.payments as commands
 
     context = sales_context
     intent = _intent(context, _cart(context, type_ids=context.type_ids, promo="ДРУГ-20"))
@@ -53,20 +53,20 @@ def payment_case(app: Flask, db_session: Session, sales_context: SalesContext, m
 
 
 def _start(case: PaymentCase, *, request_id: str | None = None, now=NOW):
-    from data.payment_commands import start_order_payment
+    from services.sales.payments import start_order_payment
 
     return start_order_payment(case.order_ref, case.access_token, request_id or case.request_id, gateway=case.gateway, now=now)
 
 
 def _attempt(session: Session, case: PaymentCase) -> PaymentAttempt:
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.payment import PaymentAttempt
 
     session.rollback()
     return PaymentAttempt.query(db_sess=session).filter_by(orderId=case.order_id).one()
 
 
 def _order(session: Session, case: PaymentCase):
-    from data.order import Order
+    from data.sales.order import Order
 
     session.rollback()
     return Order.get(case.order_id, db_sess=session)
@@ -76,9 +76,9 @@ def _order(session: Session, case: PaymentCase):
 def test_bank_basket_normalizes_existing_variant_name_without_changing_snapshot(
     app: Flask, db_session: Session, admin, sales_context: SalesContext, control: str,
 ):
-    from data.order import Order
-    from data.order_item import OrderItem
-    from data.payment_commands import start_order_payment
+    from data.sales.order import Order
+    from data.sales.order import OrderItem
+    from services.sales.payments import start_order_payment
     from data.ticket_type import TicketType
 
     context = sales_context
@@ -105,8 +105,8 @@ def test_manual_payment_recovery_audit_is_atomic_and_does_not_log_repeated_pendi
     db_session: Session, payment_case: PaymentCase, monkeypatch, fail_after_audit: bool,
 ):
     from bafser import Log
-    from data.order import Order
-    import data.payment_commands as commands
+    from data.sales.order import Order
+    import services.sales.payments as commands
 
     case = payment_case
     _start(case)
@@ -147,7 +147,7 @@ def test_manual_payment_recovery_audit_is_atomic_and_does_not_log_repeated_pendi
 
 def _intercept_payment_commit(monkeypatch, field: str, failure, *, predicate=None):
     from bafser import db_session as session_factory
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.payment import PaymentAttempt
 
     real_factory = session_factory.create_session
     state = {"injected": False}
@@ -186,7 +186,7 @@ def _intercept_payment_commit(monkeypatch, field: str, failure, *, predicate=Non
 
 
 def test_payment_start_commits_one_intent_and_immutable_bank_basket(db_session: Session, payment_case: PaymentCase):
-    from data.order_item import OrderItem
+    from data.sales.order import OrderItem
     from data.ticket import Ticket
 
     case = payment_case
@@ -235,7 +235,7 @@ def test_oversized_bank_url_is_rejected_before_storage_even_if_gateway_accepts_i
 
 def test_payment_intent_and_dispatch_are_visible_before_bank_io(db_session: Session, payment_case: PaymentCase):
     from bafser import db_session as session_factory
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.payment import PaymentAttempt
 
     case = payment_case
     seen = []
@@ -251,7 +251,7 @@ def test_payment_intent_and_dispatch_are_visible_before_bank_io(db_session: Sess
 
 
 def test_another_payment_key_cannot_register_a_second_bank_order(db_session: Session, payment_case: PaymentCase):
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.payment import PaymentAttempt
 
     case = payment_case
     _start(case)
@@ -266,9 +266,9 @@ def test_another_payment_key_cannot_register_a_second_bank_order(db_session: Ses
 def test_duplicate_bank_identity_marks_only_the_second_order_for_manual_review(
     db_session: Session, payment_case: PaymentCase, monkeypatch,
 ):
-    from data.order import Order
-    from data.payment_attempt import PaymentAttempt
-    from data.payment_commands import start_order_payment
+    from data.sales.order import Order
+    from data.sales.payment import PaymentAttempt
+    from services.sales.payments import start_order_payment
     from data.ticket import Ticket
 
     case = payment_case
@@ -307,7 +307,7 @@ def test_duplicate_bank_identity_marks_only_the_second_order_for_manual_review(
 
 @pytest.mark.parametrize("wrong", ["token", "reference"])
 def test_payment_start_requires_the_order_secret(payment_case: PaymentCase, wrong: str):
-    from data.payment_commands import start_order_payment
+    from services.sales.payments import start_order_payment
 
     case = payment_case
     with pytest.raises(PublicError) as error:
@@ -321,7 +321,7 @@ def test_payment_start_requires_the_order_secret(payment_case: PaymentCase, wron
 
 
 def test_local_validation_does_not_commit_an_unusable_payment_intent(db_session: Session, payment_case: PaymentCase):
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.payment import PaymentAttempt
 
     case = payment_case
     case.gateway.registration_enabled = False
@@ -335,7 +335,7 @@ def test_local_validation_does_not_commit_an_unusable_payment_intent(db_session:
 
 
 def test_expired_unstarted_order_cannot_start_payment(db_session: Session, payment_case: PaymentCase):
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.payment import PaymentAttempt
 
     case = payment_case
     with pytest.raises(PublicError) as error:
@@ -364,7 +364,7 @@ def test_expired_payment_replay_hides_link_without_registering_or_releasing_star
 
 
 def test_dispatch_rechecks_deadline_after_blocking_item_read(db_session: Session, payment_case: PaymentCase, monkeypatch):
-    import data.payment_commands as commands
+    import services.sales.payments as commands
 
     case = payment_case
     clock = {"now": NOW + timedelta(minutes=19)}
@@ -392,7 +392,7 @@ def test_dispatch_rechecks_deadline_after_blocking_item_read(db_session: Session
 def test_unknown_registration_holds_places_and_never_registers_again(
     db_session: Session, payment_case: PaymentCase, lost_after_store: bool,
 ):
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.payments import reconcile_order_payment
 
     case = payment_case
     if lost_after_store:
@@ -418,9 +418,9 @@ def test_unknown_registration_holds_places_and_never_registers_again(
 
 
 def test_verified_payment_queues_one_atomic_ticket_issue(db_session: Session, payment_case: PaymentCase):
-    from data.background_job import BackgroundJob, JobKind
-    from data.order_fulfillment import issue_order
-    from data.payment_commands import reconcile_order_payment
+    from data.sales.jobs import BackgroundJob, JobKind
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment
     from data.ticket import Ticket
 
     case = payment_case
@@ -444,8 +444,8 @@ def test_verified_payment_queues_one_atomic_ticket_issue(db_session: Session, pa
 
 
 def test_duplicate_notifications_only_signal_a_known_payment(db_session: Session, payment_case: PaymentCase):
-    from data.background_job import BackgroundJob, JobKind
-    from data.payment_commands import signal_payment
+    from data.sales.jobs import BackgroundJob, JobKind
+    from services.sales.payments import signal_payment
 
     case = payment_case
     _start(case)
@@ -459,8 +459,8 @@ def test_duplicate_notifications_only_signal_a_known_payment(db_session: Session
 
 
 def test_stale_unpaid_status_cannot_undo_confirmed_payment(db_session: Session, payment_case: PaymentCase):
-    from data.order_fulfillment import issue_order
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment
 
     case = payment_case
     _start(case)
@@ -480,8 +480,8 @@ def test_stale_unpaid_status_cannot_undo_confirmed_payment(db_session: Session, 
 def test_invalid_status_after_full_payment_preserves_money_and_blocks_unissued_tickets(
     db_session: Session, payment_case: PaymentCase,
 ):
-    from data.order_fulfillment import issue_order
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment
     from data.ticket import Ticket
 
     case = payment_case
@@ -508,8 +508,8 @@ def test_invalid_status_after_full_payment_preserves_money_and_blocks_unissued_t
 def test_inconsistent_bank_identity_or_money_cannot_issue_or_release(
     db_session: Session, payment_case: PaymentCase, mismatch: str,
 ):
-    from data.order_fulfillment import issue_order
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment
     from data.ticket import Ticket
 
     case = payment_case
@@ -534,8 +534,8 @@ def test_inconsistent_bank_identity_or_money_cannot_issue_or_release(
 
 
 def test_partial_deposit_and_unknown_positive_facts_require_manual_review(db_session: Session, payment_case: PaymentCase):
-    from data.order_fulfillment import issue_order
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment
 
     case = payment_case
     _start(case)
@@ -560,8 +560,8 @@ def test_partial_deposit_and_unknown_positive_facts_require_manual_review(db_ses
 def test_malformed_bank_facts_cannot_enter_financial_history(
     db_session: Session, payment_case: PaymentCase, changes: dict,
 ):
-    from data.order_fulfillment import issue_order
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment
     from data.ticket import Ticket
 
     case = payment_case
@@ -578,8 +578,8 @@ def test_malformed_bank_facts_cannot_enter_financial_history(
 
 
 def test_unknown_full_deposit_is_recorded_but_cannot_issue(db_session: Session, payment_case: PaymentCase):
-    from data.order_fulfillment import issue_order
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment
 
     case = payment_case
     _start(case)
@@ -598,8 +598,8 @@ def test_unknown_full_deposit_is_recorded_but_cannot_issue(db_session: Session, 
 def test_refund_before_issue_keeps_financial_facts_but_blocks_tickets(
     db_session: Session, payment_case: PaymentCase, full_refund: bool,
 ):
-    from data.order_fulfillment import issue_order
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment
     from data.ticket import Ticket
 
     case = payment_case
@@ -617,8 +617,8 @@ def test_refund_before_issue_keeps_financial_facts_but_blocks_tickets(
 
 
 def test_refund_after_issue_does_not_delete_tickets_or_lose_refund_history(db_session: Session, payment_case: PaymentCase):
-    from data.order_fulfillment import issue_order
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment
     from data.ticket import Ticket
 
     case = payment_case
@@ -638,9 +638,9 @@ def test_refund_after_issue_does_not_delete_tickets_or_lose_refund_history(db_se
 
 
 def test_only_proven_unpayable_status_releases_a_dispatched_order(db_session: Session, payment_case: PaymentCase):
-    from data.capacity import get_capacity_counts
+    from services.sales.capacity import get_capacity_counts
     from data.event import Event
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.payments import reconcile_order_payment
 
     case = payment_case
     _start(case)
@@ -654,8 +654,8 @@ def test_only_proven_unpayable_status_releases_a_dispatched_order(db_session: Se
 
 
 def test_paid_after_confirmed_release_is_recorded_without_reacquiring_places(db_session: Session, payment_case: PaymentCase):
-    from data.order_fulfillment import issue_order
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment
     from data.ticket import Ticket
 
     case = payment_case
@@ -675,7 +675,7 @@ def test_paid_after_confirmed_release_is_recorded_without_reacquiring_places(db_
 
 
 def test_changed_gateway_profile_cannot_register_or_query_another_merchant(db_session: Session, payment_case: PaymentCase):
-    from data.payment_commands import reconcile_order_payment, start_order_payment
+    from services.sales.payments import reconcile_order_payment, start_order_payment
 
     case = payment_case
     _start(case)
@@ -693,7 +693,7 @@ def test_changed_gateway_profile_cannot_register_or_query_another_merchant(db_se
 def test_unknown_intent_commit_recovers_only_the_same_payment_request(
     db_session: Session, payment_case: PaymentCase, monkeypatch, committed: bool,
 ):
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.payment import PaymentAttempt
 
     case = payment_case
 
@@ -723,7 +723,7 @@ def test_unknown_intent_commit_recovers_only_the_same_payment_request(
 def test_unknown_dispatch_commit_does_not_send_an_unconfirmed_registration(
     db_session: Session, payment_case: PaymentCase, monkeypatch, committed: bool,
 ):
-    from data.payment_commands import reconcile_order_payment
+    from services.sales.payments import reconcile_order_payment
 
     case = payment_case
 
@@ -751,9 +751,9 @@ def test_unknown_dispatch_commit_does_not_send_an_unconfirmed_registration(
 def test_unknown_paid_fact_commit_does_not_repeat_bank_io_or_issue_twice(
     db_session: Session, payment_case: PaymentCase, monkeypatch, committed: bool,
 ):
-    from data.background_job import BackgroundJob, JobKind
-    from data.order_fulfillment import issue_order
-    from data.payment_commands import reconcile_order_payment
+    from data.sales.jobs import BackgroundJob, JobKind
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment
     from data.ticket import Ticket
 
     case = payment_case
@@ -811,7 +811,7 @@ def test_untrusted_or_misbound_payment_link_is_not_returned(payment_case: Paymen
 
 
 def test_fake_gateway_cannot_be_used_with_production_settings(app: Flask, db_session: Session, payment_case: PaymentCase, monkeypatch):
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.payment import PaymentAttempt
 
     monkeypatch.setitem(app.config, "TESTING", False)
     with pytest.raises(PublicError) as error:
@@ -826,7 +826,7 @@ def test_fake_gateway_cannot_be_used_with_production_settings(app: Flask, db_ses
 def test_payment_http_does_not_create_intent_without_an_allowed_gateway(
     client, app: Flask, db_session: Session, payment_case: PaymentCase, monkeypatch, unavailable: str,
 ):
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.payment import PaymentAttempt
 
     case = payment_case
     if unavailable == "missing":
@@ -881,7 +881,7 @@ def test_unknown_registration_http_returns_pending_without_repeating_registratio
 
 @pytest.mark.parametrize("blocked", ["origin", "token", "payload"])
 def test_invalid_payment_http_request_does_not_create_intent(client, db_session: Session, payment_case: PaymentCase, blocked: str):
-    from data.payment_attempt import PaymentAttempt
+    from data.sales.payment import PaymentAttempt
 
     case = payment_case
     headers = {"Origin": case.context.config.public_origin, "Authorization": f"Bearer {case.access_token}"}

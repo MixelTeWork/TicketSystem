@@ -6,8 +6,7 @@ from bafser import PublicError, Role, UserBase, UserKwargs, UserRole
 from sqlalchemy import ForeignKey, Integer, orm
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from data._roles import Roles
-from data._tables import Tables
+from data import Roles, Tables
 from data.help_content import current_notice_generation
 from data.permission_access import PermissionAccess
 

@@ -12,18 +12,17 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from data.background_job import BackgroundJob, JobKind, JobLease, JobState
-from data.delivery_part import DeliveryPart, DeliveryPartState
 from data.font import Font
-from data.order import Order
-from data.order_fulfillment import _complete_links, _items, _locked_order, _tickets
-from data.sales_commands import retry_sales_transaction
-from data.sales_states import DeliveryState, FulfillmentState
+from data.sales.delivery import DeliveryPart, DeliveryPartState
+from data.sales.jobs import BackgroundJob, JobKind, JobLease, JobState
+from data.sales.order import Order
+from data.sales.states import DeliveryState, FulfillmentState
 from data.ticket_type import TicketType
+from integrations.mail import MailConfig, MailError, MailPartData, MailTransport, PngAttachment, build_ticket_message
+from services.sales.orders import _complete_links, _items, _locked_order, _tickets, retry_sales_transaction
+from services.sales.spool import SpoolConfig, SpoolError, delete_spooled_png, load_spooled_png, store_spooled_png
 from utils.dates import as_utc_naive
-from utils.sales_mail import MailConfig, MailError, MailPartData, MailTransport, PngAttachment, build_ticket_message
 from utils.ticket_rendering import RenderError, RenderLimits, TicketRenderBatch, TicketRenderData, TicketRenderResources
-from utils.ticket_spool import SpoolConfig, SpoolError, delete_spooled_png, load_spooled_png, store_spooled_png
 
 _TERMINAL = (DeliveryPartState.sent, DeliveryPartState.skipped, DeliveryPartState.superseded)
 _SAFE_CODE = re.compile(r"[a-z0-9_]{1,64}\Z")
@@ -77,6 +76,214 @@ class DeliveryOutcome:
     done: bool
     retry_after: int | None = None
     error_code: str | None = None
+
+
+def deliver_order(
+    order_id: int,
+    *,
+    lease: JobLease,
+    config: DeliveryConfig,
+    transport: MailTransport,
+    now: datetime | None = None,
+) -> DeliveryOutcome:
+    """Prepare a bounded portion or send one durable part, with every external IO outside DB sessions."""
+    if type(order_id) is not int or order_id < 1 or lease.kind != JobKind.deliver_order or lease.reference_id != order_id:
+        return DeliveryOutcome(True, error_code="delivery_invalid_request")
+    if getattr(transport, "testing_only", True) and not current_app.testing:
+        return DeliveryOutcome(True, error_code="mail_transport_unavailable")
+    selected: _Part | None = None
+    try:
+        snapshot = _read(order_id, config, lease, now)
+        pending = tuple(part for part in snapshot.parts if part.state not in _TERMINAL)
+        if snapshot.parts and not pending:
+            code = "no_live_tickets" if all(part.state == DeliveryPartState.skipped for part in snapshot.parts) else None
+            return DeliveryOutcome(True, error_code=code)
+        if pending:
+            selected = pending[0]
+            if selected.state == DeliveryPartState.failed:
+                return DeliveryOutcome(True, error_code=selected.error_code or "delivery_part_failed")
+            instant = _now(now)
+            if selected.state == DeliveryPartState.sending and selected.lease_until is not None and selected.lease_until > instant:
+                return DeliveryOutcome(False, max(1, int((selected.lease_until - instant).total_seconds())))
+            if selected.run_after > instant:
+                return DeliveryOutcome(False, max(1, int((selected.run_after - instant).total_seconds())))
+        identifiers = tuple(
+            entry.data.ticket_id
+            for entry in snapshot.tickets
+            if not entry.deleted and (selected is None or entry.data.ticket_id in selected.ticket_ids)
+        )
+        if not identifiers:
+            return _skip(snapshot, selected, config=config, lease=lease, now=now)
+        fingerprints = _prepare(snapshot, identifiers, config, now)
+        if fingerprints is None:
+            return DeliveryOutcome(False, 1)
+        if selected is None:
+            created_at = _now(now)
+            groups = _pack(snapshot, identifiers, fingerprints, config, batch=1, created_at=created_at, now=now)
+            _persist_plan(snapshot, groups, config=config, lease=lease, source="initial", created_at=created_at, now=now)
+            return DeliveryOutcome(False, 1)
+        message = _build_part_message(snapshot, selected, identifiers, fingerprints, config, now)
+        if message is None:
+            remaining = tuple(
+                entry.data.ticket_id
+                for entry in snapshot.tickets
+                if not entry.deleted and any(entry.data.ticket_id in part.ticket_ids for part in pending)
+            )
+            fingerprints = _prepare(snapshot, remaining, config, now)
+            if fingerprints is None:
+                return DeliveryOutcome(False, 1)
+            created_at = _now(now)
+            groups = _pack(snapshot, remaining, fingerprints, config, batch=selected.batch + 1, created_at=created_at, now=now)
+            _persist_plan(snapshot, groups, config=config, lease=lease, source="repack", created_at=created_at, now=now)
+            return DeliveryOutcome(False, 1)
+        if not _claim_sending(snapshot, selected, config=config, lease=lease, now=now):
+            return DeliveryOutcome(False, 1)
+        if not _verify_before_send(snapshot, selected, fingerprints, config=config, lease=lease, now=now):
+            _mark_part(order_id, selected.identifier, lease=lease, config=config, now=now, code="delivery_content_changed", retryable=True)
+            return DeliveryOutcome(False, 1)
+        transport.send(message, snapshot.buyer_email)
+        if not _finish_sent(snapshot, selected, identifiers, config=config, lease=lease, now=now):
+            return DeliveryOutcome(False, config.retry_seconds, "delivery_ack_unknown")
+        for identifier in identifiers:
+            delete_spooled_png(identifier, fingerprints[identifier], config=config.spool)
+        return DeliveryOutcome(False, 1)
+    except (RenderError, SpoolError, MailError, _DeliveryError) as error:
+        if isinstance(error, RenderError):
+            retryable = error.retryable
+        elif isinstance(error, _DeliveryError):
+            retryable = error.retryable
+        else:
+            retryable = error.code not in _PERMANENT_MAIL_ERRORS and error.code not in (
+                "delivery_part_too_large",
+                "spool_invalid_input",
+                "spool_invalid_png",
+            )
+        if error.code != "delivery_lease_lost":
+            _mark_part(
+                order_id,
+                selected.identifier if selected is not None else None,
+                lease=lease,
+                config=config,
+                now=now,
+                code=error.code,
+                retryable=retryable,
+            )
+        return DeliveryOutcome(not retryable, config.retry_seconds if retryable else None, error.code)
+    except DBAPIError:
+        return DeliveryOutcome(False, config.retry_seconds, "delivery_database_unknown")
+
+
+def retry_order_delivery(order_id: int, *, resend_sent: bool = False, operator: str = "console", now: datetime | None = None) -> bool:
+    """Developer intent only: retry unfinished parts or explicitly request a new immutable resend batch."""
+    if (
+        type(order_id) is not int
+        or order_id < 1
+        or type(resend_sent) is not bool
+        or not isinstance(operator, str)
+        or not 1 <= len(operator.strip()) <= 128
+        or any(ord(character) < 32 or ord(character) == 127 for character in operator)
+    ):
+        return False
+
+    def retry(session: Session) -> bool:
+        locked = _locked_order(session, order_id)
+        if locked is None or locked[1].issuedAt is None or locked[1].fulfillmentState != FulfillmentState.issued:
+            return False
+        event, order = locked
+        items = _items(order, session)
+        tickets = _tickets(items, session)
+        if not _complete_links(event, items, tickets):
+            return False
+        parts = _parts(order_id, session)
+        job = BackgroundJob.query(for_update=True, db_sess=session).filter_by(kind=JobKind.deliver_order, referenceId=order_id).first()
+        instant = _now(now)
+        if any(part.state == DeliveryPartState.sending and part.leaseUntil is not None and part.leaseUntil > instant for part in parts):
+            return False
+        if job is not None and job.state == JobState.leased and job.leaseUntil is not None and job.leaseUntil > instant:
+            return False
+        if resend_sent:
+            by_item = {ticket.orderItemId: ticket for ticket in tickets}
+            identifiers = [by_item[item.id].id for item in items if not by_item[item.id].deleted]
+            if not identifiers:
+                return False
+            for part in parts:
+                if part.state not in _TERMINAL:
+                    part.state = DeliveryPartState.superseded
+                    part.completedAt = part.updatedAt = instant
+                    part.leaseToken = part.leaseUntil = None
+            batch = 1 if not parts else parts[0].batchNumber + 1
+            metadata = _mail_part(
+                _Snapshot(order.id, order.publicRef, order.buyerEmail, (), (), False), batch=batch, number=1, count=1, created_at=instant
+            )
+            session.add(
+                DeliveryPart(
+                    orderId=order.id,
+                    batchNumber=batch,
+                    partNumber=1,
+                    partCount=1,
+                    ticketIds=identifiers,
+                    messageId=metadata.message_id,
+                    source="resend",
+                    createdAt=instant,
+                    updatedAt=instant,
+                    runAfter=instant,
+                )
+            )
+        else:
+            pending = [part for part in parts if part.state not in _TERMINAL]
+            if parts and not pending:
+                return False
+            for part in pending:
+                part.state = DeliveryPartState.ready
+                part.attempts = 0
+                part.lastErrorCode = None
+                part.runAfter = part.updatedAt = instant
+                part.leaseToken = part.leaseUntil = None
+        order.deliveryState = DeliveryState.partial if _has_sent(order.id, session) else DeliveryState.pending
+        BackgroundJob.enqueue(JobKind.deliver_order, order.id, now=instant, db_sess=session)
+        Log.updated(
+            order,
+            None,
+            changes=[
+                ("source", None, "operator_delivery_resend" if resend_sent else "operator_delivery_retry"),
+                ("operator", None, operator.strip()),
+            ],
+            now=instant,
+            commit=False,
+            db_sess=session,
+        )
+        return True
+
+    return retry_sales_transaction(retry)
+
+
+def exhaust_order_delivery(order_id: int, *, error_code: str, now: datetime | None = None, lease: JobLease | None = None) -> None:
+    """Keep durable delivery attention separate from financial/payment attention."""
+    if type(order_id) is not int or order_id < 1 or not isinstance(error_code, str) or _SAFE_CODE.fullmatch(error_code) is None:
+        raise ValueError("Invalid delivery error code")
+
+    def exhaust(session: Session) -> None:
+        locked = _locked_order(session, order_id)
+        if locked is None:
+            return
+        order = locked[1]
+        parts = _parts(order_id, session)
+        if lease is not None and not _job_is_current(lease, session, now):
+            return
+        instant = _now(now)
+        for part in parts:
+            if part.state not in _TERMINAL:
+                part.state = DeliveryPartState.failed
+                part.lastErrorCode = error_code
+                part.updatedAt = instant
+                part.leaseToken = part.leaseUntil = None
+        has_sent = _has_sent(order_id, session)
+        if parts:
+            _state(order, parts, has_sent)
+        else:
+            order.deliveryState = DeliveryState.partial if has_sent else DeliveryState.failed
+
+    retry_sales_transaction(exhaust)
 
 
 class _DeliveryError(Exception):
@@ -663,211 +870,3 @@ def _finish_sent(
         with db_session.create_session() as session:
             row = DeliveryPart.get(part.identifier, for_update=True, db_sess=session)
             return row is not None and row.state == DeliveryPartState.sent and tuple(row.sentTicketIds or ()) == identifiers
-
-
-def deliver_order(
-    order_id: int,
-    *,
-    lease: JobLease,
-    config: DeliveryConfig,
-    transport: MailTransport,
-    now: datetime | None = None,
-) -> DeliveryOutcome:
-    """Prepare a bounded portion or send one durable part, with every external IO outside DB sessions."""
-    if type(order_id) is not int or order_id < 1 or lease.kind != JobKind.deliver_order or lease.reference_id != order_id:
-        return DeliveryOutcome(True, error_code="delivery_invalid_request")
-    if getattr(transport, "testing_only", True) and not current_app.testing:
-        return DeliveryOutcome(True, error_code="mail_transport_unavailable")
-    selected: _Part | None = None
-    try:
-        snapshot = _read(order_id, config, lease, now)
-        pending = tuple(part for part in snapshot.parts if part.state not in _TERMINAL)
-        if snapshot.parts and not pending:
-            code = "no_live_tickets" if all(part.state == DeliveryPartState.skipped for part in snapshot.parts) else None
-            return DeliveryOutcome(True, error_code=code)
-        if pending:
-            selected = pending[0]
-            if selected.state == DeliveryPartState.failed:
-                return DeliveryOutcome(True, error_code=selected.error_code or "delivery_part_failed")
-            instant = _now(now)
-            if selected.state == DeliveryPartState.sending and selected.lease_until is not None and selected.lease_until > instant:
-                return DeliveryOutcome(False, max(1, int((selected.lease_until - instant).total_seconds())))
-            if selected.run_after > instant:
-                return DeliveryOutcome(False, max(1, int((selected.run_after - instant).total_seconds())))
-        identifiers = tuple(
-            entry.data.ticket_id
-            for entry in snapshot.tickets
-            if not entry.deleted and (selected is None or entry.data.ticket_id in selected.ticket_ids)
-        )
-        if not identifiers:
-            return _skip(snapshot, selected, config=config, lease=lease, now=now)
-        fingerprints = _prepare(snapshot, identifiers, config, now)
-        if fingerprints is None:
-            return DeliveryOutcome(False, 1)
-        if selected is None:
-            created_at = _now(now)
-            groups = _pack(snapshot, identifiers, fingerprints, config, batch=1, created_at=created_at, now=now)
-            _persist_plan(snapshot, groups, config=config, lease=lease, source="initial", created_at=created_at, now=now)
-            return DeliveryOutcome(False, 1)
-        message = _build_part_message(snapshot, selected, identifiers, fingerprints, config, now)
-        if message is None:
-            remaining = tuple(
-                entry.data.ticket_id
-                for entry in snapshot.tickets
-                if not entry.deleted and any(entry.data.ticket_id in part.ticket_ids for part in pending)
-            )
-            fingerprints = _prepare(snapshot, remaining, config, now)
-            if fingerprints is None:
-                return DeliveryOutcome(False, 1)
-            created_at = _now(now)
-            groups = _pack(snapshot, remaining, fingerprints, config, batch=selected.batch + 1, created_at=created_at, now=now)
-            _persist_plan(snapshot, groups, config=config, lease=lease, source="repack", created_at=created_at, now=now)
-            return DeliveryOutcome(False, 1)
-        if not _claim_sending(snapshot, selected, config=config, lease=lease, now=now):
-            return DeliveryOutcome(False, 1)
-        if not _verify_before_send(snapshot, selected, fingerprints, config=config, lease=lease, now=now):
-            _mark_part(order_id, selected.identifier, lease=lease, config=config, now=now, code="delivery_content_changed", retryable=True)
-            return DeliveryOutcome(False, 1)
-        transport.send(message, snapshot.buyer_email)
-        if not _finish_sent(snapshot, selected, identifiers, config=config, lease=lease, now=now):
-            return DeliveryOutcome(False, config.retry_seconds, "delivery_ack_unknown")
-        for identifier in identifiers:
-            delete_spooled_png(identifier, fingerprints[identifier], config=config.spool)
-        return DeliveryOutcome(False, 1)
-    except (RenderError, SpoolError, MailError, _DeliveryError) as error:
-        if isinstance(error, RenderError):
-            retryable = error.retryable
-        elif isinstance(error, _DeliveryError):
-            retryable = error.retryable
-        else:
-            retryable = error.code not in _PERMANENT_MAIL_ERRORS and error.code not in (
-                "delivery_part_too_large",
-                "spool_invalid_input",
-                "spool_invalid_png",
-            )
-        if error.code != "delivery_lease_lost":
-            _mark_part(
-                order_id,
-                selected.identifier if selected is not None else None,
-                lease=lease,
-                config=config,
-                now=now,
-                code=error.code,
-                retryable=retryable,
-            )
-        return DeliveryOutcome(not retryable, config.retry_seconds if retryable else None, error.code)
-    except DBAPIError:
-        return DeliveryOutcome(False, config.retry_seconds, "delivery_database_unknown")
-
-
-def retry_order_delivery(order_id: int, *, resend_sent: bool = False, operator: str = "console", now: datetime | None = None) -> bool:
-    """Developer intent only: retry unfinished parts or explicitly request a new immutable resend batch."""
-    if (
-        type(order_id) is not int
-        or order_id < 1
-        or type(resend_sent) is not bool
-        or not isinstance(operator, str)
-        or not 1 <= len(operator.strip()) <= 128
-        or any(ord(character) < 32 or ord(character) == 127 for character in operator)
-    ):
-        return False
-
-    def retry(session: Session) -> bool:
-        locked = _locked_order(session, order_id)
-        if locked is None or locked[1].issuedAt is None or locked[1].fulfillmentState != FulfillmentState.issued:
-            return False
-        event, order = locked
-        items = _items(order, session)
-        tickets = _tickets(items, session)
-        if not _complete_links(event, items, tickets):
-            return False
-        parts = _parts(order_id, session)
-        job = BackgroundJob.query(for_update=True, db_sess=session).filter_by(kind=JobKind.deliver_order, referenceId=order_id).first()
-        instant = _now(now)
-        if any(part.state == DeliveryPartState.sending and part.leaseUntil is not None and part.leaseUntil > instant for part in parts):
-            return False
-        if job is not None and job.state == JobState.leased and job.leaseUntil is not None and job.leaseUntil > instant:
-            return False
-        if resend_sent:
-            by_item = {ticket.orderItemId: ticket for ticket in tickets}
-            identifiers = [by_item[item.id].id for item in items if not by_item[item.id].deleted]
-            if not identifiers:
-                return False
-            for part in parts:
-                if part.state not in _TERMINAL:
-                    part.state = DeliveryPartState.superseded
-                    part.completedAt = part.updatedAt = instant
-                    part.leaseToken = part.leaseUntil = None
-            batch = 1 if not parts else parts[0].batchNumber + 1
-            metadata = _mail_part(
-                _Snapshot(order.id, order.publicRef, order.buyerEmail, (), (), False), batch=batch, number=1, count=1, created_at=instant
-            )
-            session.add(
-                DeliveryPart(
-                    orderId=order.id,
-                    batchNumber=batch,
-                    partNumber=1,
-                    partCount=1,
-                    ticketIds=identifiers,
-                    messageId=metadata.message_id,
-                    source="resend",
-                    createdAt=instant,
-                    updatedAt=instant,
-                    runAfter=instant,
-                )
-            )
-        else:
-            pending = [part for part in parts if part.state not in _TERMINAL]
-            if parts and not pending:
-                return False
-            for part in pending:
-                part.state = DeliveryPartState.ready
-                part.attempts = 0
-                part.lastErrorCode = None
-                part.runAfter = part.updatedAt = instant
-                part.leaseToken = part.leaseUntil = None
-        order.deliveryState = DeliveryState.partial if _has_sent(order.id, session) else DeliveryState.pending
-        BackgroundJob.enqueue(JobKind.deliver_order, order.id, now=instant, db_sess=session)
-        Log.updated(
-            order,
-            None,
-            changes=[
-                ("source", None, "operator_delivery_resend" if resend_sent else "operator_delivery_retry"),
-                ("operator", None, operator.strip()),
-            ],
-            now=instant,
-            commit=False,
-            db_sess=session,
-        )
-        return True
-
-    return retry_sales_transaction(retry)
-
-
-def exhaust_order_delivery(order_id: int, *, error_code: str, now: datetime | None = None, lease: JobLease | None = None) -> None:
-    """Keep durable delivery attention separate from financial/payment attention."""
-    if type(order_id) is not int or order_id < 1 or not isinstance(error_code, str) or _SAFE_CODE.fullmatch(error_code) is None:
-        raise ValueError("Invalid delivery error code")
-
-    def exhaust(session: Session) -> None:
-        locked = _locked_order(session, order_id)
-        if locked is None:
-            return
-        order = locked[1]
-        parts = _parts(order_id, session)
-        if lease is not None and not _job_is_current(lease, session, now):
-            return
-        instant = _now(now)
-        for part in parts:
-            if part.state not in _TERMINAL:
-                part.state = DeliveryPartState.failed
-                part.lastErrorCode = error_code
-                part.updatedAt = instant
-                part.leaseToken = part.leaseUntil = None
-        has_sent = _has_sent(order_id, session)
-        if parts:
-            _state(order, parts, has_sent)
-        else:
-            order.deliveryState = DeliveryState.partial if has_sent else DeliveryState.failed
-
-    retry_sales_transaction(exhaust)

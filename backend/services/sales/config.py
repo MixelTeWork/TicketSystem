@@ -8,27 +8,6 @@ from urllib.parse import urlsplit
 from flask import current_app
 
 
-def _canonical_host(host: str, *, bracketed: bool) -> bool:
-    """Reject host spellings a browser would rewrite before sending its Origin."""
-    if any(ord(char) <= 32 or ord(char) == 127 or char in "%/\\<>?@[]^|" for char in host):
-        return False
-    if bracketed:
-        try:
-            return IPv6Address(host).compressed == host
-        except ValueError:
-            return False
-    if ":" in host:
-        return False
-    try:
-        return IPv4Address(host).compressed == host
-    except ValueError:
-        # WHATWG accepts short/octal/hex IPv4 forms that ipaddress rejects.
-        # A numeric final label triggers that browser parser, even in a DNS-like host.
-        last = host.removesuffix(".").rsplit(".", 1)[-1]
-        legacy_number = last.isdecimal() or last.startswith("0x") and all(char in "0123456789abcdef" for char in last[2:])
-        return bool(last) and not legacy_number
-
-
 def is_canonical_https_origin(value: str) -> bool:
     """Check exact browser-origin spelling without resolving DNS or making requests."""
     if not isinstance(value, str):
@@ -118,3 +97,24 @@ def get_sales_config() -> SalesConfig:
     if not isinstance(value, SalesConfig):
         raise ValueError("SALES_CONFIG must be a SalesConfig instance")
     return value
+
+
+def _canonical_host(host: str, *, bracketed: bool) -> bool:
+    """Reject host spellings a browser would rewrite before sending its Origin."""
+    if any(ord(char) <= 32 or ord(char) == 127 or char in "%/\\<>?@[]^|" for char in host):
+        return False
+    if bracketed:
+        try:
+            return IPv6Address(host).compressed == host
+        except ValueError:
+            return False
+    if ":" in host:
+        return False
+    try:
+        return IPv4Address(host).compressed == host
+    except ValueError:
+        # WHATWG accepts short/octal/hex IPv4 forms that ipaddress rejects.
+        # A numeric final label triggers that browser parser, even in a DNS-like host.
+        last = host.removesuffix(".").rsplit(".", 1)[-1]
+        legacy_number = last.isdecimal() or last.startswith("0x") and all(char in "0123456789abcdef" for char in last[2:])
+        return bool(last) and not legacy_number

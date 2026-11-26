@@ -11,6 +11,9 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import BinaryIO
+
+from bafser import atomic_write
 
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}\Z")
 _BASENAME = re.compile(r"[1-9][0-9]*-[0-9a-f]{64}\.spool\Z")
@@ -44,6 +47,84 @@ class SpoolConfig:
             raise ValueError("Invalid spool PNG limit")
         if type(self.ttl_seconds) is not int or not 1 <= self.ttl_seconds <= _MAX_TTL_SECONDS:
             raise ValueError("Invalid spool lifetime")
+
+
+def load_spooled_png(ticket_id: int, fingerprint: str, *, now: datetime, config: SpoolConfig) -> bytes | None:
+    """Return cached bytes only; callers must separately verify current authoritative data."""
+    basename = _basename(ticket_id, fingerprint)
+    instant = _timestamp(now)
+    try:
+        path = _directory(config) / basename
+        value = _read(path, config=config)
+        if value is None:
+            return None
+        created, expires, png = value
+        if not created <= instant < min(expires, created + config.ttl_seconds):
+            return None
+        return png
+    except OSError:
+        raise SpoolError("spool_unavailable") from None
+
+
+def store_spooled_png(ticket_id: int, fingerprint: str, png: bytes, *, now: datetime, config: SpoolConfig) -> None:
+    """Atomically replace a private cache entry without ORM or transaction side effects."""
+    basename = _basename(ticket_id, fingerprint)
+    instant = _timestamp(now)
+    if not isinstance(png, bytes) or not png.startswith(_PNG_SIGNATURE) or len(png) > config.max_png_bytes:
+        raise SpoolError("spool_invalid_png")
+    header = _HEADER.pack(_MAGIC, instant, instant + config.ttl_seconds, len(png), hashlib.sha256(png).digest())
+
+    def write(stream: BinaryIO) -> None:
+        stream.write(header)
+        stream.write(png)
+
+    try:
+        directory = _directory(config, create=True)
+        atomic_write(directory / basename, write, mode=0o600, temp_prefix=".ticket-")
+    except OSError:
+        raise SpoolError("spool_unavailable") from None
+
+
+def delete_spooled_png(ticket_id: int, fingerprint: str, *, config: SpoolConfig) -> None:
+    """Delete after confirmed SMTP acceptance; missing entries are already clean."""
+    basename = _basename(ticket_id, fingerprint)
+    try:
+        (_directory(config) / basename).unlink(missing_ok=True)
+    except OSError:
+        raise SpoolError("spool_unavailable") from None
+
+
+def cleanup_spooled_png(*, now: datetime, config: SpoolConfig, limit: int = 100) -> int:
+    """Rotate fairly through at most limit headers; name enumeration is streaming O(N)."""
+    if type(limit) is not int or not 1 <= limit <= 10000:
+        raise SpoolError("spool_invalid_input")
+    instant = _timestamp(now)
+    removed = 0
+    try:
+        directory = _directory(config)
+        if not directory.exists():
+            return 0
+        names = _cleanup_names(directory, _read_cleanup_cursor(directory), limit)
+        for name in names:
+            path = directory / name
+            try:
+                if _TEMP_BASENAME.fullmatch(name):
+                    metadata = path.lstat()
+                    if stat.S_ISREG(metadata.st_mode) and metadata.st_mtime + config.ttl_seconds <= instant:
+                        path.unlink(missing_ok=True)
+                        removed += 1
+                    continue
+                value = _cleanup_header(path, config=config)
+                if value is None or not value[0] <= instant < min(value[1], value[0] + config.ttl_seconds):
+                    path.unlink(missing_ok=True)
+                    removed += 1
+            except FileNotFoundError:
+                continue
+        if names:
+            _write_cleanup_cursor(directory, names[-1])
+        return removed
+    except OSError:
+        raise SpoolError("spool_unavailable") from None
 
 
 def _timestamp(now: datetime) -> float:
@@ -108,68 +189,6 @@ def _read(path: Path, *, config: SpoolConfig) -> tuple[float, float, bytes] | No
         return created, expires, png
     except (FileNotFoundError, IsADirectoryError):
         return None
-
-
-def load_spooled_png(ticket_id: int, fingerprint: str, *, now: datetime, config: SpoolConfig) -> bytes | None:
-    """Return cached bytes only; callers must separately verify current authoritative data."""
-    basename = _basename(ticket_id, fingerprint)
-    instant = _timestamp(now)
-    try:
-        path = _directory(config) / basename
-        value = _read(path, config=config)
-        if value is None:
-            return None
-        created, expires, png = value
-        if not created <= instant < min(expires, created + config.ttl_seconds):
-            return None
-        return png
-    except OSError:
-        raise SpoolError("spool_unavailable") from None
-
-
-def store_spooled_png(ticket_id: int, fingerprint: str, png: bytes, *, now: datetime, config: SpoolConfig) -> None:
-    """Atomically replace a private cache entry without ORM or transaction side effects."""
-    basename = _basename(ticket_id, fingerprint)
-    instant = _timestamp(now)
-    if not isinstance(png, bytes) or not png.startswith(_PNG_SIGNATURE) or len(png) > config.max_png_bytes:
-        raise SpoolError("spool_invalid_png")
-    header = _HEADER.pack(_MAGIC, instant, instant + config.ttl_seconds, len(png), hashlib.sha256(png).digest())
-    temporary: Path | None = None
-    try:
-        directory = _directory(config, create=True)
-        descriptor, name = tempfile.mkstemp(prefix=".ticket-", suffix=".tmp", dir=directory)
-        temporary = Path(name)
-        with os.fdopen(descriptor, "wb") as stream:
-            os.chmod(temporary, 0o600)
-            stream.write(header)
-            stream.write(png)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, directory / basename)
-        temporary = None
-        if os.name != "nt":
-            directory_descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory_descriptor)
-            finally:
-                os.close(directory_descriptor)
-    except OSError:
-        raise SpoolError("spool_unavailable") from None
-    finally:
-        if temporary is not None:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
-
-
-def delete_spooled_png(ticket_id: int, fingerprint: str, *, config: SpoolConfig) -> None:
-    """Delete after confirmed SMTP acceptance; missing entries are already clean."""
-    basename = _basename(ticket_id, fingerprint)
-    try:
-        (_directory(config) / basename).unlink(missing_ok=True)
-    except OSError:
-        raise SpoolError("spool_unavailable") from None
 
 
 def _cleanup_name(name: str) -> bool:
@@ -250,36 +269,3 @@ def _cleanup_header(path: Path, *, config: SpoolConfig) -> tuple[float, float] |
         return created, expires
     except (FileNotFoundError, IsADirectoryError):
         return None
-
-
-def cleanup_spooled_png(*, now: datetime, config: SpoolConfig, limit: int = 100) -> int:
-    """Rotate fairly through at most limit headers; name enumeration is streaming O(N)."""
-    if type(limit) is not int or not 1 <= limit <= 10000:
-        raise SpoolError("spool_invalid_input")
-    instant = _timestamp(now)
-    removed = 0
-    try:
-        directory = _directory(config)
-        if not directory.exists():
-            return 0
-        names = _cleanup_names(directory, _read_cleanup_cursor(directory), limit)
-        for name in names:
-            path = directory / name
-            try:
-                if _TEMP_BASENAME.fullmatch(name):
-                    metadata = path.lstat()
-                    if stat.S_ISREG(metadata.st_mode) and metadata.st_mtime + config.ttl_seconds <= instant:
-                        path.unlink(missing_ok=True)
-                        removed += 1
-                    continue
-                value = _cleanup_header(path, config=config)
-                if value is None or not value[0] <= instant < min(value[1], value[0] + config.ttl_seconds):
-                    path.unlink(missing_ok=True)
-                    removed += 1
-            except FileNotFoundError:
-                continue
-        if names:
-            _write_cleanup_cursor(directory, names[-1])
-        return removed
-    except OSError:
-        raise SpoolError("spool_unavailable") from None
