@@ -187,13 +187,40 @@ def reserve_order_result(
     raise RuntimeError("Unreachable reservation acknowledgement recovery")
 
 
-def get_order_status(order_ref: str, access_token: str, *, config: SalesConfig | None = None, now: datetime | None = None) -> OrderStatusData:
+def get_order_status(order_ref: str, access_token: str, *, now: datetime | None = None) -> OrderStatusData:
     secret_hash = hash_order_access_token(access_token)
     with db_session.create_session() as session:
         order = Order.query(db_sess=session).filter_by(publicRef=order_ref).first()
         if order is None or not matches_order_token(order, secret_hash) or order.accessExpiresAt <= _now(now):
             raise _not_found()
         return order.get_status_data()
+
+
+def release_order_hold(
+    order: Order,
+    event: Event,
+    *,
+    source: str,
+    now: datetime,
+    session: Session,
+    audit_details: tuple[tuple[str, object, object], ...] = (),
+) -> None:
+    previous_payment, previous_reservation = order.paymentState, order.reservationState
+    order.paymentState, order.reservationState = PaymentState.closed, ReservationState.released
+    Log.updated(
+        order,
+        None,
+        changes=[
+            ("paymentState", previous_payment, order.paymentState),
+            ("reservationState", previous_reservation, order.reservationState),
+            ("source", None, source),
+            *audit_details,
+        ],
+        now=now,
+        commit=False,
+        db_sess=session,
+    )
+    queue_catalog_update(event, now=now)
 
 
 def expire_order(order_id: int, *, now: datetime | None = None) -> bool:
@@ -214,22 +241,7 @@ def expire_order(order_id: int, *, now: datetime | None = None) -> bool:
         if attempt is not None or order.paymentState != PaymentState.not_started:
             BackgroundJob.enqueue(JobKind.reconcile_payment, order.id, now=instant, preserve_retry=True, db_sess=session)
             return False
-        previous_reservation, previous_payment = order.reservationState, order.paymentState
-        order.reservationState = ReservationState.released
-        order.paymentState = PaymentState.closed
-        Log.updated(
-            order,
-            None,
-            changes=[
-                ("reservationState", previous_reservation, order.reservationState),
-                ("paymentState", previous_payment, order.paymentState),
-                ("source", None, "reservation_expiry"),
-            ],
-            now=instant,
-            commit=False,
-            db_sess=session,
-        )
-        queue_catalog_update(event, now=instant)
+        release_order_hold(order, event, source="reservation_expiry", now=instant, session=session)
         return True
 
     return retry_sales_transaction(expire)

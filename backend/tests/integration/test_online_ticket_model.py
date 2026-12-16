@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 import pytest
 from factories import single_day_variant
@@ -507,6 +508,7 @@ def paid_attempt(db_session: Session, paid_ticket: Ticket) -> PaymentAttempt:
     assert item is not None
     attempt = PaymentAttempt(
         orderId=item.orderId, number=1, merchantOrderId="purchase-api-attempt", expectedAmountKopecks=10000,
+        startRequestId=str(uuid4()), gatewayFingerprint=b"g" * 32,
         createdAt=datetime(2026, 11, 19, 12), state=PaymentState.paid, activeSlot=None,
         bankOrderId="bank-private-order", paidAmountKopecks=10000,
     )
@@ -551,6 +553,7 @@ def test_purchase_details_reject_inconsistent_links_without_private_values(
     elif problem == "ambiguous_payment":
         db_session.add(PaymentAttempt(
             orderId=paid_attempt.orderId, number=2, merchantOrderId="ambiguous-purchase", expectedAmountKopecks=10000,
+            startRequestId=str(uuid4()), gatewayFingerprint=b"g" * 32,
             createdAt=datetime(2026, 11, 19, 13), state=PaymentState.paid, activeSlot=None,
             bankOrderId="another-private-bank-order", paidAmountKopecks=10000,
         ))

@@ -3,9 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
-import tempfile
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -61,6 +59,7 @@ class PublicEventData(TypedDict):
 
 class PublicCatalogData(TypedDict):
     schemaVersion: Literal[1]
+    maxTickets: int
     catalogVersion: int
     generatedAt: str
     event: PublicEventData
@@ -274,6 +273,7 @@ def _read_snapshot(sale_id: int, config: SalesConfig, now: datetime, *, session:
         )
     data: PublicCatalogData = {
         "schemaVersion": 1,
+        "maxTickets": config.max_tickets,
         "catalogVersion": sale.catalogVersion,
         "generatedAt": as_utc_naive(now).isoformat(timespec="seconds") + "Z",
         "event": {"id": event.id, "name": event.name, "date": event.date.isoformat(), "endDate": event.endDate.isoformat()},
@@ -316,11 +316,6 @@ def _read_catalog(path: Path, event_id: int) -> PublicCatalogData | None:
     except (ValueError, RecursionError):
         return None
     return cast(PublicCatalogData, value)
-
-
-def _file_version(path: Path, event_id: int) -> int | None:
-    value = _read_catalog(path, event_id)
-    return None if value is None else value["catalogVersion"]
 
 
 def _snapshot_is_current(snapshot: _CatalogSnapshot, config: SalesConfig) -> bool:
@@ -386,12 +381,13 @@ def _prepare_catalog(
             return None
         proof_current = sale.catalogFingerprintVersion == version and sale.catalogFingerprint is not None
         different_meaning = proof_current and sale.catalogFingerprint != fresh.fingerprint
-        different_file = existing is not None and existing["catalogVersion"] == version and not _file_matches(existing, fresh)
-        # A pre-migration publication has no proof of its deployment settings.
-        # Bootstrap it conservatively once rather than reusing an unknown offer.
-        unproven_publication = sale.catalogFingerprintVersion is None and (sale.publishedVersion > 0 or existing is not None)
+        # A database backup can predate the proof while the public file survives.
+        unverified_file = (
+            existing is not None and existing["catalogVersion"] == version
+            and (not proof_current or not _file_matches(existing, fresh))
+        )
         lost_file = existing is None and sale.publishedVersion == version
-        new_version = different_meaning or different_file or unproven_publication or lost_file
+        new_version = different_meaning or unverified_file or lost_file
         touched = new_version or not proof_current
         if new_version:
             sale.catalogVersion += 1
@@ -467,22 +463,7 @@ def _read_cursor(path: Path) -> int:
 
 
 def _write_cursor(path: Path, identifier: int) -> None:
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="wb", prefix=".catalog-recovery-", suffix=".tmp", dir=path.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(f"{identifier}\n".encode("ascii"))
-            stream.flush()
-            if hasattr(os, "fchmod"):
-                os.fchmod(stream.fileno(), 0o600)
-            else:
-                os.chmod(temporary, 0o600)
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        temporary = None
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    atomic_write(path, f"{identifier}\n".encode("ascii"), temp_prefix=".catalog-recovery-")
 
 
 def _candidate_ids(cursor: int, limit: int) -> list[int]:

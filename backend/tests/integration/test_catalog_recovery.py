@@ -300,6 +300,22 @@ def test_written_file_without_db_ack_requires_matching_durable_meaning(
     assert recover_catalogs(config=config, now=NOW) == 0
 
 
+def test_restored_database_does_not_adopt_file_without_saved_meaning(db_session: Session, recovery_context: RecoveryContext):
+    context = recovery_context
+    assert publish_catalog(context.sale_id, config=context.config, now=NOW)
+    db_session.execute(update(Sale).where(Sale.id == context.sale_id).values(
+        publishedVersion=0, catalogFingerprint=None, catalogFingerprintVersion=None,
+    ))
+    db_session.commit()
+    # A reservation deadline is part of the offer even when the JSON looks identical.
+    config = replace(context.config, reservation_seconds=context.config.reservation_seconds + 60)
+    assert recover_catalogs(config=config, now=NOW) == 1
+    assert _metadata(context)[:2] == (2, 0)
+    assert publish_catalog(context.sale_id, config=config, now=NOW)
+    assert _read(context)["catalogVersion"] == 2
+    assert recover_catalogs(config=config, now=NOW) == 0
+
+
 def test_bounded_cursor_reaches_later_sales(
     db_session: Session, admin: User, recovery_context: RecoveryContext,
 ):

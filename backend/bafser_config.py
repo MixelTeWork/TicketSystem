@@ -1,7 +1,6 @@
 import os
 import sys
 from pathlib import Path
-from typing import overload
 
 from dotenv import load_dotenv
 
@@ -60,38 +59,3 @@ if not client_ip_proxy_value.isascii() or not client_ip_proxy_value.isdecimal() 
 client_ip_proxies = int(client_ip_proxy_value)
 if client_ip_header is None and client_ip_networks:
     raise ValueError("Set TICKETSYSTEM_CLIENT_IP_HEADER together with trusted networks")
-
-
-@overload
-def _sales_integer(name: str, default: int) -> int: ...
-
-
-@overload
-def _sales_integer(name: str, default: None) -> int | None: ...
-
-
-def _sales_integer(name: str, default: int | None) -> int | None:
-    value = os.environ.get("TICKETSYSTEM_SALES_" + name)
-    if value is None:
-        return default
-    if not value.isascii() or not value.isdecimal() or int(value) < 1:
-        raise ValueError("TICKETSYSTEM_SALES_" + name + " must be a positive integer")
-    return int(value)
-
-
-sales_enabled_value = os.environ.get("TICKETSYSTEM_SALES_ENABLED", "0")
-if sales_enabled_value not in ("0", "1"):
-    raise ValueError("TICKETSYSTEM_SALES_ENABLED must be 0 or 1")
-sales_enabled = sales_enabled_value == "1"
-sales_seller_id = _sales_integer("SELLER_ID", None)
-sales_public_origin = os.environ.get("TICKETSYSTEM_SALES_PUBLIC_ORIGIN")
-sales_catalog_value = os.environ.get("TICKETSYSTEM_SALES_CATALOG_DIR")
-sales_catalog_dir = Path(sales_catalog_value) if sales_catalog_value is not None else None
-sales_max_tickets = _sales_integer("MAX_TICKETS", 20)
-sales_reservation_seconds = _sales_integer("RESERVATION_SECONDS", 20 * 60)
-sales_access_seconds = _sales_integer("ACCESS_SECONDS", 24 * 60 * 60)
-sales_quote_rate = _sales_integer("QUOTE_RATE", 60)
-sales_order_rate = _sales_integer("ORDER_RATE", 30)
-sales_status_rate = _sales_integer("STATUS_RATE", 120)
-sales_payment_rate = _sales_integer("PAYMENT_RATE", 20)
-sales_callback_rate = _sales_integer("CALLBACK_RATE", 60)

@@ -57,11 +57,13 @@ def test_notifications_are_anonymous_durable_hints_with_coalesced_generations(
         monkeypatch.setitem(app.extensions, "sales_gateway", None)
         monkeypatch.setitem(app.config, "SALES_CONFIG", replace(case.context.config, enabled=False, public_origin=None))
     client.set_cookie("access_token_cookie", "invalid-staff-cookie")
-    responses = [client.post(ENDPOINT, json={"bankOrderId": bank_id}) for _ in range(2)]
-    unknown = client.post(ENDPOINT, json={"bankOrderId": str(uuid4())})
-    assert all(response.status_code == 202 for response in [*responses, unknown])
-    assert responses[0].get_data() == responses[1].get_data() == unknown.get_data()
-    for response in [*responses, unknown]:
+    responses = [
+        client.get(ENDPOINT, query_string={"mdOrder": identifier, "operation": "deposited", "status": "1"})
+        for identifier in (bank_id, bank_id, str(uuid4()))
+    ]
+    assert all(response.status_code == 200 for response in responses)
+    assert responses[0].get_data() == responses[1].get_data() == responses[2].get_data()
+    for response in responses:
         assert response.cache_control.no_store and response.cache_control.private
         assert not response.headers.getlist("Set-Cookie")
     assert _reconcile_job(db_session, case).generation == generation + 2
@@ -76,37 +78,21 @@ def test_unknown_notification_creates_no_reconciliation_or_financial_fact(
     case = payment_case
     before = _financial_state(db_session, case)
     unknown_id = str(uuid4())
-    response = client.post(ENDPOINT, json={"bankOrderId": unknown_id})
-    assert response.status_code == 202 and unknown_id not in response.get_data(as_text=True)
+    response = client.get(ENDPOINT, query_string={"mdOrder": unknown_id})
+    assert response.status_code == 200 and unknown_id not in response.get_data(as_text=True)
     assert _financial_state(db_session, case) == before
     assert BackgroundJob.query(db_sess=db_session).filter_by(kind=JobKind.reconcile_payment).count() == 0
     assert case.gateway.register_calls == [] and case.gateway.status_calls == []
 
 
-@pytest.mark.parametrize("invalid", ["financial_keys", "malformed", "oversize", "non_json", "bank_id"])
-def test_invalid_notification_cannot_change_jobs_or_financial_state(
-    client, db_session: Session, payment_case: PaymentCase, invalid: str,
-):
+def test_json_notification_is_no_longer_accepted(client, db_session: Session, payment_case: PaymentCase):
     case = payment_case
     _start(case)
     bank_id = _attempt(db_session, case).bankOrderId
     before = _financial_state(db_session, case)
     generation = _reconcile_job(db_session, case).generation
-    if invalid == "financial_keys":
-        response = client.post(ENDPOINT, json={
-            "bankOrderId": bank_id, "paidAmountKopecks": case.total_kopecks, "buyerEmail": PRIVATE_CANARY,
-        })
-    elif invalid == "malformed":
-        response = client.post(ENDPOINT, data='{"bankOrderId":"' + PRIVATE_CANARY, content_type="application/json")
-    elif invalid == "oversize":
-        response = client.post(ENDPOINT, data='{"bankOrderId":"' + PRIVATE_CANARY + "x" * 8192 + '"}', content_type="application/json")
-    elif invalid == "non_json":
-        response = client.post(ENDPOINT, data=PRIVATE_CANARY, content_type="text/plain")
-    else:
-        response = client.post(ENDPOINT, json={"bankOrderId": "../../" + PRIVATE_CANARY})
-    assert response.status_code == {"oversize": 413, "non_json": 415}.get(invalid, 400)
-    assert PRIVATE_CANARY not in response.get_data(as_text=True)
-    assert response.cache_control.no_store and not response.headers.getlist("Set-Cookie")
+    response = client.post(ENDPOINT, json={"bankOrderId": bank_id})
+    assert response.status_code == 405
     assert _reconcile_job(db_session, case).generation == generation
     assert _financial_state(db_session, case) == before
     assert len(case.gateway.register_calls) == 1 and case.gateway.status_calls == []
@@ -124,10 +110,10 @@ def test_notification_rate_limit_has_retry_after_and_does_not_resignal_when_reje
     generation = _reconcile_job(db_session, case).generation
     monkeypatch.setitem(app.config, "SALES_CONFIG", replace(case.context.config, callback_rate=1))
     monkeypatch.setattr(rates, "get_datetime_utc", lambda: NOW)
-    first = client.post(ENDPOINT, json={"bankOrderId": bank_id})
-    assert first.status_code == 202
+    first = client.get(ENDPOINT, query_string={"mdOrder": bank_id})
+    assert first.status_code == 200
     for headers in ({}, {"X-Forwarded-For": "203.0.113.19"}):
-        rejected = client.post(ENDPOINT, json={"bankOrderId": bank_id}, headers=headers)
+        rejected = client.get(ENDPOINT, query_string={"mdOrder": bank_id}, headers=headers)
         assert rejected.status_code == 429
         assert 1 <= int(rejected.headers["Retry-After"]) <= 60
         assert rejected.cache_control.no_store and not rejected.headers.getlist("Set-Cookie")
@@ -136,9 +122,9 @@ def test_notification_rate_limit_has_retry_after_and_does_not_resignal_when_reje
     assert len(case.gateway.register_calls) == 1 and case.gateway.status_calls == []
 
 
-def test_notification_body_does_not_leak_to_reply_or_request_logs(client, app: Flask, payment_case: PaymentCase):
-    response = client.post(ENDPOINT, json={"bankOrderId": PRIVATE_CANARY})
-    assert response.status_code == 202
+def test_notification_parameters_do_not_leak_to_reply_or_request_logs(client, app: Flask, payment_case: PaymentCase):
+    response = client.get(ENDPOINT, query_string={"mdOrder": PRIVATE_CANARY, "checksum": PRIVATE_CANARY})
+    assert response.status_code == 200
     assert PRIVATE_CANARY not in response.get_data(as_text=True)
     assert response.cache_control.no_store and response.cache_control.private
     assert not response.headers.getlist("Set-Cookie")
@@ -149,3 +135,16 @@ def test_notification_body_does_not_leak_to_reply_or_request_logs(client, app: F
     for path in Path(app.config["TEST_STORAGE_ROOT"]).rglob("*.csv"):
         assert PRIVATE_CANARY not in path.read_text(encoding="utf-8")
     assert payment_case.gateway.register_calls == [] and payment_case.gateway.status_calls == []
+
+
+def test_malformed_alfa_callbacks_and_head_cannot_schedule_a_reconciliation(client, db_session: Session, payment_case: PaymentCase):
+    _start(payment_case)
+    bank_id = _attempt(db_session, payment_case).bankOrderId
+    generation = _reconcile_job(db_session, payment_case).generation
+    for query in ([], [("mdOrder", bank_id), ("mdOrder", bank_id)], [("mdOrder", "../" + PRIVATE_CANARY)]):
+        response = client.get(ENDPOINT, query_string=query)
+        assert response.status_code == 400
+        assert response.json["code"] == "invalid_payment_notification"
+        assert PRIVATE_CANARY not in response.get_data(as_text=True)
+    assert client.head(ENDPOINT, query_string={"mdOrder": bank_id}).status_code == 200
+    assert _reconcile_job(db_session, payment_case).generation == generation

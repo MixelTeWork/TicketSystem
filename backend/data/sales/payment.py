@@ -36,11 +36,6 @@ class PaymentAttempt(SqlAlchemyBase, IdMixin):
         UniqueConstraint("orderId", "number", name="uq_payment_attempt_number"),
         UniqueConstraint("orderId", "activeSlot", name="uq_payment_attempt_active"),
         UniqueConstraint("orderId", "startRequestId", name="uq_payment_attempt_request"),
-        CheckConstraint(
-            "(startRequestId IS NULL AND gatewayFingerprint IS NULL AND dispatchedAt IS NULL) OR "
-            "(startRequestId IS NOT NULL AND gatewayFingerprint IS NOT NULL)",
-            name="payment_attempt_intent_metadata",
-        ),
         CheckConstraint("number >= 1", name="payment_attempt_number_positive"),
         CheckConstraint("activeSlot IS NULL OR activeSlot = 1", name="payment_attempt_slot_valid"),
         CheckConstraint(
@@ -74,6 +69,12 @@ class PaymentAttempt(SqlAlchemyBase, IdMixin):
     merchantOrderId: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     expectedAmountKopecks: Mapped[int] = mapped_column(BigInteger, nullable=False)
     createdAt: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    startRequestId: Mapped[str] = mapped_column(String(36), nullable=False, active_history=True)
+    gatewayFingerprint: Mapped[bytes] = mapped_column(
+        LargeBinary(32).with_variant(BINARY(32), "mysql"),
+        nullable=False,
+        active_history=True,
+    )
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="RUB", server_default="RUB")
     state: Mapped[PaymentState] = mapped_column(
         Enum(PaymentState, native_enum=False, create_constraint=True, name="payment_attempt_state"),
@@ -96,13 +97,6 @@ class PaymentAttempt(SqlAlchemyBase, IdMixin):
     refundedAmountKopecks: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     checkedAt: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     errorCode: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
-    startRequestId: Mapped[str | None] = mapped_column(String(36), nullable=True, default=None, active_history=True)
-    gatewayFingerprint: Mapped[bytes | None] = mapped_column(
-        LargeBinary(32).with_variant(BINARY(32), "mysql"),
-        nullable=True,
-        default=None,
-        active_history=True,
-    )
     dispatchedAt: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None, active_history=True)
     observationState: Mapped[str | None] = mapped_column(String(16), nullable=True, default=None)
     observationReason: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)

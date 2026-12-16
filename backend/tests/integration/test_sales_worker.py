@@ -231,7 +231,7 @@ def test_callback_and_payment_replay_cannot_bypass_per_order_poll_cooldown(
     assert len(case.payment.gateway.status_calls) == 1
 
     case.instant = NOW + timedelta(seconds=31)
-    assert client.post("/api/public/sales/v1/payment-notifications", json={"bankOrderId": bank_id}).status_code == 202
+    assert client.get("/api/public/sales/v1/payment-notifications", query_string={"mdOrder": bank_id}).status_code == 200
     assert case.run(max_jobs=1, max_attempts=2).deferred == 1
     assert len(case.payment.gateway.status_calls) == 1
     assert _job(db_session, case).runAfter == NOW + timedelta(seconds=60)
@@ -355,7 +355,7 @@ def test_repeated_authenticated_paid_status_preserves_issuance_backoff_and_exhau
     db_session.rollback()
 
     case.instant = NOW + timedelta(seconds=60)
-    assert client.post("/api/public/sales/v1/payment-notifications", json={"bankOrderId": bank_id}).status_code == 202
+    assert client.get("/api/public/sales/v1/payment-notifications", query_string={"mdOrder": bank_id}).status_code == 200
     assert case.run(max_jobs=1).completed == 1
     after = _job_fact(_job(db_session, case, JobKind.issue_order))
     assert len(case.payment.gateway.status_calls) == 2

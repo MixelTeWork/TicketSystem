@@ -123,6 +123,8 @@ test("editing a ticket type updates its event list without refetching it", async
 	client.setQueryData(["ticket_types", "7"], [type, other]);
 	const otherEventType = { ...type, id: 11, name: "Another event" };
 	client.setQueryData(["ticket_types", "9"], [otherEventType]);
+	client.setQueryData(["ticket_catalog", "7"], { eventId: 7, categories: [] });
+	client.setQueryData(["ticket_catalog", "9"], { eventId: 9, categories: [] });
 	const unrelatedState = client.getQueryState(["ticket_types", "9"]);
 	const fetchMock = vi.fn().mockResolvedValue(response(updated));
 	vi.stubGlobal("fetch", fetchMock);
@@ -130,7 +132,7 @@ test("editing a ticket type updates its event list without refetching it", async
 	{
 		expect(client.getQueryData(["ticket_types", "7"])).toEqual([updated, other]);
 	});
-	const { result } = renderHook(() => ({ list: useTicketTypes(7), mutation: useMutationUpdateTicketType("9", onSuccess) }), { wrapper });
+	const { result } = renderHook(() => ({ list: useTicketTypes(7), mutation: useMutationUpdateTicketType("9", 7, onSuccess) }), { wrapper });
 	await act(async () =>
 	{
 		await result.current.mutation.mutateAsync({ img: null, pattern: type.pattern });
@@ -139,6 +141,8 @@ test("editing a ticket type updates its event list without refetching it", async
 	expect(client.getQueryData(["ticket_type", "9"])).toEqual(updated);
 	expect(client.getQueryData(["ticket_types", "9"])).toEqual([otherEventType]);
 	expect(client.getQueryState(["ticket_types", "9"])).toBe(unrelatedState);
+	expect(client.getQueryState(["ticket_catalog", "7"])?.isInvalidated).toBe(true);
+	expect(client.getQueryState(["ticket_catalog", "9"])?.isInvalidated).toBe(false);
 	expect(onSuccess).toHaveBeenCalledTimes(1);
 	expect(fetchMock).toHaveBeenCalledTimes(1);
 	expect(fetchMock).toHaveBeenCalledWith("/api/ticket_types/9", expect.objectContaining({ method: "POST" }));
@@ -154,7 +158,7 @@ test("editing a ticket design preserves a newer design of another type in the mo
 	client.setQueryData(["ticket_type", "10"], newerOther, { updatedAt: 200 });
 	const updated = { ...type, imageId: 42 };
 	vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(updated)));
-	const { result } = renderHook(() => ({ list: useTicketTypes(7), mutation: useMutationUpdateTicketType(9) }), { wrapper });
+	const { result } = renderHook(() => ({ list: useTicketTypes(7), mutation: useMutationUpdateTicketType(9, 7) }), { wrapper });
 	await act(async () => { await result.current.mutation.mutateAsync({ img: null, pattern: type.pattern }); });
 	await waitFor(() => expect(result.current.list.data?.[0]).toEqual(updated));
 	expect(client.getQueryData(["ticket_type", "9"])).toEqual(updated);

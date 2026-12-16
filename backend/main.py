@@ -7,24 +7,12 @@ import bafser_config
 from bafser import AppConfig, ImageProcessingConfig, TrustedClientIP, create_app
 
 from scripts.init_dev_values import init_dev_values
-from services.sales.config import SalesConfig
+from services.sales.contracts import normalize_buyer_email
+from services.sales.runtime import build_sales_runtime, load_sales_config
 from services.sales.worker import WorkerConfig
 
-sales_config = SalesConfig(
-    enabled=bafser_config.sales_enabled,
-    seller_id=bafser_config.sales_seller_id,
-    public_origin=bafser_config.sales_public_origin,
-    catalog_dir=bafser_config.sales_catalog_dir,
-    private_dir=bafser_config.STORAGE_DIR / "sales",
-    max_tickets=bafser_config.sales_max_tickets,
-    reservation_seconds=bafser_config.sales_reservation_seconds,
-    access_seconds=bafser_config.sales_access_seconds,
-    quote_rate=bafser_config.sales_quote_rate,
-    order_rate=bafser_config.sales_order_rate,
-    status_rate=bafser_config.sales_status_rate,
-    payment_rate=bafser_config.sales_payment_rate,
-    callback_rate=bafser_config.sales_callback_rate,
-)
+sales_config = load_sales_config(bafser_config.deployment_env, private_dir=bafser_config.STORAGE_DIR / "sales")
+sales_runtime = build_sales_runtime(sales_config, bafser_config.deployment_env)
 
 config = AppConfig(
     FRONTEND_FOLDER=bafser_config.frontend_folder,
@@ -52,20 +40,16 @@ config.add_data_folder("FONTS_FOLDER", bafser_config.storage_path + "/fonts", mo
 config.add_secret_key_rnd("API_SECRET_KEY", bafser_config.storage_path + "/secret_key_api.txt")
 config.add_secret_key_rnd("RATE_LIMIT_SECRET_KEY", bafser_config.storage_path + "/rate_limit_secret_key.txt")
 config.add("SALES_CONFIG", sales_config)
+config.add("SALES_DELIVERY_CONFIG", sales_runtime.delivery)
+config.add("SALES_WORKER_CONFIG", WorkerConfig())
+if bafser_config.stage_mode and sales_config.enabled:
+    config.add("STAGE_BUYER_EMAIL", normalize_buyer_email(bafser_config.deployment_env["STAGE_BUYER_EMAIL"]))
 if sales_config.configured:
     config.add_data_folder("SALES_PRIVATE_DIR", str(sales_config.private_dir), mode=0o700)
     config.add_data_folder("SALES_CATALOG_DIR", str(sales_config.catalog_dir), mode=0o755)
 
 app, run = create_app(__name__, config)
-if bafser_config.sales_enabled and not app.config["SALES_CONFIG"].configured:
-    raise ValueError("Enabled sales require seller, public origin and an absolute persistent catalog directory")
-
-# The real merchant profile is installed only after the separate bank/fiscal qualification.
-app.extensions["sales_gateway"] = None
-app.extensions["sales_mail_transport"] = None
-app.config["SALES_DELIVERY_CONFIG"] = None
-app.config["SALES_WORKER_CONFIG"] = WorkerConfig()
-if bafser_config.sales_enabled and not app.testing:
-    raise ValueError("Real payment profile qualification is required before enabling public sales")
+app.extensions["sales_gateway"] = sales_runtime.gateway
+app.extensions["sales_mail_transport"] = sales_runtime.mail_transport
 
 run(__name__ == "__main__", init_dev_values=init_dev_values, port=5001)

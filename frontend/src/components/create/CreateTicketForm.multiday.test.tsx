@@ -70,11 +70,11 @@ test("replays the frozen request after lost response and remount, upserting the 
 test("quota confirmation uses the same requestId and payload, zero price and zero limit", async () =>
 {
 	let finish!: (response: Response) => void;
-	const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ msg: "Лимит", code: "ticket_limit_confirmation_required", details: { typeId: 9, quantity: 0, issuedCount: 0, remaining: 0 } }), { status: 409 })).mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+	const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ msg: "Лимит", code: "ticket_limit_confirmation_required", details: { typeId: 9, quantity: 0, issuedCount: 0, reservedCount: 0, remaining: 0 } }), { status: 409 })).mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
 	vi.stubGlobal("fetch", fetchMock);
 	const { element, close } = setup();
 	render(element); submit();
-	await screen.findByText(/Лимит: 0 · Выдано: 0/);
+	await screen.findByText(/Лимит: 0 · Выдано: 0 · Забронировано: 0/);
 	expect(screen.queryByText("Лимит", { exact: true })).toBeNull();
 	expect(screen.getAllByRole("alert")).toHaveLength(1);
 	expect(screen.getByText("Гость", { exact: true })).toBeTruthy();
@@ -97,7 +97,7 @@ test("quota confirmation uses the same requestId and payload, zero price and zer
 
 test("an uncertain over-limit response replays the confirmed request without another quota decision", async () =>
 {
-	const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ msg: "Лимит", code: "ticket_limit_confirmation_required", details: { quantity: 0, issuedCount: 0, remaining: 0 } }), { status: 409 })).mockRejectedValueOnce(new TypeError("lost response")).mockResolvedValueOnce(new Response(JSON.stringify(ticket)));
+	const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ msg: "Лимит", code: "ticket_limit_confirmation_required", details: { quantity: 0, issuedCount: 0, reservedCount: 0, remaining: 0 } }), { status: 409 })).mockRejectedValueOnce(new TypeError("lost response")).mockResolvedValueOnce(new Response(JSON.stringify(ticket)));
 	vi.stubGlobal("fetch", fetchMock);
 	const { element, close } = setup();
 	render(element); submit();
@@ -112,7 +112,7 @@ test("an uncertain over-limit response replays the confirmed request without ano
 
 test("cancelling the compact quota restores every draft field before a new intent", async () =>
 {
-	const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ msg: "Лимит", code: "ticket_limit_confirmation_required", details: { quantity: 0, issuedCount: 0, remaining: 0 } }), { status: 409 })).mockResolvedValueOnce(new Response(JSON.stringify(ticket)));
+	const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ msg: "Лимит", code: "ticket_limit_confirmation_required", details: { quantity: 0, issuedCount: 0, reservedCount: 0, remaining: 0 } }), { status: 409 })).mockResolvedValueOnce(new Response(JSON.stringify(ticket)));
 	vi.stubGlobal("fetch", fetchMock);
 	const { element, close } = setup();
 	render(element);

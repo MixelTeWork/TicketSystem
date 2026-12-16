@@ -34,6 +34,7 @@ from services.sales.gateway import (
 from utils.dates import as_utc_naive
 
 _API_BASES = {"https://alfa.rbsuat.com/payment/rest", "https://payment.alfabank.ru/payment/rest"}
+_EXPIRED_PAYMENT_ACTION = -2007
 _MAX_WIRE_AMOUNT = 999_999_999_999
 _MAX_RESPONSE_BYTES = 1024 * 1024
 
@@ -329,6 +330,10 @@ class AlfaGateway:
         state = GatewayState.unknown
         if not chargeback and action == 0 and paid == amount and order_status in (2, 4) and payment_state in ("DEPOSITED", "REFUNDED"):
             state = GatewayState.paid
+        elif not chargeback and (order_status, action, payment_state, paid, refunded) == (6, _EXPIRED_PAYMENT_ACTION, "DECLINED", 0, 0):
+            # Alfa reports this terminal combination after the payment window expires.
+            if _integer(payment.get("approvedAmount", 0)) == 0:
+                state = GatewayState.closed
         elif not chargeback and paid == 0 and refunded == 0 and order_status in (0, 1, 5, 6) and payment_state in ("CREATED", "APPROVED", "DECLINED"):
             state = GatewayState.pending
         reason = None
@@ -343,7 +348,6 @@ class AlfaGateway:
                 reason = ObservationReason.unsupported_status
             else:
                 reason = ObservationReason.inconsistent_status
-        # Decline, not-found and a local deadline do not prove irrevocable closure.
         return PaymentObservation(
             merchant_id,
             bank_id,

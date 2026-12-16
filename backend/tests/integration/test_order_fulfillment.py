@@ -85,6 +85,7 @@ def _mark_paid(
         expected = context.total * 100 + expected_extra
         session.add(PaymentAttempt(
             orderId=order.id, number=1, merchantOrderId=uuid4().hex,
+            startRequestId=str(uuid4()), gatewayFingerprint=b"g" * 32,
             expectedAmountKopecks=expected, createdAt=NOW + timedelta(minutes=1),
             state=attempt_state, activeSlot=None if attempt_state in (PaymentState.paid, PaymentState.closed) else 1,
             bankOrderId=None if missing_bank else str(uuid4()), paidAmountKopecks=expected if paid_amount is None else paid_amount,
@@ -220,6 +221,7 @@ def test_contradictory_paid_facts_need_review_without_issuing(
     if problem == "multiple":
         db_session.add(PaymentAttempt(
             orderId=context.order_id, number=2, merchantOrderId=uuid4().hex,
+            startRequestId=str(uuid4()), gatewayFingerprint=b"g" * 32,
             expectedAmountKopecks=context.total * 100, createdAt=NOW + timedelta(minutes=2),
             state=PaymentState.closed, activeSlot=None,
         ))

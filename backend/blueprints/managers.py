@@ -1,4 +1,4 @@
-from bafser import TJson, doc_api, get_json_values_from_req, jsonify_list, protected_route, randstr, response_msg, response_not_found
+from bafser import TJson, doc_api, get_json_values_from_req, jsonify_list, protected_route, response_msg, response_not_found
 from flask import Blueprint
 
 from data import Operations, Roles
@@ -22,17 +22,7 @@ def add_managers():
     user = User.current
     name, login = get_json_values_from_req(("name", str), ("login", str))
 
-    existing_user = User.get_by_login(login, includeDeleted=True)
-    if existing_user is not None:
-        return response_msg(f"User with login '{login}' already exist", 400)
-
-    password = randstr(8)
-    manager = User.new(user, login, password, name, [Roles.manager])
-
-    manager_json = manager.get_dict()
-    manager_json["password"] = password
-
-    return manager_json
+    return User.create_with_password(user, login, name, Roles.manager)
 
 
 @bp.delete("/api/managers/<int:managerId>")

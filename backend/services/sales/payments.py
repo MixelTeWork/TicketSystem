@@ -21,7 +21,6 @@ from data.sales.payment import PaymentAttempt
 from data.sales.sale import Sale
 from data.sales.states import FulfillmentState, PaymentState, ReservationState
 from services.sales.access import hash_order_access_token, matches_order_token
-from services.sales.catalog import queue_catalog_update
 from services.sales.gateway import (
     PAYMENT_URL_MAX_LENGTH,
     BasketItem,
@@ -37,7 +36,7 @@ from services.sales.gateway import (
     valid_bank_id,
     valid_merchant_id,
 )
-from services.sales.orders import retry_sales_transaction
+from services.sales.orders import release_order_hold, retry_sales_transaction
 from utils.dates import as_utc_naive
 
 
@@ -212,7 +211,7 @@ def reconcile_order_payment(order_id: int, *, gateway: PaymentGateway, now: date
         if len(attempts) != 1:
             return None
         attempt = attempts[0]
-        if attempt.gatewayFingerprint != profile or attempt.startRequestId is None:
+        if attempt.gatewayFingerprint != profile:
             _attention(order, attempt, "payment_profile_changed", _now(now), session)
             return None
         if attempt.dispatchedAt is None:
@@ -453,7 +452,6 @@ def _view(order: Order, attempt: PaymentAttempt | None, gateway: PaymentGateway,
         and order.paidAt is None
         and order.expiresAt > now
         and attempt.state in (PaymentState.registering, PaymentState.pending, PaymentState.unknown)
-        and attempt.gatewayFingerprint is not None
         and hmac.compare_digest(attempt.gatewayFingerprint, _profile(gateway))
         and gateway.validate_payment_url(attempt.paymentUrl, attempt.bankOrderId)
     ):
@@ -503,29 +501,15 @@ def _release(
     *,
     evidence: tuple[str, str, str] | None = None,
 ) -> None:
-    previous_payment, previous_hold = order.paymentState, order.reservationState
     attempt.state, attempt.activeSlot, attempt.checkedAt = PaymentState.closed, None, now
     attempt.errorCode = "payment_never_dispatched" if source == "payment_never_dispatched" else None
-    order.paymentState, order.reservationState = PaymentState.closed, ReservationState.released
     if order.fulfillmentState != FulfillmentState.manual_review:
         order.attentionCode = None
-    changes: list[tuple[str, object, object]] = [
-        ("paymentState", previous_payment, order.paymentState),
-        ("reservationState", previous_hold, order.reservationState),
-        ("source", None, source),
-    ]
+    audit_details: tuple[tuple[str, object, object], ...] = ()
     if evidence is not None:
         operator, evidence_type, reference = evidence
-        changes.extend((("operator", None, operator), ("bankEvidenceType", None, evidence_type), ("bankEvidenceRef", None, reference)))
-    Log.updated(
-        order,
-        None,
-        changes=changes,
-        now=now,
-        commit=False,
-        db_sess=session,
-    )
-    queue_catalog_update(event, now=now)
+        audit_details = (("operator", None, operator), ("bankEvidenceType", None, evidence_type), ("bankEvidenceRef", None, reference))
+    release_order_hold(order, event, source=source, now=now, session=session, audit_details=audit_details)
 
 
 def _prepare_dispatch(order_id: int, gateway: PaymentGateway, now: datetime | None) -> _Dispatch | None:
@@ -543,18 +527,16 @@ def _prepare_dispatch(order_id: int, gateway: PaymentGateway, now: datetime | No
         if attempt.paidAmountKopecks or attempt.refundedAmountKopecks:
             _attention(order, attempt, "payment_facts_inconsistent", instant, session)
             return None
-        if order.expiresAt <= instant and attempt.startRequestId is not None and attempt.gatewayFingerprint is not None:
-            attempt.errorCode = "payment_never_dispatched"
+        if order.expiresAt <= instant:
             _release(order, attempt, event, "payment_never_dispatched", instant, session)
             return None
-        if attempt.gatewayFingerprint != profile or attempt.startRequestId is None:
+        if attempt.gatewayFingerprint != profile:
             _attention(order, attempt, "payment_profile_changed", instant, session)
             return None
         intent = _request(order, attempt.merchantOrderId, session)
         gateway.validate_registration(intent)
         instant = _now(now)
         if order.expiresAt <= instant:
-            attempt.errorCode = "payment_never_dispatched"
             _release(order, attempt, event, "payment_never_dispatched", instant, session)
             return None
         # This monotonic fact must be acknowledged by COMMIT before register().

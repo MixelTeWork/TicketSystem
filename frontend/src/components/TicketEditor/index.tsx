@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useFonts } from "../../api/fonts";
 import { getTicketPreview, useMutationUpdateTicketType, useTicketType, type TicketPreview } from "../../api/ticketTypes";
 import displayError from "../../utils/displayError";
@@ -15,7 +15,7 @@ import type { FontTypes } from "./types";
 export default function TicketTypeEditor({ typeId, eventId, open, close }: EditTicketTypeFormProps)
 {
 	const editor = useEditor();
-	const mutation = useMutationUpdateTicketType(typeId);
+	const mutation = useMutationUpdateTicketType(typeId, eventId);
 	const ttype = useTicketType(typeId);
 	const fonts = useFonts();
 	const refCanvas = useRef<HTMLCanvasElement>(null);
@@ -32,19 +32,26 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 	const initializedFor = useRef<number | null>(null);
 	const resourceError = useSyncExternalStore(editor.subscribeDraw, () => editor.error);
 	const { reset } = mutation;
+	const { setNull: clearPreview } = preview;
+	const { setF: stopPreviewLoading } = previewLoading;
 	const tryClose = close ? () => { if (!savingRef.current) close(); } : undefined;
 
-	function closePreview()
+	const cancelPreview = useCallback(() =>
 	{
 		previewRequest.current?.abort();
 		previewRequest.current = null;
-		preview.setNull();
-		previewLoading.setF();
-	}
+	}, []);
+
+	const closePreview = useCallback(() =>
+	{
+		cancelPreview();
+		clearPreview();
+		stopPreviewLoading();
+	}, [cancelPreview, clearPreview, stopPreviewLoading]);
 
 	async function showPreview(savedTypeId: number)
 	{
-		previewRequest.current?.abort();
+		cancelPreview();
 		const controller = new AbortController();
 		previewRequest.current = controller;
 		preview.setNull();
@@ -96,24 +103,18 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 		return () =>
 		{
 			initializedFor.current = null;
-			previewRequest.current?.abort();
-			previewRequest.current = null;
+			cancelPreview();
 		};
-	}, [editor]);
+	}, [cancelPreview, editor]);
 
 	useEffect(() =>
 	{
 		const setImageSelection = imageSelection.set;
 		const setIsNewImage = isNewImage.set;
 		const clearSaveError = saveError.setNull;
-		const clearPreview = preview.setNull;
-		const stopPreviewLoading = previewLoading.setF;
 		if (!open)
 		{
-			previewRequest.current?.abort();
-			previewRequest.current = null;
-			clearPreview();
-			stopPreviewLoading();
+			closePreview();
 			initializedFor.current = null;
 			reset();
 			clearSaveError();
@@ -123,17 +124,14 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 		}
 		else if (ttype.data && initializedFor.current != typeId)
 		{
-			previewRequest.current?.abort();
-			previewRequest.current = null;
-			clearPreview();
-			stopPreviewLoading();
+			closePreview();
 			editor.setData(ttype.data.imageId, structuredClone(ttype.data.pattern));
 			setImageSelection(ttype.data.imageId == null);
 			setIsNewImage(false);
 			clearSaveError();
 			initializedFor.current = typeId;
 		}
-	}, [open, typeId, ttype.data, editor, reset, imageSelection.set, isNewImage.set, saveError.setNull, preview.setNull, previewLoading.setF]);
+	}, [open, typeId, ttype.data, editor, reset, imageSelection.set, isNewImage.set, saveError.setNull, closePreview]);
 
 	useEffect(() =>
 	{

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, TypedDict
 
-from bafser import PublicError, Role, UserBase, UserKwargs, UserRole
+from bafser import PublicError, Role, UserBase, UserKwargs, UserRole, randstr
 from sqlalchemy import ForeignKey, Integer, orm
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -74,6 +74,14 @@ class User(UserBase):
         """Load permissions in batches rather than multiplying each user's rows."""
         return (orm.selectinload(User.roles).joinedload(UserRole.role).selectinload(Role.permissions),)
 
+    @classmethod
+    def create_with_password(cls, actor: User, login: str, name: str, role: int, *, bossId: int | None = None) -> UserWithPasswordData:
+        if cls.get_by_login(login, includeDeleted=True) is not None:
+            raise PublicError(f"User with login '{login}' already exist")
+        password = randstr(8)
+        user = cls.new(actor, login, password, name, [role], bossId)
+        return {**user.get_dict(), "password": password}
+
     @staticmethod
     def all_managers(*, db_sess: Session | None = None) -> list[User]:
         """Return non-deleted users with the manager role."""
@@ -96,11 +104,6 @@ class User(UserBase):
             .options(*User.list_options())
             .all()
         )
-
-    @staticmethod
-    def all_with_event_access(eventId: int, *, db_sess: Session | None = None) -> list[User]:
-        """Return non-deleted users with access to the event."""
-        return User.query(db_sess=db_sess).filter(User.access.any(PermissionAccess.eventId == eventId)).options(*User.list_options()).all()
 
     def is_organizer(self) -> bool:
         return self.is_admin() or self.has_any_role((Roles.owner, Roles.manager))

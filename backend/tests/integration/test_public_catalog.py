@@ -92,8 +92,9 @@ def test_catalog_has_explicit_public_fields_and_all_availability_states(db_sessi
     context = public_catalog_context
     _held_order(db_session, context)
     data = build_catalog(context.sale.id, config=context.config, now=NOW)
-    assert set(data) == {"schemaVersion", "catalogVersion", "generatedAt", "event", "ticketTypes"}
+    assert set(data) == {"schemaVersion", "catalogVersion", "generatedAt", "event", "ticketTypes", "maxTickets"}
     assert data["schemaVersion"] == 1
+    assert data["maxTickets"] == context.config.max_tickets
     assert data["generatedAt"] == "2026-11-19T12:00:00Z"
     assert data["event"] == {"id": context.event.id, "name": "Public concert", "date": "2026-11-20", "endDate": "2026-11-20"}
     assert [(item["name"], item["status"]) for item in data["ticketTypes"]] == [
@@ -178,7 +179,6 @@ def test_missing_or_corrupt_public_file_is_repaired(
 def test_replace_failure_keeps_old_file_and_does_not_acknowledge_new_version(
     db_session: Session, public_catalog_context: PublicCatalogContext, monkeypatch: pytest.MonkeyPatch,
 ):
-    from services.sales import catalog as public_catalog
     from data.event import Event
 
     context = public_catalog_context
@@ -192,7 +192,7 @@ def test_replace_failure_keeps_old_file_and_does_not_acknowledge_new_version(
         raise OSError("Simulated full disk")
 
     with monkeypatch.context() as patch:
-        patch.setattr(public_catalog.os, "replace", fail_replace)
+        patch.setattr(os, "replace", fail_replace)
         with pytest.raises(OSError, match="Simulated full disk"):
             publish_catalog(context.sale.id, config=context.config)
     assert context.path.read_bytes() == previous

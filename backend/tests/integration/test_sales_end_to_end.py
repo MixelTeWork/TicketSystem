@@ -188,8 +188,8 @@ def _reserve_and_start(client: FlaskClient, case: SalesFlowCase, prepared: Prepa
 
 def _notify_paid(client: FlaskClient, case: SalesFlowCase, order: GuestOrder) -> None:
     case.gateway.pay(order.merchant_id)
-    response = client.post(f"{PREFIX}/payment-notifications", json={"bankOrderId": order.bank_id})
-    assert response.status_code == 202
+    response = client.get(f"{PREFIX}/payment-notifications", query_string={"mdOrder": order.bank_id})
+    assert response.status_code == 200
 
 
 def _run_until_sent(case: SalesFlowCase, orders: tuple[GuestOrder, ...]) -> None:

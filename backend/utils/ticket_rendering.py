@@ -111,6 +111,7 @@ class _Object:
 
 @dataclass(frozen=True)
 class _Snapshot:
+    ticket: TicketRenderData
     objects: tuple[_Object, ...] | None
     image: _FileData
     fonts: dict[int, _FileData]
@@ -293,6 +294,17 @@ def _read_file(path: str | Path | None, roots: tuple[str | Path, ...], extension
         return _FileData("unsafe")
 
 
+def ticket_pattern_font_ids(pattern: object, max_objects: int) -> set[int]:
+    objects = pattern.get("objects") if isinstance(pattern, dict) else None
+    if not isinstance(objects, list) or len(objects) > max_objects:
+        return set()
+    return {
+        obj["f"]
+        for obj in objects
+        if isinstance(obj, dict) and type(obj.get("f")) is int and 0 <= obj["f"] <= 2_147_483_647
+    }
+
+
 def _snapshot(ticket: TicketRenderData, resources: TicketRenderResources, limits: RenderLimits) -> _Snapshot:
     _validate_ticket(ticket, limits)
     objects = _normalize_pattern(resources.pattern, limits)
@@ -324,7 +336,7 @@ def _snapshot(ticket: TicketRenderData, resources: TicketRenderResources, limits
         "limits": asdict(limits),
     }
     fingerprint = hashlib.sha256(json.dumps(document, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
-    return _Snapshot(objects, image, fonts, fallback, fingerprint)
+    return _Snapshot(ticket, objects, image, fonts, fallback, fingerprint)
 
 
 def ticket_render_fingerprint(
@@ -438,8 +450,12 @@ class TicketRenderBatch:
         self._closed = True
 
     def fingerprint(self, ticket: TicketRenderData, resources: TicketRenderResources) -> str:
+        return self.prepare(ticket, resources).fingerprint
+
+    def prepare(self, ticket: TicketRenderData, resources: TicketRenderResources) -> _Snapshot:
+        """Read the bounded resources used by both the fingerprint and the PNG."""
         self._ensure_open()
-        return ticket_render_fingerprint(ticket, resources, limits=self.limits)
+        return _snapshot(ticket, resources, self.limits)
 
     def render_many(self, tickets: Iterable[tuple[TicketRenderData, TicketRenderResources]]) -> Iterator[RenderedTicket]:
         for ticket, resources in tickets:
@@ -656,10 +672,12 @@ class TicketRenderBatch:
         )
 
     def render(self, ticket: TicketRenderData, resources: TicketRenderResources) -> RenderedTicket:
+        return self.render_prepared(self.prepare(ticket, resources))
+
+    def render_prepared(self, snapshot: _Snapshot) -> RenderedTicket:
         self._ensure_open()
-        snapshot = _snapshot(ticket, resources, self.limits)
         try:
-            return self._render(ticket, snapshot)
+            return self._render(snapshot)
         except RenderError:
             raise
         except ImportError:
@@ -669,9 +687,10 @@ class TicketRenderBatch:
         except (OSError, ValueError, OverflowError):
             raise RenderError("rendering_failed") from None
 
-    def _render(self, ticket: TicketRenderData, snapshot: _Snapshot) -> RenderedTicket:
+    def _render(self, snapshot: _Snapshot) -> RenderedTicket:
         from PIL import Image
 
+        ticket = snapshot.ticket
         matrix = self._qr_matrix(ticket.code)
         background = self._decode_background(snapshot.image)
         objects = snapshot.objects
@@ -724,7 +743,7 @@ def preview_ticket_png(ticket: TicketRenderData, resources: TicketRenderResource
     """Render once at design changes; visual checks never replace the chosen design."""
     messages: list[str] = []
     with TicketRenderBatch() as batch:
-        snapshot = _snapshot(ticket, resources, batch.limits)
+        snapshot = batch.prepare(ticket, resources)
         background = batch._decode_background(snapshot.image)
         if background is None or snapshot.objects is None:
             messages.append("Фон или макет недоступен. Показан стандартный билет.")
@@ -745,4 +764,4 @@ def preview_ticket_png(ticket: TicketRenderData, resources: TicketRenderResource
         font_warning = batch._font_warning(_ticket_texts(ticket), objects, snapshot)
         if font_warning is not None:
             messages.append(font_warning)
-        return batch._render(ticket, snapshot), messages
+        return batch.render_prepared(snapshot), messages

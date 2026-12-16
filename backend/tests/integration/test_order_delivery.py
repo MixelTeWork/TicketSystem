@@ -7,6 +7,7 @@ from email.policy import SMTP
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from weakref import ReferenceType, ref
 
@@ -86,12 +87,16 @@ class RendererDouble:
         document = json.dumps((asdict(data), asdict(resources), self.resource_generation), sort_keys=True, default=str)
         return hashlib.sha256(document.encode()).hexdigest()
 
-    def render(self, data, resources):
+    def prepare(self, data, resources):
+        return SimpleNamespace(data=data, fingerprint=self.fingerprint(data, resources))
+
+    def render_prepared(self, prepared):
         if self.error is not None:
             raise self.error
+        data = prepared.data
         self.calls.append(data.ticket_id)
         png = b"\x89PNG\r\n\x1a\n" + (data.person_name or "").encode() + b"x" * self.padding
-        return RenderedTicket(data.ticket_id, self.fingerprint(data, resources), png)
+        return RenderedTicket(data.ticket_id, prepared.fingerprint, png)
 
 
 @dataclass

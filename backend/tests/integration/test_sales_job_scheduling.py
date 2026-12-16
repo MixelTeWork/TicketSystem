@@ -63,8 +63,8 @@ def test_untrusted_payment_signals_preserve_backoff_attempts_and_exhaustion(
 
     for signal_number in range(1, 4):
         if producer == "callback":
-            response = client.post("/api/public/sales/v1/payment-notifications", json={"bankOrderId": bank_id})
-            assert response.status_code == 202
+            response = client.get("/api/public/sales/v1/payment-notifications", query_string={"mdOrder": bank_id})
+            assert response.status_code == 200
         else:
             assert _start(case, now=NOW + timedelta(seconds=2)) == started
         db_session.rollback()

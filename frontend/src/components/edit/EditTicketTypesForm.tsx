@@ -59,6 +59,10 @@ export default function EditTicketTypesForm({ eventId, event, open, close }: Edi
 	const initialized = useRef<string | null>(null);
 	const mutation = useMutationUpdateCatalog(eventId, close);
 	const multiday = event.dayCount > 1;
+	const dayChoices = multiday ? [
+		...event.days.map(day => ({ offsets: [day.dayOffset], label: calendarDayLabel(day.date), suffix: day.date.slice(-2) })),
+		{ offsets: event.days.map(day => day.dayOffset), label: "Оба дня", suffix: "оба" },
+	] : [];
 	const { reset } = mutation;
 	useEffect(() =>
 	{
@@ -79,15 +83,12 @@ export default function EditTicketTypesForm({ eventId, event, open, close }: Edi
 	{
 		draft.set(previous => previous.map(category => category.key == key ? { ...category, variants: category.variants.map((variant, i) => i == index ? { ...variant, ...patch } : variant) } : category));
 	}
-	function toggle(category: CategoryDraft, offsets: number[])
+	function toggle(category: CategoryDraft, offsets: number[], suffix: string)
 	{
 		const index = category.variants.findIndex(variant => variant.dayOffsets.join(",") == offsets.join(","));
 		if (index >= 0) patchVariant(category.key, index, { selected: !category.variants[index].selected });
 		else
-		{
-			const suffix = offsets.length > 1 ? "оба" : event.days.find(day => day.dayOffset == offsets[0])?.date.slice(-2) ?? String(offsets[0] + 1);
 			patchCategory(category.key, { variants: [...category.variants, { name: `${category.name} ${suffix}`.trim(), price: null, quantity: null, dayOffsets: offsets, selected: true, onlineSaleEnabled: false }] });
-		}
 	}
 	function add()
 	{
@@ -104,7 +105,13 @@ export default function EditTicketTypesForm({ eventId, event, open, close }: Edi
 				{multiday && <div className={styles.categoryHeader}>
 					<label className={styles.categoryName}><span>Категория</span><input aria-label="Название категории" placeholder="Название категории" required value={category.name} disabled={busy} onChange={e => patchCategory(category.key, { name: e.target.value })} /></label>
 					<button type="button" className="button button_small" disabled={busy} onClick={() => patchCategory(category.key, { removed: true })}>Удалить категорию</button>
-					<div className={styles.variantChoices}><span className="muted">Варианты по дням:</span>{[[0], [1], [0, 1]].map(offsets => <label className="check-label" key={offsets.join(",")}><input type="checkbox" disabled={busy} checked={category.variants.some(variant => variant.dayOffsets.join(",") == offsets.join(",") && variant.selected)} onChange={() => toggle(category, offsets)} /><span>{offsets.length > 1 ? "Оба дня" : event.days.find(day => day.dayOffset == offsets[0]) ? calendarDayLabel(event.days.find(day => day.dayOffset == offsets[0])!.date) : `День ${offsets[0] + 1}`}</span></label>)}</div>
+					<div className={styles.variantChoices}>
+						<span className="muted">Варианты по дням:</span>
+						{dayChoices.map(({ offsets, label, suffix }) => <label className="check-label" key={offsets.join(",")}>
+							<input type="checkbox" disabled={busy} checked={category.variants.some(variant => variant.dayOffsets.join(",") == offsets.join(",") && variant.selected)} onChange={() => toggle(category, offsets, suffix)} />
+							<span>{label}</span>
+						</label>)}
+					</div>
 				</div>}
 				{multiday && <div className={styles.typeLabels} aria-hidden="true"><span>Разновидность</span><span>Цена, ₽</span><span>Лимит</span><span /></div>}
 				{category.variants.map((variant, index) =>

@@ -297,6 +297,12 @@ def _execute(lease: JobLease, config: WorkerConfig, sales: SalesConfig) -> _JobR
         result = deliver_order(lease.reference_id, lease=lease, config=delivery, transport=transport)
         return _JobResult(result.done, result.retry_after, result.error_code)
 
+    if lease.kind == JobKind.issue_order:
+        issued = issue_order(lease.reference_id)
+        if issued.status in (IssueStatus.issued, IssueStatus.already_issued, IssueStatus.not_found, IssueStatus.not_ready):
+            return _JobResult(done=True)
+        return _JobResult(done=True, error_code=_code(issued.reason, "fulfillment_manual_review"))
+
     state = _state(lease.reference_id)
     if state is None:
         return _JobResult(done=True)
@@ -306,11 +312,6 @@ def _execute(lease: JobLease, config: WorkerConfig, sales: SalesConfig) -> _JobR
             return _JobResult(done=False, retry_after=remaining)
         expire_order(lease.reference_id)
         return _JobResult(done=True)
-    if lease.kind == JobKind.issue_order:
-        issued = issue_order(lease.reference_id)
-        if issued.status in (IssueStatus.issued, IssueStatus.already_issued, IssueStatus.not_found, IssueStatus.not_ready):
-            return _JobResult(done=True)
-        return _JobResult(done=True, error_code=_code(issued.reason, "fulfillment_manual_review"))
     if lease.kind != JobKind.reconcile_payment:
         return _JobResult(done=True, error_code="unsupported_sales_job")
 

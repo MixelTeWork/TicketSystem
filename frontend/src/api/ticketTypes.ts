@@ -8,8 +8,7 @@ import { ApiError } from "./dataTypes";
 
 const url = "/api/ticket_types";
 export const queryKey = (id: ItemId) => ["ticket_type", `${id}`];
-export const queryKeyLists = () => ["ticket_types"];
-export const queryKeyList = (id: ItemId) => [...queryKeyLists(), `${id}`];
+export const queryKeyList = (id: ItemId) => ["ticket_types", `${id}`];
 export const queryKeyCatalog = (id: ItemId) => ["ticket_catalog", `${id}`];
 
 export interface TicketPreview { image: string | null; warnings: string[]; }
@@ -59,14 +58,16 @@ export function useMutationUpdateCatalog(eventId: ItemId, onSuccess?: () => void
 		}
 	});
 }
-export const useMutationUpdateTicketType = itemMutation<UpdateTicketTypeData, TicketType>(url, (client, data) =>
+export function useMutationUpdateTicketType(typeId: ItemId, eventId: ItemId, onSuccess?: (result: TicketType) => void)
 {
-	client.setQueryData(queryKey(data.id), data);
-	void client.invalidateQueries({ queryKey: ["ticket_catalog"] });
-	for (const [key, items] of client.getQueriesData<TicketType[]>({ queryKey: queryKeyLists() }))
-		if (items?.some(item => item.id == data.id))
-			queryListUpdateItem(client, key, data);
-});
+	const useUpdate = itemMutation<UpdateTicketTypeData, TicketType>(url, (client, data) =>
+	{
+		client.setQueryData(queryKey(data.id), data);
+		queryListUpdateItem(client, queryKeyList(eventId), data);
+		void queryInvalidate(client, queryKeyCatalog(eventId));
+	});
+	return useUpdate(typeId, onSuccess);
+}
 
 export interface UpdateTicketTypeData
 {

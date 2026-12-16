@@ -19,7 +19,7 @@ from bafser import (
     normalize_search,
     normalized_column,
 )
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, case, func, inspect, or_, orm, select
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, case, func, inspect, or_, orm
 from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapped, Mapper, Session, mapped_column
@@ -489,17 +489,6 @@ class Ticket(SqlAlchemyBase, ObjMixin):
                 }
             )
         return result
-
-    @staticmethod
-    def count_for_type_locked(event: Event, ttype: TicketType) -> int:
-        event.require_for_update()
-        if ttype.eventId != event.id:
-            raise ValueError("Разновидность другого мероприятия")
-        return len(
-            event.db_sess.execute(
-                select(Ticket.id).where(Ticket.eventId == event.id, Ticket.typeId == ttype.id, Ticket.deleted.is_(False)).with_for_update()
-            ).all()
-        )
 
     def record_checkin(self, actor: User, day: EventDay, *, now: datetime, commit: bool = False) -> TicketCheckin:
         self.require_for_update()

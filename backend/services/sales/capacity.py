@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from bafser import PublicError
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from data.event import Event
 from data.sales.order import Order, OrderItem
@@ -54,13 +54,15 @@ def get_capacity_counts(event: Event, type_ids: Sequence[int], *, current: bool 
     )
     if current:
         types = types.with_for_update(read=True)
-        issued = issued.with_for_update(read=True)
-        reserved = reserved.with_for_update(read=True)
     quantities = {type_id: quantity for type_id, quantity in session.execute(types)}
     if set(quantities) != set(selected):
         raise ValueError("Capacity requested for an unknown or foreign ticket variant")
-    issued_counts = Counter(session.execute(issued).scalars())
-    reserved_counts = Counter(session.execute(reserved).scalars())
+    if current:
+        issued_counts = Counter(session.execute(issued.with_for_update(read=True)).scalars())
+        reserved_counts = Counter(session.execute(reserved.with_for_update(read=True)).scalars())
+    else:
+        issued_counts = Counter(dict(session.execute(issued.add_columns(func.count()).group_by(Ticket.typeId)).tuples().all()))
+        reserved_counts = Counter(dict(session.execute(reserved.add_columns(func.count()).group_by(OrderItem.typeId)).tuples().all()))
     return {
         type_id: CapacityCounts(
             issued=issued_counts[type_id],

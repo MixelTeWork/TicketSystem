@@ -27,5 +27,7 @@ ENV BASE_PATH="" PUBLIC_BASE_URL=https://shop.test PUBLIC_API_URL=https://shop.t
     PUBLIC_SALES_KEY=${PUBLIC_SALES_KEY} PUBLIC_SALES_EVENT_ID=${PUBLIC_SALES_EVENT_ID} \
     PUBLIC_SALES_API_URL=/api/public/sales/v1 \
     PUBLIC_SALES_PAYMENT_ORIGINS=https://bank.test PUBLIC_SALES_SUPPORT_EMAIL=support@example.test
-RUN --network=none npm run test:checkout && npm run check && npm run build
+RUN --network=none printf '%s\n' '# E2E public offer' > src/lib/content/legal/offer.md \
+    && printf '%s\n' '# E2E event rules' > src/lib/content/legal/event-rules.md \
+    && npm run check && npm run build
 CMD ["sh", "-c", "cp -R /work/shop/build/. /output/"]

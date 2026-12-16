@@ -215,18 +215,18 @@ def test_guest_secret_and_access_expiry_protect_status_and_replay(sales_context:
     context = sales_context
     intent = _intent(context, _cart(context))
     result = reserve_order(context.sale_key, intent, config=context.config, now=NOW)
-    status = get_order_status(result["orderRef"], intent.accessToken, config=context.config, now=NOW)
+    status = get_order_status(result["orderRef"], intent.accessToken, now=NOW)
     assert set(status) == {"orderRef", "orderNumber", "expiresAt", "reservationState", "paymentState", "fulfillmentState",
                            "deliveryState", "total", "currency", "attentionCode"}
     for token in ("b" * 64, "bad", "", "A" * 64):
         with pytest.raises(PublicError) as error:
-            get_order_status(result["orderRef"], token, config=context.config, now=NOW)
+            get_order_status(result["orderRef"], token, now=NOW)
         assert error.value.status == 404
     with pytest.raises(PublicError) as error:
         reserve_order(context.sale_key, replace(intent, accessToken="b" * 64), config=context.config, now=NOW)
     assert error.value.status == 404
     with pytest.raises(PublicError) as error:
-        get_order_status(result["orderRef"], intent.accessToken, config=context.config, now=NOW + timedelta(days=1))
+        get_order_status(result["orderRef"], intent.accessToken, now=NOW + timedelta(days=1))
     assert error.value.status == 404
 
 
@@ -405,6 +405,7 @@ def test_expiry_never_releases_a_started_payment_by_clock_alone(
     order_id = order.id
     db_session.add(PaymentAttempt(
         orderId=order.id, number=1, merchantOrderId=uuid4().hex, expectedAmountKopecks=10_000, createdAt=NOW,
+        startRequestId=str(uuid4()), gatewayFingerprint=b"g" * 32,
         state=PaymentState(attempt_state), activeSlot=None if attempt_state in ("closed", "paid") else 1,
     ))
     # Even an inconsistent cached not_started order flag is insufficient proof.
@@ -707,7 +708,7 @@ def test_status_checks_access_expiry_after_database_lookup(db_session: Session, 
     sql_event.listen(engine, "after_cursor_execute", after_lookup)
     try:
         with pytest.raises(PublicError) as error:
-            get_order_status(created["orderRef"], intent.accessToken, config=context.config)
+            get_order_status(created["orderRef"], intent.accessToken)
         assert error.value.status == 404
     finally:
         sql_event.remove(engine, "after_cursor_execute", after_lookup)

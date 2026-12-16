@@ -14,35 +14,18 @@ if os.environ.get("E2E_TEST_ONLY") != "disposable-browser-stand" or os.environ.g
     "e2e:e2e-only@mysql:3306/ticketsystem_e2e"
 ):
     raise RuntimeError("This launcher is restricted to the disposable E2E database")
-if os.environ.get("TICKETSYSTEM_STORAGE_DIR") != "/state" or os.environ.get("TICKETSYSTEM_SALES_ENABLED") != "0":
+if os.environ.get("TICKETSYSTEM_STORAGE_DIR") != "/state" or os.environ.get("TICKETSYSTEM_SALES_ENABLED") != "1":
     raise RuntimeError("Invalid isolated E2E storage or startup configuration")
 
-# No production guard is bypassed: main starts with sales disabled, then this
-# stand-only composition installs the real adapters pointing at isolated sockets.
+# The standard entrypoint builds the configured adapters. Compose supplies the
+# disposable profile and resolves the service hosts inside its internal network.
 from main import app
 from bafser import RequestPolicy, request_policy
 from flask import jsonify, request
-from integrations.alfa import AlfaConfig, AlfaGateway, AlfaReceiptProfile
-from integrations.mail import MailConfig, SMTPConfig, SMTPMailTransport
-from services.sales.delivery import DeliveryConfig
-from services.sales.spool import SpoolConfig
 from services.sales.worker import WorkerConfig
 
-app.config["SALES_CONFIG"] = replace(app.config["SALES_CONFIG"], enabled=True)
-app.extensions["sales_gateway"] = AlfaGateway(AlfaConfig(
-    api_base="https://alfa.rbsuat.com/payment/rest", user_name="r-e2e-api", password="e2e-bank-password",
-    public_origin="https://shop.test",
-    return_url="https://shop.test/tickets/result", fail_url="https://shop.test/tickets/result",
-    payment_origins=("https://bank.test",), registration_enabled=True,
-    receipt=AlfaReceiptProfile(tax_system=0, tax_type=0, payment_method=4, payment_object=4),
-    expiration_timezone="UTC", timeout_seconds=3,
-))
-app.extensions["sales_mail_transport"] = SMTPMailTransport(SMTPConfig(
-    host="mail.test", port=2465, username="e2e-smtp", password="e2e-password", security="ssl", timeout_seconds=3,
-))
-app.config["SALES_DELIVERY_CONFIG"] = DeliveryConfig(
-    spool=SpoolConfig(Path("/state/spool")),
-    mail=MailConfig(sender_email="tickets@example.test", support_email="support@example.test", max_message_bytes=90_000),
+app.config["SALES_DELIVERY_CONFIG"] = replace(
+    app.config["SALES_DELIVERY_CONFIG"],
     retry_seconds=1, prepare_tickets_per_call=20,
 )
 app.config["SALES_WORKER_CONFIG"] = WorkerConfig(

@@ -89,17 +89,22 @@ const useTickets = itemQuery<ResponseTicket[], Ticket[]>(queryKey, id => `/api/e
 export default useTickets;
 export const useTicketStats = itemQuery<TicketStats[]>(queryKeyStats, id => `/api/events/${id}/tickets_stats`);
 
+function refreshEventTickets(client: QueryClient, eventId: ItemId)
+{
+	return Promise.all([queryInvalidate(client, queryKeyStats(eventId)), queryInvalidate(client, queryKeyPages(eventId), false)]);
+}
+
 export function updateTicketCache(client: QueryClient, ticket: Ticket)
 {
 	queryListUpdateItem(client, queryKey(ticket.eventId), ticket);
-	return Promise.all([queryInvalidate(client, queryKeyStats(ticket.eventId)), queryInvalidate(client, queryKeyPages(ticket.eventId), false), queryInvalidate(client, queryKeyTicketPurchase(ticket.id), false)]);
+	return Promise.all([refreshEventTickets(client, ticket.eventId), queryInvalidate(client, queryKeyTicketPurchase(ticket.id), false)]);
 }
 export const useMutationNewTicket = stdMutation<NewTicketData, ResponseTicket, Ticket>(url, (client, data) =>
 {
 	const key = queryKey(data.eventId);
 	if (client.getQueryData<Ticket[]>(key)?.some(ticket => ticket.id == data.id)) queryListUpdateItem(client, key, data);
 	else queryListAddItem(client, key, data);
-	return Promise.all([queryInvalidate(client, queryKeyStats(data.eventId)), queryInvalidate(client, queryKeyPages(data.eventId), false), queryInvalidate(client, ["events"])]);
+	return Promise.all([refreshEventTickets(client, data.eventId), queryInvalidate(client, ["events"])]);
 }, undefined, parseTicketResponse);
 export const useMutationUpdateTicket = stdMutation<UpdateTicketParams, ResponseTicket, Ticket>(params => `${url}/${params.ticketId}`,
 	updateTicketCache, params => params.data, parseTicketResponse);
@@ -110,7 +115,7 @@ export function useMutationDeleteTicket(eventId: ItemId, onSuccess?: (id: ItemId
 		queryListDeleteItem(client, queryKey(eventId), id);
 		void client.cancelQueries({ queryKey: queryKeyTicketPurchase(id) });
 		client.removeQueries({ queryKey: queryKeyTicketPurchase(id) });
-		return Promise.all([queryInvalidate(client, queryKeyStats(eventId)), queryInvalidate(client, queryKeyPages(eventId), false), queryInvalidate(client, ["events"])]);
+		return Promise.all([refreshEventTickets(client, eventId), queryInvalidate(client, ["events"])]);
 	}, () => undefined, "DELETE");
 	return useDelete(onSuccess);
 }

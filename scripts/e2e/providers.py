@@ -75,7 +75,7 @@ class BankOrder:
             "orderNumber": self.merchant_id,
             "orderId": self.bank_id,
             "orderStatus": 4 if state == "refunded" else 2 if paid else 6 if state in {"declined", "expired"} else 0,
-            "actionCode": 0 if paid or state == "pending" else -2007,
+            "actionCode": {"expired": -2007, "declined": -2006}.get(state, 0),
             "amount": self.amount,
             "currency": self.currency,
             "attributes": [{"name": "mdOrder", "value": self.bank_id}],
@@ -326,22 +326,25 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def notify(state: ProviderState, order: BankOrder, callback_url: str | None) -> None:
-    """Send an untrusted reconciliation hint, never an invented signed bank callback."""
+    """Send the reconciliation hint using Alfa's GET callback format."""
     if not order.callback_enabled or callback_url is None:
         return
     parsed = urlsplit(callback_url)
     if f"{parsed.scheme}://{parsed.netloc}" != state.public_origin:
         raise ValueError("Callback must stay on the E2E shop origin")
-    request = Request(
-        callback_url, data=json.dumps({"bankOrderId": order.bank_id}).encode("utf-8"),
-        headers={"Content-Type": "application/json"}, method="POST",
-    )
+    query = urlencode({
+        "mdOrder": order.bank_id,
+        "orderNumber": order.merchant_id,
+        "operation": "deposited",
+        "status": int(order.state == "paid"),
+    })
+    request = Request(f"{callback_url}?{query}")
     with state.lock:
         state.callback_attempts += 1
     try:
         opener = build_opener(ProxyHandler({}), HTTPSHandler(context=ssl.create_default_context()), _NoRedirect())
         with opener.open(request, timeout=3) as response:
-            accepted = response.status == 202
+            accepted = response.status == 200
     except (OSError, URLError):
         accepted = False
     with state.lock:

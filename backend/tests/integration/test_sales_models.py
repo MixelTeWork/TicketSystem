@@ -130,6 +130,8 @@ def _payment_values(order: Order, **changes: Any) -> dict[str, Any]:
         "orderId": order.id,
         "number": 1,
         "merchantOrderId": uuid4().hex,
+        "startRequestId": str(uuid4()),
+        "gatewayFingerprint": b"g" * 32,
         "expectedAmountKopecks": order.total * 100,
         "createdAt": NOW,
         **changes,
@@ -749,7 +751,7 @@ def test_invalid_item_money_and_incomplete_promo_snapshots_are_rejected_by_datab
         {"expectedAmountKopecks": 0}, {"expectedAmountKopecks": 99}, {"expectedAmountKopecks": 101},
         {"expectedAmountKopecks": None}, {"paidAmountKopecks": -1}, {"refundedAmountKopecks": -1},
         {"paidAmountKopecks": 100, "refundedAmountKopecks": 101}, {"currency": "USD"}, {"activeSlot": 2},
-        {"state": "not_started"}, {"number": 0},
+        {"state": "not_started"}, {"number": 0}, {"startRequestId": None}, {"gatewayFingerprint": None},
     ],
 )
 def test_invalid_payment_amounts_and_states_are_rejected_by_database(

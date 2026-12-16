@@ -131,19 +131,21 @@ class BankNetworkTests(unittest.TestCase):
         self.assertEqual(len(self.state.orders), 0)
         self.assertEqual(self.state.registration_calls, 1)
 
-    def test_decline_and_expiry_do_not_invent_a_closed_wire_fact(self) -> None:
+    def test_decline_and_expiry_have_distinct_action_codes(self) -> None:
         bank_id = self.post_form("/payment/rest/register.do", registration_fields())["orderId"]
         self.control({"action": "order", "bankOrderId": bank_id, "state": "declined"})
         declined = self.status(bank_id)
         self.assertEqual(declined["orderStatus"], 6)
         self.assertEqual(declined["paymentAmountInfo"]["paymentState"], "DECLINED")
-        self.assertNotIn("closed", declined)
+        self.assertEqual(declined["actionCode"], -2006)
         self.control({"action": "order", "bankOrderId": bank_id, "state": "expired"})
         request = Request(self.origin + "/pay?" + urlencode({"mdOrder": bank_id}), data=b"action=pay", method="POST")
         with self.assertRaises(HTTPError) as rejected:
             self.opener.open(request, timeout=2)
         self.assertEqual(rejected.exception.code, 409)
-        self.assertEqual(self.status(bank_id)["paymentAmountInfo"]["depositedAmount"], 0)
+        expired = self.status(bank_id)
+        self.assertEqual(expired["actionCode"], -2007)
+        self.assertEqual(expired["paymentAmountInfo"]["depositedAmount"], 0)
 
     def test_control_requires_explicit_token_and_bad_settings_are_atomic(self) -> None:
         with self.assertRaises(HTTPError) as denied:

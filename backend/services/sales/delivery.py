@@ -20,9 +20,9 @@ from data.sales.states import DeliveryState, FulfillmentState
 from data.ticket_type import TicketType
 from integrations.mail import MailConfig, MailError, MailPartData, MailTransport, PngAttachment, build_ticket_message
 from services.sales.orders import _complete_links, _items, _locked_order, _tickets, retry_sales_transaction
-from services.sales.spool import SpoolConfig, SpoolError, delete_spooled_png, load_spooled_png, store_spooled_png
+from services.sales.spool import SpoolConfig, SpoolError, delete_spooled_png, get_spooled_png_size, load_spooled_png, store_spooled_png
 from utils.dates import as_utc_naive
-from utils.ticket_rendering import RenderError, RenderLimits, TicketRenderBatch, TicketRenderData, TicketRenderResources
+from utils.ticket_rendering import RenderError, RenderLimits, TicketRenderBatch, TicketRenderData, TicketRenderResources, ticket_pattern_font_ids
 
 _TERMINAL = (DeliveryPartState.sent, DeliveryPartState.skipped, DeliveryPartState.superseded)
 _SAFE_CODE = re.compile(r"[a-z0-9_]{1,64}\Z")
@@ -441,10 +441,7 @@ def _snapshot(session: Session, order_id: int, config: DeliveryConfig, *, lease:
     for variant in variants:
         image = variant._image_for_update(session)
         pattern = variant.pattern if not variant.deleted and image is not None and not image.deleted else None
-        font_ids: set[int] = set()
-        objects = pattern.get("objects") if isinstance(pattern, dict) else None
-        if isinstance(objects, list) and len(objects) <= config.render_limits.max_objects:
-            font_ids = {obj["f"] for obj in objects if isinstance(obj, dict) and type(obj.get("f")) is int and obj["f"] >= 0}
+        font_ids = ticket_pattern_font_ids(pattern, config.render_limits.max_objects)
         fonts = []
         if font_ids and len(font_ids) <= config.render_limits.max_fonts:
             fonts = Font.query(includeDeleted=True, for_update=True, db_sess=session).filter(Font.id.in_(font_ids)).order_by(Font.id).all()
@@ -539,16 +536,17 @@ def _prepare(snapshot: _Snapshot, identifiers: tuple[int, ...], config: Delivery
             identifier = entry.data.ticket_id
             if entry.deleted or identifier not in identifiers:
                 continue
-            fingerprint = batch.fingerprint(entry.data, entry.resources)
-            cached = load_spooled_png(identifier, fingerprint, now=_now(now), config=config.spool)
-            if cached is None:
+            prepared = batch.prepare(entry.data, entry.resources)
+            fingerprint = prepared.fingerprint
+            if load_spooled_png(identifier, fingerprint, now=_now(now), config=config.spool) is None:
                 if rendered >= config.prepare_tickets_per_call:
                     return None
-                result = batch.render(entry.data, entry.resources)
-                store_spooled_png(identifier, result.fingerprint, result.png, now=_now(now), config=config.spool)
-                fingerprint = result.fingerprint
+                result = batch.render_prepared(prepared)
+                store_spooled_png(identifier, fingerprint, result.png, now=_now(now), config=config.spool)
                 rendered += 1
+                del result
             fingerprints[identifier] = fingerprint
+            del prepared
     return fingerprints
 
 
@@ -611,8 +609,10 @@ def _pack(
     pending: list[int] = []
     estimated = 2048
     for identifier in identifiers:
-        attachment = _attachment(entries[identifier], fingerprints, config, now)
-        encoded = 4 * ((len(attachment.png) + 2) // 3)
+        size = get_spooled_png_size(identifier, fingerprints[identifier], now=_now(now), config=config.spool)
+        if size is None:
+            raise _DeliveryError("delivery_cache_changed", retryable=True)
+        encoded = 4 * ((size + 2) // 3)
         cost = encoded + 2 * ((encoded + 75) // 76) + 512
         if pending and estimated + cost > config.mail.max_message_bytes:
             groups.append(tuple(pending))

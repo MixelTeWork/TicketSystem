@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from bafser import CorsPolicy, JsonObj, PublicError, RequestPolicy, doc_api, request_policy
-from flask import Blueprint, jsonify
+from flask import Blueprint, current_app, jsonify
 
 from services.sales import orders as sales_commands
 from services.sales.config import get_sales_config
@@ -52,6 +52,8 @@ def create_order(sale_key: str):
     config = get_sales_config()
     check_sales_rate_limit("orders", config.order_rate)
     data = parse_sales_json(OrderJson)
+    if (stage_email := current_app.config.get("STAGE_BUYER_EMAIL")) is not None and data.buyerEmail != stage_email:
+        raise PublicError("Введите согласованный тестовый email", code="stage_buyer_email_required", status=400)
     # A historical immutable intent must survive a later reduction of the cart limit.
     result = sales_commands.reserve_order_result(sale_key, data.to_intent(None), config=config)
     return jsonify(result.order), 201 if result.created else 200
@@ -63,7 +65,7 @@ def create_order(sale_key: str):
 def order_status(order_ref: str):
     config = get_sales_config()
     check_sales_rate_limit("status", config.status_rate)
-    return jsonify(sales_commands.get_order_status(order_ref, get_order_bearer(), config=config))
+    return jsonify(sales_commands.get_order_status(order_ref, get_order_bearer()))
 
 
 @bp.post(_PREFIX + "/orders/<order_ref>/payment")

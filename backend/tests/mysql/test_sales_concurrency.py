@@ -78,6 +78,7 @@ def test_promo_usage_ignores_old_repeatable_read_snapshot(sale_catalog: tuple[in
             ))
             writer.add(PaymentAttempt(
                 orderId=order.id, number=1, merchantOrderId=uuid4().hex, expectedAmountKopecks=8000,
+                startRequestId=str(uuid4()), gatewayFingerprint=b"g" * 32,
                 createdAt=NOW - timedelta(hours=1), state=PaymentState.unknown,
             ))
             writer.commit()

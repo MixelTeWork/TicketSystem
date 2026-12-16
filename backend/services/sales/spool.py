@@ -7,7 +7,6 @@ import os
 import re
 import stat
 import struct
-import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -59,11 +58,30 @@ def load_spooled_png(ticket_id: int, fingerprint: str, *, now: datetime, config:
         if value is None:
             return None
         created, expires, png = value
-        if not created <= instant < min(expires, created + config.ttl_seconds):
+        if not _is_fresh(created, expires, instant, config):
             return None
         return png
     except OSError:
         raise SpoolError("spool_unavailable") from None
+
+
+def get_spooled_png_size(ticket_id: int, fingerprint: str, *, now: datetime, config: SpoolConfig) -> int | None:
+    """Estimate attachment cost from the header. Sending still verifies the full PNG."""
+    basename = _basename(ticket_id, fingerprint)
+    instant = _timestamp(now)
+    try:
+        header = _read_header(_directory(config) / basename, config)
+        if header is not None:
+            created, expires, length, _ = header
+            if _is_fresh(created, expires, instant, config):
+                return length
+    except OSError:
+        raise SpoolError("spool_unavailable") from None
+    return None
+
+
+def _is_fresh(created: float, expires: float, instant: float, config: SpoolConfig) -> bool:
+    return created <= instant < min(expires, created + config.ttl_seconds)
 
 
 def store_spooled_png(ticket_id: int, fingerprint: str, png: bytes, *, now: datetime, config: SpoolConfig) -> None:
@@ -158,37 +176,55 @@ def _basename(ticket_id: int, fingerprint: str) -> str:
     return f"{ticket_id}-{fingerprint}.spool"
 
 
-def _read(path: Path, *, config: SpoolConfig) -> tuple[float, float, bytes] | None:
-    """Read at most one bounded regular file and treat corruption as a cache miss."""
+def _read_regular(path: Path, maximum: int, *, read_size: int | None = None) -> tuple[bytes, int] | None:
     try:
         metadata = path.lstat()
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > _HEADER.size + config.max_png_bytes:
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > maximum:
             return None
         descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
         with os.fdopen(descriptor, "rb") as stream:
             current = os.fstat(stream.fileno())
-            if not stat.S_ISREG(current.st_mode) or (metadata.st_dev, metadata.st_ino) != (current.st_dev, current.st_ino):
+            if (
+                not stat.S_ISREG(current.st_mode)
+                or current.st_size > maximum
+                or (metadata.st_dev, metadata.st_ino) != (current.st_dev, current.st_ino)
+            ):
                 return None
-            raw = stream.read(_HEADER.size + config.max_png_bytes + 1)
-        if len(raw) < _HEADER.size:
-            return None
-        magic, created, expires, size, digest = _HEADER.unpack(raw[: _HEADER.size])
-        png = raw[_HEADER.size :]
-        if (
-            magic != _MAGIC
-            or not math.isfinite(created)
-            or not math.isfinite(expires)
-            or expires <= created
-            or expires - created > _MAX_TTL_SECONDS
-            or size > config.max_png_bytes
-            or size != len(png)
-            or not png.startswith(_PNG_SIGNATURE)
-            or hashlib.sha256(png).digest() != digest
-        ):
-            return None
-        return created, expires, png
+            return stream.read(maximum + 1 if read_size is None else read_size), current.st_size
     except (FileNotFoundError, IsADirectoryError):
         return None
+
+
+def _parse_header(raw: bytes, file_size: int, config: SpoolConfig) -> tuple[float, float, int, bytes] | None:
+    if len(raw) != _HEADER.size:
+        return None
+    magic, created, expires, size, digest = _HEADER.unpack(raw)
+    if (
+        magic != _MAGIC
+        or not math.isfinite(created)
+        or not math.isfinite(expires)
+        or expires <= created
+        or expires - created > _MAX_TTL_SECONDS
+        or not len(_PNG_SIGNATURE) <= size <= config.max_png_bytes
+        or size + _HEADER.size != file_size
+    ):
+        return None
+    return created, expires, size, digest
+
+
+def _read(path: Path, *, config: SpoolConfig) -> tuple[float, float, bytes] | None:
+    result = _read_regular(path, _HEADER.size + config.max_png_bytes)
+    if result is None:
+        return None
+    raw, _ = result
+    header = _parse_header(raw[: _HEADER.size], len(raw), config)
+    if header is None:
+        return None
+    created, expires, _, digest = header
+    png = raw[_HEADER.size :]
+    if not png.startswith(_PNG_SIGNATURE) or hashlib.sha256(png).digest() != digest:
+        return None
+    return created, expires, png
 
 
 def _cleanup_name(name: str) -> bool:
@@ -196,38 +232,20 @@ def _cleanup_name(name: str) -> bool:
 
 
 def _read_cleanup_cursor(directory: Path) -> str:
-    path = directory / _CLEANUP_CURSOR
+    limit = _CURSOR_LIMIT + 1
+    stored = _read_regular(directory / _CLEANUP_CURSOR, limit, read_size=limit)
+    if stored is None:
+        return ""
+    raw, _ = stored
     try:
-        metadata = path.lstat()
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > _CURSOR_LIMIT + 1:
-            return ""
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
-        with os.fdopen(descriptor, "rb") as stream:
-            current = os.fstat(stream.fileno())
-            if not stat.S_ISREG(current.st_mode) or (metadata.st_dev, metadata.st_ino) != (current.st_dev, current.st_ino):
-                return ""
-            raw = stream.read(_CURSOR_LIMIT + 1)
         name = raw.decode("ascii").removesuffix("\n")
         return name if _cleanup_name(name) else ""
-    except (FileNotFoundError, UnicodeError):
+    except UnicodeError:
         return ""
 
 
 def _write_cleanup_cursor(directory: Path, name: str) -> None:
-    temporary: Path | None = None
-    try:
-        descriptor, temporary_name = tempfile.mkstemp(prefix=".ticket-", suffix=".tmp", dir=directory)
-        temporary = Path(temporary_name)
-        with os.fdopen(descriptor, "wb") as stream:
-            os.chmod(temporary, 0o600)
-            stream.write(name.encode("ascii") + b"\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, directory / _CLEANUP_CURSOR)
-        temporary = None
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    atomic_write(directory / _CLEANUP_CURSOR, name.encode("ascii") + b"\n", temp_prefix=".ticket-")
 
 
 def _cleanup_names(directory: Path, cursor: str, limit: int) -> list[str]:
@@ -242,30 +260,13 @@ def _cleanup_names(directory: Path, cursor: str, limit: int) -> list[str]:
 
 
 def _cleanup_header(path: Path, *, config: SpoolConfig) -> tuple[float, float] | None:
-    """Inspect expiry and length without reading or hashing the PNG body."""
-    try:
-        metadata = path.lstat()
-        if not stat.S_ISREG(metadata.st_mode) or not _HEADER.size + len(_PNG_SIGNATURE) <= metadata.st_size <= _HEADER.size + config.max_png_bytes:
-            return None
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
-        with os.fdopen(descriptor, "rb") as stream:
-            current = os.fstat(stream.fileno())
-            if not stat.S_ISREG(current.st_mode) or (metadata.st_dev, metadata.st_ino) != (current.st_dev, current.st_ino):
-                return None
-            raw = stream.read(_HEADER.size)
-        if len(raw) != _HEADER.size:
-            return None
-        magic, created, expires, size, _digest = _HEADER.unpack(raw)
-        if (
-            magic != _MAGIC
-            or not math.isfinite(created)
-            or not math.isfinite(expires)
-            or expires <= created
-            or expires - created > _MAX_TTL_SECONDS
-            or not len(_PNG_SIGNATURE) <= size <= config.max_png_bytes
-            or size + _HEADER.size != current.st_size
-        ):
-            return None
-        return created, expires
-    except (FileNotFoundError, IsADirectoryError):
+    header = _read_header(path, config)
+    return None if header is None else (header[0], header[1])
+
+
+def _read_header(path: Path, config: SpoolConfig) -> tuple[float, float, int, bytes] | None:
+    result = _read_regular(path, _HEADER.size + config.max_png_bytes, read_size=_HEADER.size)
+    if result is None:
         return None
+    raw, file_size = result
+    return _parse_header(raw, file_size, config)

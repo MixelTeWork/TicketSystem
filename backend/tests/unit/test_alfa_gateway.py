@@ -277,21 +277,32 @@ def test_invalid_lookup_is_rejected_before_http(config: AlfaConfig, changes: dic
 @pytest.mark.parametrize("order_status,payment_state,paid,refunded,action,expected", [
     (0, "CREATED", 0, 0, -100, GatewayState.pending), (1, "APPROVED", 0, 0, 0, GatewayState.pending),
     (5, "CREATED", 0, 0, 0, GatewayState.pending), (6, "DECLINED", 0, 0, 200, GatewayState.pending),
+    (6, "DECLINED", 0, 0, -2007, GatewayState.closed), (0, "CREATED", 0, 0, -2007, GatewayState.pending),
+    (6, "DECLINED", 100, 0, -2007, GatewayState.unknown), (6, "DEPOSITED", 0, 0, -2007, GatewayState.unknown),
     (3, "REVERSED", 0, 0, 0, GatewayState.unknown), (2, "DEPOSITED", 10_000, 0, 0, GatewayState.paid),
     (4, "REFUNDED", 10_000, 10_000, 0, GatewayState.paid), (4, "DEPOSITED", 10_000, 2_500, 0, GatewayState.paid),
     (2, "DEPOSITED", 5_000, 0, 0, GatewayState.unknown), (2, "DEPOSITED", 12_000, 0, 0, GatewayState.unknown),
     (7, "DEPOSITED", 10_000, 0, 0, GatewayState.unknown), (2, "CREATED", 10_000, 0, 0, GatewayState.unknown),
     (2, "DEPOSITED", 10_000, 0, 5, GatewayState.unknown),
 ])
-def test_only_complete_consistent_deposit_is_paid_and_decline_never_closes(
+def test_bank_states_require_consistent_status_and_amounts(
     config: AlfaConfig, order_status: int, payment_state: str, paid: int, refunded: int, action: int, expected: GatewayState,
 ):
     data = status_body(orderStatus=order_status, actionCode=action, paymentAmountInfo={
         "paymentState": payment_state, "depositedAmount": str(paid), "refundedAmount": str(refunded),
     })
     result = AlfaGateway(config, opener=BankOpener([response(data)])).status(lookup())
-    assert result.state == expected and result.state != GatewayState.closed
+    assert result.state == expected
     assert result.paid_amount_kopecks == paid and result.refunded_amount_kopecks == refunded
+
+
+@pytest.mark.parametrize("chargeback, approved", [(True, 0), (False, 100)])
+def test_banked_expiry_with_dispute_or_authorization_is_not_terminal(config: AlfaConfig, chargeback: bool, approved: int):
+    data = status_body(orderStatus=6, actionCode="-2007", chargeback=chargeback, paymentAmountInfo={
+        "paymentState": "DECLINED", "depositedAmount": 0, "refundedAmount": 0, "approvedAmount": approved,
+    })
+    result = AlfaGateway(config, opener=BankOpener([response(data)])).status(lookup())
+    assert result.state == GatewayState.unknown
 
 
 def test_chargeback_preserves_money_for_manual_review(config: AlfaConfig):

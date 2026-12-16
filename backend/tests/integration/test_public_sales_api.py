@@ -110,6 +110,27 @@ def test_order_endpoint_does_not_block_idempotent_domain_replay_when_sales_are_c
     assert "email-canary" not in response.get_data(as_text=True)
 
 
+@pytest.mark.parametrize("recipient, expected_status", [("another@example.test", 400), ("email-canary@EXAMPLE.TEST", 201)])
+def test_staging_orders_accept_only_the_configured_mailbox(client, app, monkeypatch, sales_config, recipient, expected_status):
+    from services.sales import orders as sales_commands
+
+    monkeypatch.setitem(app.config, "STAGE_BUYER_EMAIL", "email-canary@example.test")
+    captured = []
+    monkeypatch.setattr(sales_commands, "reserve_order_result", lambda key, intent, **kwargs: captured.append(intent)
+                        or sales_commands.ReservationResult({**fake_quote(), **fake_status()}, True))
+    response = client.post(PREFIX + f"/{SALE_KEY}/orders", json={
+        **cart_payload(), "buyerEmail": recipient, "requestId": "98b1c387-cade-4795-8aa8-02a80efee2df",
+        "accessToken": TOKEN, "quoteHash": "a" * 64,
+    }, headers={"Origin": ORIGIN})
+
+    assert response.status_code == expected_status
+    if expected_status == 400:
+        assert response.json["code"] == "stage_buyer_email_required"
+        assert not captured
+    else:
+        assert captured[0].cart.buyerEmail == "email-canary@example.test"
+
+
 @pytest.mark.parametrize("authorization", [None, "Basic " + TOKEN, "Bearer " + TOKEN[:-1], "Bearer " + TOKEN + "x"])
 def test_status_requires_a_bearer_secret_header(client, sales_config, authorization):
     headers = {"Origin": ORIGIN}

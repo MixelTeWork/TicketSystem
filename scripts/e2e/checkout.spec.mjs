@@ -108,7 +108,7 @@ async function calculate(page, fixture)
 async function reserve(page, fixture)
 {
 	const accepted = apiResponse(page, "POST", `${prefix}/${fixture.saleKey}/orders`);
-	await page.getByRole("button", { name: /^Подтвердить заказ на / }).click();
+	await confirmReservation(page);
 	const response = await accepted;
 	expect(response.status()).toBe(201);
 	const order = await response.json();
@@ -116,6 +116,17 @@ async function reserve(page, fixture)
 	await expect(page.getByTestId("order-status")).toBeVisible();
 	await assertPrivateLedger(page);
 	return order;
+}
+
+function purchaseConsent(page)
+{
+	return page.getByRole("checkbox", { name: /^Соглашаюсь с публичной офертой и правилами мероприятия/ });
+}
+
+async function confirmReservation(page)
+{
+	await purchaseConsent(page).check();
+	await page.getByRole("button", { name: /^Подтвердить заказ на / }).click();
 }
 
 async function assertPrivateLedger(page)
@@ -286,7 +297,7 @@ async function assertDelivery(page, request, cart, tickets)
 	return messages;
 }
 
-test("E2: sold-out catalog and double-email validation use the actual static shop", async ({ page }) =>
+test("E2: sold-out catalog, buyer email and purchase consent use the actual static shop", async ({ page }) =>
 {
 	const fixture = readFixture();
 	await page.addInitScript(() =>
@@ -309,6 +320,33 @@ test("E2: sold-out catalog and double-email validation use the actual static sho
 	const traffic = audits.get(page.context()).entries[0].requests;
 	expect(traffic.filter(value => value.path === `${prefix}/${fixture.saleKey}/quotes`)).toHaveLength(0);
 	expect(traffic.filter(value => value.origin === "https://mc.yandex.ru")).toHaveLength(0);
+
+	await page.getByLabel("Повторите email", { exact: true }).fill("buyer-one@example.test");
+	await calculate(page, fixture);
+	const consent = purchaseConsent(page);
+	const confirm = page.getByRole("button", { name: /^Подтвердить заказ на / });
+	await expect(consent).not.toBeChecked();
+	await expect(confirm).toBeDisabled();
+	for (const [label, path, heading] of [
+		["публичной офертой", "/offer", "E2E public offer"],
+		["правилами мероприятия", "/event-rules", "E2E event rules"],
+	])
+	{
+		const opened = page.waitForEvent("popup");
+		await page.getByRole("link", { name: label, exact: true }).click();
+		const documentPage = await opened;
+		await expect(documentPage).toHaveURL(fixture.shopUrl + path);
+		await expect(documentPage.getByRole("heading", { level: 1, name: heading, exact: true })).toBeVisible();
+		await documentPage.close();
+		await expect(consent).not.toBeChecked();
+	}
+	await consent.check();
+	await expect(confirm).toBeEnabled();
+	await page.getByLabel("Имя посетителя", { exact: true }).fill("Алексей Ёлкин");
+	await calculate(page, fixture);
+	await expect(consent).not.toBeChecked();
+	await expect(confirm).toBeDisabled();
+	expect(traffic.filter(value => value.path === `${prefix}/${fixture.saleKey}/orders`)).toHaveLength(0);
 });
 
 test("E2: mixed partial promo purchase survives repeated payment navigation and delivers real PNG/QR", async ({ page, request }) =>
@@ -667,7 +705,7 @@ test("E2: reserving the last place disables it in the catalog for another tab", 
 	await other.close();
 });
 
-for (const [label, action] of [["cancel", "Вернуться без оплаты"], ["decline", "Отклонить платёж"], ["expiry observation", null]])
+for (const [label, action] of [["cancel", "Вернуться без оплаты"], ["decline", "Отклонить платёж"]])
 	test(`E2: bank ${label} keeps the reservation until definitive closure is known`, async ({ page, request }) =>
 	{
 		const fixture = readFixture();
@@ -675,14 +713,8 @@ for (const [label, action] of [["cancel", "Вернуться без оплат�
 		const cart = await prepareCart(page, fixture, [0]);
 		await calculate(page, fixture);
 		const order = await reserve(page, fixture);
-		const bankId = await goToBank(page, order);
-		if (action) await bankAction(page, action);
-		else
-		{
-			await privateJson(request, "http://providers:8081/__control", { action: "order", bankOrderId: bankId, state: "expired" });
-			await page.getByRole("link", { name: "Вернуться к заказу", exact: true }).click();
-			await expect(page).toHaveURL(/^https:\/\/shop\.test\/tickets\/result\/?$/);
-		}
+		await goToBank(page, order);
+		await bankAction(page, action);
 		await worker(request);
 		await refreshResult(page, order.orderRef);
 		const after = await facts(request);
@@ -695,6 +727,29 @@ for (const [label, action] of [["cancel", "Вернуться без оплат�
 		await expect(page.getByRole("button", { name: "Оформить другой заказ", exact: true })).toHaveCount(0);
 		await expect(page.getByTestId("order-status")).not.toContainText("Бронь снята");
 	});
+
+test("E2: bank-confirmed expiry closes the unpaid order and releases its reservation", async ({ page, request }) =>
+{
+	const fixture = readFixture();
+	const before = await facts(request);
+	const cart = await prepareCart(page, fixture, [0]);
+	await calculate(page, fixture);
+	const order = await reserve(page, fixture);
+	const bankId = await goToBank(page, order);
+	await privateJson(request, "http://providers:8081/__control", { action: "order", bankOrderId: bankId, state: "expired" });
+	await page.getByRole("link", { name: "Вернуться к заказу", exact: true }).click();
+	await expect(page).toHaveURL(/^https:\/\/shop\.test\/tickets\/result\/?$/);
+	await expect.poll(async () =>
+	{
+		await worker(request);
+		return orderFact(await facts(request), order.orderRef);
+	}, { timeout: 30_000 }).toMatchObject({ reservationState: "released", paymentState: "closed", fulfillmentState: "pending" });
+	await refreshResult(page, order.orderRef);
+	const after = await facts(request);
+	expect(after.tickets.map(ticket => ticket.id).sort((a, b) => a - b)).toEqual(before.tickets.map(ticket => ticket.id).sort((a, b) => a - b));
+	expect(await deliveredMessages(request, cart.email)).toHaveLength(0);
+	await expect(page.getByTestId("order-status")).toContainText("Бронь снята");
+});
 
 test("E2: a paid order is reconciled and delivered when no bank callback arrives", async ({ page, request }) =>
 {
@@ -773,6 +828,7 @@ test("E2: a twenty-ticket basket is capped and delivered as numbered MIME parts 
 
 test("E2: losing the reservation acknowledgement recovers the exact saved order after reload", async ({ page, request }) =>
 {
+	await page.addInitScript(() => Object.defineProperty(globalThis.crypto, "randomUUID", { value: undefined }));
 	const fixture = readFixture();
 	const before = await facts(request);
 	const providersBefore = await providerSnapshot(request);
@@ -782,12 +838,16 @@ test("E2: losing the reservation acknowledgement recovers the exact saved order 
 	await configureProviders(request, { reserveResponses: ["lost_response"] });
 	audits.get(page.context()).entries[0].expectHttpFailure({ origin: fixture.shopUrl, method: "POST", path, status: 502 });
 	const dropped = apiResponse(page, "POST", path);
-	await page.getByRole("button", { name: /^Подтвердить заказ на / }).click();
+	await confirmReservation(page);
 	const failure = await dropped;
 	expect(failure.status()).toBe(502);
 	await expect(page.getByRole("heading", { name: "У вас есть незавершённый заказ", exact: true })).toBeVisible();
 	const identity = await assertPrivateLedger(page);
 	const originalIntent = failure.request().postDataJSON();
+	const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+	expect(identity.requestId).toMatch(uuidV4);
+	expect(identity.paymentRequestId).toMatch(uuidV4);
+	expect(identity.requestId).not.toBe(identity.paymentRequestId);
 	const committed = await facts(request);
 	const oldRefs = new Set(before.orders.map(order => order.reference));
 	const created = committed.orders.filter(order => !oldRefs.has(order.reference));
@@ -813,4 +873,31 @@ test("E2: losing the reservation acknowledgement recovers the exact saved order 
 	expect(providers.appReservePosts).toBe(providersBefore.appReservePosts + 2);
 	expect(providers.appResponsesDropped).toBe(providersBefore.appResponsesDropped + 1);
 	expect(providers.registrationCalls).toBe(providersBefore.registrationCalls);
+});
+
+test("E2: an acknowledged reservation stays blocked after browser storage fails", async ({ page, request }) =>
+{
+	await page.addInitScript(() =>
+	{
+		const setItem = Storage.prototype.setItem;
+		Storage.prototype.setItem = function (key, value)
+		{
+			if (this === sessionStorage && key.startsWith("indiecon.checkout.v1:") && JSON.parse(value).order)
+				throw new DOMException("Test storage capacity", "QuotaExceededError");
+			return setItem.call(this, key, value);
+		};
+	});
+	const fixture = readFixture();
+	const before = await facts(request);
+	await prepareCart(page, fixture, [0]);
+	await calculate(page, fixture);
+	const accepted = apiResponse(page, "POST", `${prefix}/${fixture.saleKey}/orders`);
+	await confirmReservation(page);
+	expect((await accepted).status()).toBe(201);
+	await expect(page.getByRole("alert")).toContainText("Браузер не смог сохранить заказ");
+	await expect(page.getByRole("button", { name: "Продолжить заказ", exact: true })).toBeDisabled();
+	await assertPrivateLedger(page);
+	const after = await facts(request);
+	expect(after.orders.length).toBe(before.orders.length + 1);
+	expect(after.attempts).toBe(before.attempts);
 });

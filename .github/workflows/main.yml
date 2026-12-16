@@ -64,10 +64,27 @@ jobs:
     env:
       E2E_WORK_DIR: ${{ runner.temp }}/ticketsystem-e2e
       E2E_LOCAL_BAFSER: "0"
+      E2E_NODE_BASE: node:22-bookworm-slim
     steps:
     - uses: actions/checkout@v4
     - name: Run real browser, HTTP and MySQL smoke
       run: bash scripts/e2e/run.sh admin --smoke
+    - name: Package the tested admin build
+      if: github.event_name == 'push'
+      run: |
+        mapfile -t manifests < <(find "$E2E_WORK_DIR" -name work-directory.txt -type f)
+        test "${#manifests[@]}" -eq 1
+        admin="$(cat "${manifests[0]}")/admin"
+        test -s "$admin/index.html"
+        tar -C "$admin" -cf "$RUNNER_TEMP/admin-build.tar" .
+    - name: Preserve the tested admin build
+      if: github.event_name == 'push'
+      uses: actions/upload-artifact@v4
+      with:
+        name: admin-build
+        path: ${{ runner.temp }}/admin-build.tar
+        if-no-files-found: error
+        retention-days: 7
     - name: Preserve browser and stand diagnostics
       if: always()
       uses: actions/upload-artifact@v4
@@ -94,11 +111,17 @@ jobs:
         npm ci
         npm run lint
         npm test
-        npm run build
-    - name: Move build to backend
+    - name: Get the tested admin build
+      if: github.event_name == 'push'
+      uses: actions/download-artifact@v4
+      with:
+        name: admin-build
+        path: ${{ runner.temp }}
+    - name: Prepare release
       if: github.event_name == 'push'
       run: |
-        mv frontend/build backend/
+        mkdir -p backend/build
+        tar -xf "$RUNNER_TEMP/admin-build.tar" -C backend/build
         cp worker.sh rollback.sh backend/
     - name: Deploy with gh-pages
       if: github.event_name == 'push'

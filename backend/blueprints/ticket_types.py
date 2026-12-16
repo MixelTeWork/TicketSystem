@@ -25,7 +25,7 @@ from data.ticket_category import TicketCatalogData, TicketCategory
 from data.ticket_type import TicketType, TicketTypeData
 from data.user import User
 from utils import access_required_by_eventId
-from utils.ticket_rendering import RenderError, TicketRenderData, TicketRenderResources, preview_ticket_png
+from utils.ticket_rendering import RenderError, RenderLimits, TicketRenderData, TicketRenderResources, preview_ticket_png, ticket_pattern_font_ids
 
 bp = Blueprint("ticket_types", __name__)
 
@@ -178,17 +178,20 @@ def change_ticket_types(eventId: int):
     return jsonify(TicketCategory.catalog_for_event(eventId))
 
 
+def _accessible_type(typeId: int, user: User) -> TicketType | None:
+    variant = TicketType.get(typeId)
+    if variant is not None and not user.has_access(variant.eventId):
+        abort(403)
+    return variant
+
+
 @bp.route("/api/ticket_types/<int:typeId>")
 @doc_api(res=TicketTypeData, desc="Получить тип билета")
 @protected_route(perms=Operations.page_events)
 def ticket_type(typeId: int):
-    user = User.current
-    ttype = TicketType.get(typeId)
+    ttype = _accessible_type(typeId, User.current)
     if ttype is None:
         return response_not_found("ticketType", typeId)
-
-    if not user.has_access(ttype.eventId):
-        abort(403)
 
     return ttype.get_dict()
 
@@ -200,12 +203,9 @@ def change_ticket_type(typeId: int):
     user = User.current
     img_json, pattern = get_json_values_from_req(("img", dict | None, None), ("pattern", dict))
 
-    ttype = TicketType.get(typeId)
+    ttype = _accessible_type(typeId, user)
     if ttype is None:
         return response_not_found("ticketType", typeId)
-    if not user.has_access(ttype.eventId):
-        abort(403)
-
     event = Event.get(ttype.eventId, for_update=True)
     ttype = TicketType.get(typeId, for_update=True)
     if event is None or ttype is None:
@@ -228,18 +228,11 @@ def change_ticket_type(typeId: int):
 @protected_route(perms=Operations.change_ticket_types)
 def ticket_type_preview(typeId: int):
     user = User.current
-    ttype = TicketType.get(typeId)
+    ttype = _accessible_type(typeId, user)
     if ttype is None:
         return response_not_found("ticketType", typeId)
-    if not user.has_access(ttype.eventId):
-        abort(403)
-
     pattern = ttype.pattern
-    font_ids: set[int] = set()
-    if isinstance(pattern, dict) and isinstance(pattern.get("objects"), list):
-        for obj in pattern["objects"][:64]:
-            if isinstance(obj, dict) and type(obj.get("f")) is int and 0 <= obj["f"] <= 2_147_483_647:
-                font_ids.add(obj["f"])
+    font_ids = ticket_pattern_font_ids(pattern, RenderLimits().max_objects)
     fonts = Font.query().filter(Font.id.in_(font_ids)).all() if font_ids else []
     resources = TicketRenderResources(
         image_path=ttype.image.get_path() if ttype.image is not None and not ttype.image.deleted else None,
