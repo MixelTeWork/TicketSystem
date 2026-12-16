@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1
+ARG E2E_NODE_BASE=node:24-bookworm-slim
+FROM ${E2E_NODE_BASE} AS admin
+WORKDIR /work/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN --mount=type=secret,id=npmrc,target=/root/.npmrc \
+    --mount=type=cache,id=ticketsystem-e2e-admin-npm,target=/root/.npm \
+    npm ci --no-audit --no-fund
+COPY frontend/ ./
+COPY backend/resources/fonts/ /work/backend/resources/fonts/
+ARG BUILD_COMMIT
+ENV BUILD_COMMIT=${BUILD_COMMIT}
+RUN --network=none npm run build
+CMD ["sh", "-c", "cp -R /work/frontend/build/. /output/ && cp /work/frontend/node_modules/qr-scanner/qr-scanner.umd.min.js /work/frontend/node_modules/qr-scanner/qr-scanner-worker.min.js /scanner/"]
+
+FROM ${E2E_NODE_BASE} AS shop
+WORKDIR /work/shop
+COPY shop/package.json shop/package-lock.json ./
+RUN --mount=type=secret,id=npmrc,target=/root/.npmrc \
+    --mount=type=cache,id=ticketsystem-e2e-shop-npm,target=/root/.npm \
+    npm ci --no-audit --no-fund
+COPY shop/ ./
+ARG PUBLIC_SALES_KEY
+ARG PUBLIC_SALES_EVENT_ID
+ENV BASE_PATH="" PUBLIC_BASE_URL=https://shop.test PUBLIC_API_URL=https://shop.test/unused-api \
+    PUBLIC_TIMETABLE_API=https://shop.test/unused-timetable \
+    PUBLIC_SALES_KEY=${PUBLIC_SALES_KEY} PUBLIC_SALES_EVENT_ID=${PUBLIC_SALES_EVENT_ID} \
+    PUBLIC_SALES_API_URL=/api/public/sales/v1 \
+    PUBLIC_SALES_PAYMENT_ORIGINS=https://bank.test PUBLIC_SALES_SUPPORT_EMAIL=support@example.test
+RUN --network=none npm run test:checkout && npm run check && npm run build
+CMD ["sh", "-c", "cp -R /work/shop/build/. /output/"]

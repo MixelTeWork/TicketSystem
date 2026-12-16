@@ -92,8 +92,10 @@ export default function EventPage()
 			<CreateTicketForm eventId={eventId} open={createFormOpen.v} close={createFormOpen.setF} setTicket={ticketOpen.set} />
 			<ViewTicket ticket={ticketOpen.v} event={event.data} close={() => ticketOpen.set(null)} />
 			<EditEventForm eventId={eventId} open={editFormOpen.v} close={editFormOpen.setF} />
-			<EditTicketTypesForm event={event.data} eventId={eventId} open={editTypesFormOpen.v} close={editTypesFormOpen.setF} />
-			<TicketTypeEditor typeId={editTypeFormOpen.v} eventId={parseInt(eventId)} open={editTypeFormOpen.v >= 0} close={() => editTypeFormOpen.set(-1)} />
+			{canTypes && <>
+				<EditTicketTypesForm event={event.data} eventId={eventId} open={editTypesFormOpen.v} close={editTypesFormOpen.setF} />
+				<TicketTypeEditor typeId={editTypeFormOpen.v} eventId={parseInt(eventId)} open={editTypeFormOpen.v >= 0} close={() => editTypeFormOpen.set(-1)} />
+			</>}
 			{canStaffEdit && <EditStaffForm eventId={eventId} open={editStaffOpen.v} close={editStaffOpen.setF} />}
 			<PopupQrCode title="Ссылка на сканер" code={qrcodeLinkOpen.v} setCode={qrcodeLinkOpen.set} />
 			<PopupConfirmDeletion mutationParams={undefined} title={`Удалить «${event.data.name}»?`} onSuccess={() => navigate("/")} mutationFn={useMutationDeleteEvent} itemId={eventId} open={deleteFormOpen.v} close={deleteFormOpen.setF} />

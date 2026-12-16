@@ -1,0 +1,119 @@
+x-app: &app
+  image: ${E2E_BACKEND_IMAGE:-ticketsystem-e2e-backend:local}
+  init: true
+  mem_limit: 768m
+  cpus: 2
+  environment: &environment
+    E2E_TEST_ONLY: disposable-browser-stand
+    E2E_CONTROL_TOKEN: e2e-control-only
+    DBPATH: e2e:e2e-only@mysql:3306/ticketsystem_e2e
+    TICKETSYSTEM_STORAGE_DIR: /state
+    TICKETSYSTEM_SALES_ENABLED: "0"
+    TICKETSYSTEM_SALES_SELLER_ID: "2"
+    TICKETSYSTEM_SALES_PUBLIC_ORIGIN: https://shop.test
+    TICKETSYSTEM_SALES_CATALOG_DIR: /catalog
+    TICKETSYSTEM_SALES_QUOTE_RATE: "1000"
+    TICKETSYSTEM_SALES_ORDER_RATE: "1000"
+    TICKETSYSTEM_SALES_STATUS_RATE: "1000"
+    TICKETSYSTEM_SALES_PAYMENT_RATE: "1000"
+    SSL_CERT_FILE: /certs/ca.pem
+  volumes:
+    - state:/state
+    - catalog:/catalog
+    - ${E2E_WORK_DIR}/certs:/certs:ro
+    - ${E2E_WORK_DIR}/results:/artifacts
+  networks: [isolated]
+  labels:
+    codex.task: ticketsystem-browser-e2e
+
+services:
+  mysql:
+    image: mysql:8.0
+    mem_limit: 1536m
+    cpus: 2
+    environment:
+      MYSQL_ROOT_PASSWORD: e2e-root-only
+      MYSQL_DATABASE: ticketsystem_e2e
+      MYSQL_USER: e2e
+      MYSQL_PASSWORD: e2e-only
+    command: [--character-set-server=utf8mb4, --collation-server=utf8mb4_unicode_ci]
+    tmpfs: [/var/lib/mysql:size=768m]
+    networks: [isolated]
+    labels: {codex.task: ticketsystem-browser-e2e}
+    healthcheck:
+      test: [CMD-SHELL, 'mysqladmin ping -h 127.0.0.1 -p"$$MYSQL_ROOT_PASSWORD" --silent']
+      interval: 2s
+      timeout: 3s
+      retries: 60
+  setup:
+    <<: *app
+    command: [sh, -c, "python main.py --setup && python /e2e/app.py seed"]
+    depends_on:
+      mysql: {condition: service_healthy}
+  app:
+    <<: *app
+    depends_on:
+      setup: {condition: service_completed_successfully}
+  control:
+    <<: *app
+    command: [python, /e2e/control.py]
+    depends_on:
+      setup: {condition: service_completed_successfully}
+  providers:
+    image: ${E2E_BACKEND_IMAGE:-ticketsystem-e2e-backend:local}
+    init: true
+    mem_limit: 384m
+    cpus: 2
+    command: [python, /e2e/providers.py]
+    environment:
+      E2E_CONTROL_TOKEN: e2e-control-only
+      E2E_CALLBACK_URL: https://shop.test/api/public/sales/v1/payment-notifications
+      SSL_CERT_FILE: /certs/ca.pem
+    volumes: ["${E2E_WORK_DIR}/certs:/certs:ro"]
+    networks:
+      isolated: {aliases: [mail.test]}
+    labels: {codex.task: ticketsystem-browser-e2e}
+  proxy:
+    image: nginx:stable-alpine
+    mem_limit: 128m
+    cpus: 1
+    volumes:
+      - ${E2E_SOURCE_DIR}/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${E2E_WORK_DIR}/certs:/certs:ro
+      - ${E2E_WORK_DIR}/admin:/admin:ro
+      - ${E2E_WORK_DIR}/shop:/shop:ro
+      - ${E2E_WORK_DIR}/results/scanner:/scanner:ro
+      - catalog:/catalog:ro
+    depends_on: [app, providers]
+    networks:
+      isolated: {aliases: [admin.test, shop.test, bank.test, alfa.rbsuat.com]}
+    labels: {codex.task: ticketsystem-browser-e2e}
+  browser:
+    image: ${E2E_BROWSER_IMAGE:-ticketsystem-e2e-browser:local}
+    working_dir: /opt/e2e
+    environment:
+      E2E_FIXTURE: /artifacts/fixture.json
+      E2E_CERT_SPKI: ${E2E_CERT_SPKI}
+      E2E_CONTROL_TOKEN: e2e-control-only
+      NODE_EXTRA_CA_CERTS: /certs/ca.pem
+    volumes:
+      - ${E2E_SOURCE_DIR}:/opt/e2e/source:ro
+      - ${E2E_WORK_DIR}/results:/artifacts
+      - ${E2E_WORK_DIR}/certs:/certs:ro
+      - ${E2E_WORK_DIR}/results/background.png:/fixtures/background.png:ro
+      - ${E2E_FONT_PATH}:/fixtures/PTSans-Regular.ttf:ro
+    command: [sh, -c, "cp source/*.mjs . && npm test"]
+    shm_size: 512m
+    mem_limit: 2g
+    cpus: 2
+    init: true
+    networks: [isolated]
+    labels: {codex.task: ticketsystem-browser-e2e}
+networks:
+  isolated:
+    internal: true
+volumes:
+  state:
+    labels: {codex.task: ticketsystem-browser-e2e}
+  catalog:
+    labels: {codex.task: ticketsystem-browser-e2e}

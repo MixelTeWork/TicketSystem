@@ -1,0 +1,6 @@
+FROM mcr.microsoft.com/playwright:v1.56.1-noble
+WORKDIR /opt/e2e
+COPY scripts/e2e/package.json scripts/e2e/package-lock.json ./
+RUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci --no-audit --no-fund
+COPY scripts/e2e/ ./
+CMD ["npm", "test"]

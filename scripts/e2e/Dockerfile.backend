@@ -1,0 +1,13 @@
+ARG E2E_PYTHON_BASE=python:3.10-slim
+FROM ${E2E_PYTHON_BASE}
+ARG E2E_LOCAL_BAFSER=0
+WORKDIR /app
+COPY bafser/ /build/bafser/
+COPY backend/requirements.txt /build/requirements.txt
+RUN if [ "$E2E_LOCAL_BAFSER" = 1 ]; then python -m pip install --no-cache-dir /build/bafser; \
+    elif [ "$E2E_LOCAL_BAFSER" != 0 ]; then exit 2; fi && \
+    python -m pip install --no-cache-dir -r /build/requirements.txt 'pytest>=8,<10'
+COPY backend/ /app/
+COPY scripts/e2e/ /e2e/
+ENV PYTHONPATH=/app:/e2e PYTHONUNBUFFERED=1
+CMD ["python", "/e2e/app.py", "serve"]
