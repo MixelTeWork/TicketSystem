@@ -431,7 +431,7 @@ class ProviderHandler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         relative = parsed.path.removeprefix(_APP_PROXY_PREFIX)
         route = re.fullmatch(
-            r"(?:[A-Za-z0-9_-]{1,128}/(?:quotes|orders)|orders/[A-Za-z0-9_-]{1,128}(?:/payment)?|payment-notifications)",
+            r"(?:[A-Za-z0-9_-]{1,128}/(?:quotes|orders)|orders/[A-Za-z0-9_-]{1,128}(?:/payment(?:-check)?)?|payment-notifications)",
             relative,
         )
         incoming_headers = list(self.headers.items())

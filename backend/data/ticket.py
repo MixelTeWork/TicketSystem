@@ -70,6 +70,8 @@ class TicketStatsData(TypedDict):
     categoryId: int
     categoryName: str
     price: int | None
+    quantity: int | None
+    remaining: int | None
     deleted: bool
     categoryDeleted: bool
     dayOffsets: list[int]
@@ -193,15 +195,8 @@ class Ticket(SqlAlchemyBase, ObjMixin):
             if creator is None:
                 raise ValueError("System ticket creation requires an explicit db_sess")
             db_sess = creator.get_session()
-        if db_sess is None or any(record.get_session() is not db_sess for record in (event, ttype)):
-            raise ValueError("Ticket event and variant must belong to the selected session")
-        if creator is not None and creator.get_session() is not db_sess:
-            raise ValueError("Ticket creator must belong to the selected session")
-        event.require_for_update()
-        if ttype.eventId != event.id or not ttype.available:
-            from data.ticket_type import VariantUnavailableError
-
-            raise VariantUnavailableError("Разновидность недоступна для выдачи")
+        if db_sess is None:
+            raise ValueError("Ticket creator must belong to a session")
         now = get_datetime_utc()
         ticket = Ticket._stage_new(creator, ttype, event, personName, personLink, promocode, code, price, now=now, db_sess=db_sess)
         from services.sales.catalog import queue_catalog_update
@@ -225,13 +220,18 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         order_item: OrderItem | None = None,
     ) -> Ticket:
         """Stage code/save/audit; an OrderItem requires the trusted issuer's paid preflight."""
-        event.require_for_update()
-        if any(record.get_session() is not db_sess for record in (event, ttype)) or ttype.eventId != event.id:
+        if any(record.get_session() is not db_sess for record in (event, ttype)):
             raise ValueError("Ticket event and variant must belong to the selected session")
         if creator is not None and creator.get_session() is not db_sess:
             raise ValueError("Ticket creator must belong to the selected session")
+        event.require_for_update()
+        if order_item is None and (ttype.eventId != event.id or not ttype.available):
+            from data.ticket_type import VariantUnavailableError
+
+            raise VariantUnavailableError("Разновидность недоступна для выдачи")
         if order_item is not None and (
-            not inspect(order_item).persistent
+            ttype.eventId != event.id
+            or not inspect(order_item).persistent
             or order_item.get_session() is not db_sess
             or order_item.typeId != ttype.id
             or price != order_item.finalPrice
@@ -368,7 +368,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
             query = query.filter(Ticket.createdDate >= date_from)
         if date_to is not None:
             query = query.filter(Ticket.createdDate <= date_to)
-        count = query.count()
+        count = total if query is base else query.count()
         pages = max(1, (count + page_size - 1) // page_size) if page_size else 1
         page = max(1, min(page, pages))
         query = query.options(*Ticket.display_options()).order_by(Ticket.id.desc())
@@ -406,6 +406,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         if db_sess is None:
             db_sess = get_db_session()
         from data.ticket_type_day import TicketTypeDay
+        from services.sales.capacity import get_reserved_counts, remaining_places
 
         variants = (
             TicketType.query(True, db_sess=db_sess)
@@ -444,6 +445,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
             type_id: {"count": int(count), "scanned": int(scanned), "authOnPltf": int(auth), "merchIssued": int(merch), "checkinCount": int(checkins)}
             for type_id, count, scanned, auth, merch, checkins in counts
         }
+        reserved_counts = get_reserved_counts(db_sess, [variant.id for variant in variants if variant.available and variant.quantity is not None])
         daily = (
             db_sess.query(Ticket.typeId, EventDay, func.count(TicketCheckin.id))
             .select_from(Ticket)
@@ -472,6 +474,8 @@ class Ticket(SqlAlchemyBase, ObjMixin):
                     "categoryId": variant.categoryId,
                     "categoryName": variant.category.name,
                     "price": variant.price,
+                    "quantity": variant.quantity,
+                    "remaining": remaining_places(variant.quantity, total["count"], reserved_counts[variant.id]) if variant.available else None,
                     "deleted": variant.deleted,
                     "categoryDeleted": variant.category.deleted,
                     "dayOffsets": variant.day_offsets,

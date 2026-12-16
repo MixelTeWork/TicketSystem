@@ -98,6 +98,7 @@ tar -xzf "$TMP/source.tar.gz" -C "$TMP/source" --strip-components=1
 
 [[ -f "$TMP/source/main.py" ]] || fail "Missing main.py"
 [[ -f "$TMP/source/requirements.txt" ]] || fail "Missing requirements.txt"
+[[ -f "$TMP/source/scripts/sales_worker.py" ]] || fail "Missing sales worker in the release"
 [[ -f "$TMP/source/worker.sh" && -f "$TMP/source/rollback.sh" ]] || fail "Missing worker/rollback launchers in the release"
 
 mkdir -- "$RELEASE"

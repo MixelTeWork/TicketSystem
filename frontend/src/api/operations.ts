@@ -44,6 +44,5 @@ export default function hasPermission(user: UseQueryResult<User, unknown>, opera
 
 export function useHasPermission(operation: Operation)
 {
-	const user = useUser();
-	return !!(user.data?.auth && user.data?.operations.includes(operation));
+	return hasPermission(useUser(), operation);
 }

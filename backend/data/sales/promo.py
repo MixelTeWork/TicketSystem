@@ -190,33 +190,51 @@ class PromoCode(SqlAlchemyBase, IdMixin):
         _, _, digest = normalize_promo_code(code)
         return PromoCodeAlias.resolve_current(session, eventId, digest, for_update=for_update)
 
+    def unused_counts(self) -> PromoUsage:
+        return {"paid": 0, "held": 0, "remaining": self.maxUses}
+
     def usage(self, event: Event) -> PromoUsage:
-        """Count current uses under the caller's Event and current Promo locks."""
+        return PromoCode.usage_for_event(event, [self])[self.id]
+
+    @staticmethod
+    def usage_for_event(event: Event, promos: list[PromoCode]) -> dict[int, PromoUsage]:
+        """One current read under the Event and Promo locks, even with an older MySQL snapshot."""
         from data.sales.order import Order, OrderItem
         from data.sales.sale import Sale
         from data.sales.states import ReservationState
 
         event.require_for_update()
         session = event.db_sess
-        if self.eventId != event.id or self.get_session() is not session:
-            raise ValueError("Promo belongs to another Event/session")
-        self.require_for_update()
+        usage: dict[int, PromoUsage] = {}
+        for promo in promos:
+            if promo.eventId != event.id or promo.get_session() is not session:
+                raise ValueError("Promo belongs to another Event/session")
+            promo.require_for_update()
+            usage[promo.id] = promo.unused_counts()
+        if not usage:
+            return usage
+
         rows = session.execute(
-            select(OrderItem.id, Order.paidAt, Order.reservationState)
+            select(OrderItem.promoCodeId, Order.paidAt)
             .join(Order, Order.id == OrderItem.orderId)
             .join(Sale, Sale.id == Order.saleId)
             .where(
                 Sale.eventId == event.id,
-                OrderItem.promoCodeId == self.id,
+                OrderItem.promoCodeId.in_(list(usage)),
                 OrderItem.discountAmount > 0,
                 or_(Order.paidAt.is_not(None), Order.reservationState == ReservationState.held),
             )
             .order_by(Order.id, OrderItem.id)
             .with_for_update(read=True)
-        ).all()
-        paid = sum(row.paidAt is not None for row in rows)
-        held = len(rows) - paid
-        return {"paid": paid, "held": held, "remaining": max(0, self.maxUses - paid - held)}
+        )
+        for promo_id, paid_at in rows:
+            counts = usage[promo_id]
+            if paid_at is None:
+                counts["held"] += 1
+            else:
+                counts["paid"] += 1
+            counts["remaining"] = max(0, counts["remaining"] - 1)
+        return usage
 
     def update(
         self,
@@ -228,7 +246,9 @@ class PromoCode(SqlAlchemyBase, IdMixin):
         maxUses: int,
         expiresAt: datetime | None,
         enabled: bool,
-    ) -> None:
+        *,
+        expected_version: int,
+    ) -> PromoUsage:
         session = PromoCode._check_actor(actor, event)
         self.require_for_update()
         if self.eventId != event.id or self.get_session() is not session:
@@ -236,15 +256,17 @@ class PromoCode(SqlAlchemyBase, IdMixin):
         self._validate_terms(kind, value, maxUses)
         expiry = self._normalize_expiry(expiresAt)
 
-        usage = self.usage(event)
-        if maxUses < usage["paid"] + usage["held"]:
-            raise PublicError("Лимит меньше оплаченных и удерживаемых использований", code="promo_limit_in_use", status=409)
-
         display, normalized, digest = normalize_promo_code(code)
         new_values = (display, normalized, digest, kind, value, maxUses, expiry, enabled)
         if new_values == (self.code, self.normalizedCode, self.codeHash, self.kind, self.value, self.maxUses, self.expiresAt, self.enabled):
-            return
+            return self.usage(event)
+        if self.version != expected_version:
+            raise PublicError("Промокод уже изменён. Обновите условия перед сохранением.", code="promo_outdated", status=409)
 
+        usage = self.usage(event)
+        remaining = maxUses - usage["paid"] - usage["held"]
+        if remaining < 0:
+            raise PublicError("Лимит меньше оплаченных и удерживаемых использований", code="promo_limit_in_use", status=409)
         PromoCodeAlias.claim(session, event.id, self.id, normalized, digest)
 
         self.code = display
@@ -258,6 +280,8 @@ class PromoCode(SqlAlchemyBase, IdMixin):
         self.version += 1
 
         Log.updated(self, actor, commit=False, db_sess=session)
+        usage["remaining"] = remaining
+        return usage
 
 
 class PromoCodeAlias(SqlAlchemyBase, IdMixin):

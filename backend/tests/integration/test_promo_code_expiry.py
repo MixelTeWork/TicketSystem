@@ -51,7 +51,7 @@ def test_promo_domain_rejects_expiry_without_staging_terms_alias_or_audit_change
     original = promo.get_dict(promo.usage(expiry_event))
     before_logs = db_session.query(Log).count()
     with pytest.raises(PublicError) as error:
-        promo.update(admin, expiry_event, "Rejected", "fixed", 30, 8, expiry, False)
+        promo.update(admin, expiry_event, "Rejected", "fixed", 30, 8, expiry, False, expected_version=promo.version)
     assert error.value.status == 400
     assert promo.get_dict(promo.usage(expiry_event)) == original
     assert db_session.query(Log).count() == before_logs
@@ -84,8 +84,8 @@ def test_promo_domain_preserves_naive_utc_and_persists_whole_seconds(
 
     Event.get(expiry_event.id, for_update=True, db_sess=db_session)
     PromoCode.get(promo.id, for_update=True, db_sess=db_session)
-    promo.update(admin, expiry_event, "Original", "percent", 20, 4, datetime(2026, 11, 22), False)
-    promo.update(admin, expiry_event, "Original", "percent", 20, 4, expiry, True)
+    promo.update(admin, expiry_event, "Original", "percent", 20, 4, datetime(2026, 11, 22), False, expected_version=promo.version)
+    promo.update(admin, expiry_event, "Original", "percent", 20, 4, expiry, True, expected_version=promo.version)
     assert promo.expiresAt == normalized
     db_session.commit()
     db_session.refresh(promo)

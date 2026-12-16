@@ -7,7 +7,7 @@ from services.sales import orders as sales_commands
 from services.sales.config import get_sales_config
 from services.sales.contracts import CartJson, OrderData, OrderJson, OrderStatusData, QuoteData
 from services.sales.http import check_sales_rate_limit, get_order_bearer, parse_sales_json
-from services.sales.payments import PaymentData, get_sales_gateway, start_order_payment
+from services.sales.payments import PaymentData, check_previous_payment, get_sales_gateway, start_order_payment
 
 bp = Blueprint("public_sales", __name__)
 _PREFIX = "/api/public/sales/v1"
@@ -35,6 +35,7 @@ request_policy(
 
 class PaymentJson(JsonObj):
     requestId: str = JsonObj.field(min_length=36, max_length=36)
+    resume: bool = JsonObj.field(default=False)
 
 
 @bp.post(_PREFIX + "/<sale_key>/quotes")
@@ -43,6 +44,7 @@ def quote(sale_key: str):
     config = get_sales_config()
     check_sales_rate_limit("quotes", config.quote_rate)
     data = parse_sales_json(CartJson)
+    sales_commands.validate_sale_buyer(data, current_app.config.get("STAGE_BUYER_EMAIL"))
     return jsonify(sales_commands.quote_cart(sale_key, data, config=config))
 
 
@@ -52,10 +54,10 @@ def create_order(sale_key: str):
     config = get_sales_config()
     check_sales_rate_limit("orders", config.order_rate)
     data = parse_sales_json(OrderJson)
-    if (stage_email := current_app.config.get("STAGE_BUYER_EMAIL")) is not None and data.buyerEmail != stage_email:
-        raise PublicError("Введите согласованный тестовый email", code="stage_buyer_email_required", status=400)
     # A historical immutable intent must survive a later reduction of the cart limit.
-    result = sales_commands.reserve_order_result(sale_key, data.to_intent(None), config=config)
+    result = sales_commands.reserve_order_result(
+        sale_key, data.to_intent(None), config=config, required_buyer_email=current_app.config.get("STAGE_BUYER_EMAIL"),
+    )
     return jsonify(result.order), 201 if result.created else 200
 
 
@@ -68,6 +70,14 @@ def order_status(order_ref: str):
     return jsonify(sales_commands.get_order_status(order_ref, get_order_bearer()))
 
 
+@bp.post(_PREFIX + "/orders/<order_ref>/payment-check")
+@doc_api(res=OrderStatusData, desc="Сверить оплату предыдущего заказа без регистрации платежа")
+def verify_previous_payment(order_ref: str):
+    config = get_sales_config()
+    check_sales_rate_limit("payments", config.payment_rate)
+    return jsonify(check_previous_payment(order_ref, get_order_bearer(), gateway=get_sales_gateway()))
+
+
 @bp.post(_PREFIX + "/orders/<order_ref>/payment")
 @doc_api(req=PaymentJson, res=PaymentData, desc="Начать оплату неизменённого онлайн-заказа")
 def start_payment(order_ref: str):
@@ -75,6 +85,6 @@ def start_payment(order_ref: str):
     check_sales_rate_limit("payments", config.payment_rate)
     token = get_order_bearer()
     data = parse_sales_json(PaymentJson)
-    result = start_order_payment(order_ref, token, data.requestId, gateway=get_sales_gateway())
+    result = start_order_payment(order_ref, token, data.requestId, gateway=get_sales_gateway(), resume=data.resume)
     terminal = result["paymentState"] in ("paid", "closed")
     return jsonify(result), 200 if result["paymentUrl"] is not None or terminal else 202

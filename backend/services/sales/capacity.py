@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from bafser import PublicError
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from data.event import Event
 from data.sales.order import Order, OrderItem
@@ -32,6 +33,23 @@ class CapacityCounts:
     remaining: int | None
 
 
+def remaining_places(quantity: int | None, issued: int, reserved: int) -> int | None:
+    return None if quantity is None else max(0, quantity - issued - reserved)
+
+
+def get_reserved_counts(session: Session, type_ids: Sequence[int], *, current: bool = False) -> Counter[int]:
+    if not type_ids:
+        return Counter()
+    reserved = (
+        select(OrderItem.typeId)
+        .join(Order, Order.id == OrderItem.orderId)
+        .where(OrderItem.typeId.in_(type_ids), Order.reservationState == ReservationState.held)
+    )
+    if current:
+        return Counter(session.execute(reserved.with_for_update(read=True)).scalars())
+    return Counter(dict(session.execute(reserved.add_columns(func.count()).group_by(OrderItem.typeId)).tuples().all()))
+
+
 def get_capacity_counts(event: Event, type_ids: Sequence[int], *, current: bool = True) -> dict[int, CapacityCounts]:
     """Read occupied places together; expiry alone never releases a reservation.
 
@@ -47,11 +65,6 @@ def get_capacity_counts(event: Event, type_ids: Sequence[int], *, current: bool 
     session = event.db_sess
     types = select(TicketType.id, TicketType.quantity).where(TicketType.eventId == event.id, TicketType.id.in_(selected))
     issued = select(Ticket.typeId).where(Ticket.eventId == event.id, Ticket.typeId.in_(selected), Ticket.deleted.is_(False))
-    reserved = (
-        select(OrderItem.typeId)
-        .join(Order, Order.id == OrderItem.orderId)
-        .where(OrderItem.typeId.in_(selected), Order.reservationState == ReservationState.held)
-    )
     if current:
         types = types.with_for_update(read=True)
     quantities = {type_id: quantity for type_id, quantity in session.execute(types)}
@@ -59,15 +72,14 @@ def get_capacity_counts(event: Event, type_ids: Sequence[int], *, current: bool 
         raise ValueError("Capacity requested for an unknown or foreign ticket variant")
     if current:
         issued_counts = Counter(session.execute(issued.with_for_update(read=True)).scalars())
-        reserved_counts = Counter(session.execute(reserved.with_for_update(read=True)).scalars())
     else:
         issued_counts = Counter(dict(session.execute(issued.add_columns(func.count()).group_by(Ticket.typeId)).tuples().all()))
-        reserved_counts = Counter(dict(session.execute(reserved.add_columns(func.count()).group_by(OrderItem.typeId)).tuples().all()))
+    reserved_counts = get_reserved_counts(session, selected, current=current)
     return {
         type_id: CapacityCounts(
             issued=issued_counts[type_id],
             reserved=reserved_counts[type_id],
-            remaining=None if quantity is None else max(0, quantity - issued_counts[type_id] - reserved_counts[type_id]),
+            remaining=remaining_places(quantity, issued_counts[type_id], reserved_counts[type_id]),
         )
         for type_id, quantity in quantities.items()
     }

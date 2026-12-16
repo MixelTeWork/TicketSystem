@@ -3,6 +3,7 @@
 import argparse
 import json
 from dataclasses import asdict, replace
+from datetime import datetime, timezone
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,6 +43,8 @@ def main(argv: list[str] | None = None) -> int:
     resolve.add_argument("--merchant-order-id", required=True)
     resolve.add_argument("--operator", required=True)
     resolve.add_argument("--evidence-reference", required=True)
+    manage = commands.add_parser("manage", help="Открыть карточку заказа и выполнить доступное действие")
+    manage.add_argument("order_id", nargs="?", type=int, help="Номер заказа. Без номера открывается список для проверки.")
     args = parser.parse_args(argv)
 
     # Import after argument parsing: --help works without application secrets.
@@ -57,13 +60,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with app.app_context():
             if args.command == "run":
+                started = datetime.now(timezone.utc).isoformat(timespec="seconds")
                 config = app.config.get("SALES_WORKER_CONFIG", WorkerConfig())
                 overrides: dict[str, int | float] = {}
                 if args.budget_seconds is not None:
                     overrides["budget_seconds"] = args.budget_seconds
                 if args.max_jobs is not None:
                     overrides["max_jobs"] = args.max_jobs
-                result = asdict(run_worker(config=replace(config, **overrides)))
+                result = {"startedAt": started, **asdict(run_worker(config=replace(config, **overrides)))}
+            elif args.command == "manage":
+                from scripts.sales_console import manage_order
+
+                return manage_order(args.order_id)
             elif args.command == "list":
                 result = list_jobs(limit=args.limit, problem_only=not args.all_jobs)
             elif args.command == "orders":

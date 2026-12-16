@@ -19,6 +19,10 @@ esac
     echo 'The selected release is incomplete.' >&2
     exit 1
 }
+if [[ ! -f "$RELEASE/scripts/sales_worker.py" ]]; then
+    echo 'The active release has no sales worker. Disable the sales cron job.' >&2
+    exit 75
+fi
 if [[ -f "$BASE/storage/.maintenance" ]]; then
     echo 'Maintenance is active; the sales worker was not started.' >&2
     exit 75

@@ -244,6 +244,33 @@ def test_unavailable_assignments_are_not_listed_or_scannable(scanner_context: Sc
     assert not ticket.checkins
 
 
+@pytest.mark.parametrize("operation", ["check_ticket", "issue_merch"])
+def test_scanner_rechecks_event_disabled_before_locking_ticket(scanner_context: ScannerContext, login: Login, monkeypatch, operation: str):
+    from bafser import db_session
+    from data.event import Event
+    from data.ticket import Ticket
+
+    _, usher, festival, _, ticket = scanner_context
+    event_id = festival.id
+    client = login(usher.login)
+    original = Ticket.get_by_code
+
+    def disable_before_lookup(*args, **kwargs):
+        with db_session.create_session() as session:
+            event = Event.get(event_id, for_update=True, db_sess=session)
+            assert event is not None
+            event.active = False
+            session.commit()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(Ticket, "get_by_code", staticmethod(disable_before_lookup))
+    result = client.post(f"/api/{operation}", json={"code": ticket.code, "eventId": event_id})
+    assert result.status_code == 403 and result.get_json()["code"] == "event_inactive"
+    with db_session.create_session() as session:
+        current = Ticket.get(ticket.id, db_sess=session)
+        assert current is not None and not current.checkins and current.merchIssuedAt is None
+
+
 def test_manager_can_disable_and_reenable_scanning_without_resetting_checkin(scanner_context: ScannerContext, login: Login):
     _, _, event, _, ticket = scanner_context
     event_url = f"/api/events/{event.id}"

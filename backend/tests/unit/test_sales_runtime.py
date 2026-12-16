@@ -34,6 +34,12 @@ def profiles():
     }
 
 
+def test_cart_configuration_cannot_exceed_the_supported_order_size():
+    assert SalesConfig().max_tickets == 20
+    with pytest.raises(ValueError, match="Cart limit"):
+        SalesConfig(max_tickets=21)
+
+
 def test_disabled_sales_need_no_credentials():
     assert build_sales_runtime(SalesConfig(), {}) == SalesRuntime()
 
@@ -53,7 +59,7 @@ def test_configured_profiles_also_process_existing_orders_while_sales_paused(sal
     assert (smtp.host, smtp.port, smtp.security) == ("smtp.timeweb.ru", 465, "ssl")
     assert delivery.mail.sender_email == smtp.username
     assert delivery.spool.private_dir == sales.private_dir
-    assert delivery.max_tickets == delivery.prepare_tickets_per_call == 2
+    assert delivery == build_sales_runtime(replace(sales, max_tickets=20), profiles).delivery
     for configured in (runtime, gateway, smtp):
         assert "fake-bank-credential" not in repr(configured) and "fake-mail-credential" not in repr(configured)
 

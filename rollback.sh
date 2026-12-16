@@ -4,8 +4,8 @@ set -euo pipefail
 # Reverts application code and its worker, never the database or storage.
 BASE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PUBLIC="$(dirname -- "$BASE")/public_html"
-[[ "${1:-}" == --schema-compatible ]] || {
-    echo 'Usage: bash rollback.sh --schema-compatible' >&2
+[[ "${1:-}" == --schema-compatible && "$#" -le 2 && ( "$#" == 1 || "${2:-}" == --no-sales ) ]] || {
+    echo 'Usage: bash rollback.sh --schema-compatible [--no-sales]' >&2
     echo 'Confirm that the previous application supports the current database schema.' >&2
     exit 2
 }
@@ -27,6 +27,11 @@ esac
     echo 'The previous release or WSGI backup is missing.' >&2
     exit 1
 }
+if [[ ! -f "$PREVIOUS/scripts/sales_worker.py" && "${2:-}" != --no-sales ]]; then
+    echo 'The previous release has no sales worker. Use --no-sales only before the first live payment (including a test purchase), with sales cron stopped and no outstanding orders.' >&2
+    exit 2
+fi
+
 # A failed earlier deployment may have updated only one of the backup files.
 "$PREVIOUS/venv/bin/python" - "$BASE/index.wsgi.previous" "$PREVIOUS" <<'PY'
 import ast
@@ -63,5 +68,9 @@ if ! mv -f -- "$PUBLIC/index.wsgi.next" "$PUBLIC/index.wsgi"; then
     echo 'WSGI rollback failed; the worker pointer was restored.' >&2
     exit 1
 fi
-echo "Code and worker reverted to $PREVIOUS"
-echo 'Check /api/health and the active release over HTTP before resuming sales.'
+echo "Code reverted to $PREVIOUS"
+if [[ -f "$PREVIOUS/scripts/sales_worker.py" ]]; then
+    echo 'Check /api/health and the active release over HTTP before resuming sales.'
+else
+    echo 'Keep sales cron stopped. Verify /?__deploy_check=<SHA> and admin sign-in.'
+fi

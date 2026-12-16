@@ -112,6 +112,10 @@ class PaymentGateway(Protocol):
         """Closed means proven permanently unpayable; a local deadline is insufficient."""
         ...
 
+    def can_resume_payment(self, order_status: int | None, action_code: int | None, payment_state: str | None) -> bool:
+        """Whether the last verified provider status permits reopening the same form."""
+        ...
+
     def validate_payment_url(self, url: str, bank_order_id: str) -> bool:
         """Pure trusted-origin/operation binding check before returning a bank link."""
         ...

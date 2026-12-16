@@ -26,6 +26,8 @@ def release_tree(tmp_path: Path) -> tuple[Path, Path, Path]:
     for release in (old, new):
         (release / "venv" / "bin").mkdir(parents=True)
         (release / "main.py").write_text("", encoding="utf-8")
+        (release / "scripts").mkdir()
+        (release / "scripts" / "sales_worker.py").write_text("", encoding="utf-8")
         python = release / "venv" / "bin" / "python"
         python.write_text(
             '#!/usr/bin/env bash\n'
@@ -137,6 +139,22 @@ def test_rollback_switches_wsgi_and_worker_without_touching_storage(tmp_path: Pa
     assert run_script(base, "worker.sh", "list").stdout.splitlines()[0] == str(old)
     assert marker.read_bytes() == b"unchanged data"
     assert not (base / ".deploy-lock").exists()
+
+
+def test_legacy_rollback_requires_no_sales_and_does_not_run_a_missing_module(tmp_path: Path):
+    base, old, new = release_tree(tmp_path)
+    (old / "scripts" / "sales_worker.py").unlink()
+    python = old / "venv" / "bin" / "python"
+    python.unlink()
+    python.symlink_to(sys.executable)
+    rejected = run_script(base, "rollback.sh", "--schema-compatible")
+    assert rejected.returncode == 2 and "--no-sales" in rejected.stderr
+    assert (base / "current").resolve() == new
+    legacy = run_script(base, "rollback.sh", "--schema-compatible", "--no-sales")
+    assert legacy.returncode == 0 and "__deploy_check" in legacy.stdout and "/api/health" not in legacy.stdout
+    assert (base / "current").resolve() == old
+    result = run_script(base, "worker.sh", "run")
+    assert result.returncode == 75 and "no sales worker" in result.stderr
 
 
 def test_maintenance_stops_the_worker(tmp_path: Path):

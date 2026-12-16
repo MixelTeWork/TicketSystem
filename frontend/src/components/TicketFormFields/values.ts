@@ -22,5 +22,5 @@ export function ticketFormValues(ticket?: Ticket | null): TicketFormValues
 
 export function ticketFormData(values: TicketFormValues): Pick<NewTicketData, "typeId" | "personName" | "personLink" | "promocode" | "price">
 {
-	return { ...values, price: values.price == "" ? null : parseInt(values.price, 10) };
+	return { ...values, price: values.price == "" ? null : Number(values.price) };
 }

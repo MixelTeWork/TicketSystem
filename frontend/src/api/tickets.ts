@@ -176,6 +176,8 @@ export interface TicketStats
 	authOnPltf: number,
 	name: string,
 	price: number | null,
+	quantity: number | null,
+	remaining: number | null,
 	deleted: boolean,
 	categoryId: number,
 	categoryName: string,

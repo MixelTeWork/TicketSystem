@@ -78,6 +78,24 @@ test("edits by type ID and keeps the draft and custom price when ticket types re
 	expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ typeId: 9, personName: "Draft", personLink: "", promocode: "", price: 75 });
 });
 
+test("manual price accepts grouped rubles and rejects a partial number", async () =>
+{
+	const client = createClient();
+	const fetchMock = mockSave();
+	render(<QueryClientProvider client={client}><EditTicketForm eventId={7} ticket={ticket} close={vi.fn()} setTicket={vi.fn()} /></QueryClientProvider>);
+	const price = screen.getByLabelText("Цена (в рублях)") as HTMLInputElement;
+	const submit = screen.getAllByRole("button", { name: "Подтвердить" })[0];
+	fireEvent.change(price, { target: { value: "9".repeat(310) } });
+	expect(price.checkValidity()).toBe(false);
+	fireEvent.change(price, { target: { value: "1 50" } });
+	fireEvent.click(submit);
+	expect(fetchMock).not.toHaveBeenCalled();
+	fireEvent.change(price, { target: { value: "1 500" } });
+	fireEvent.click(submit);
+	await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+	expect(JSON.parse(fetchMock.mock.calls[0][1].body).price).toBe(1500);
+});
+
 test("resets the creation draft and manual code when reopening", () =>
 {
 	const client = createClient();

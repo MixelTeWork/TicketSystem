@@ -29,6 +29,20 @@ export function rectZone(x: number, y: number, rect: Rect, border: number): Rect
 
 	return r;
 }
+export function resizeRect(start: Rect, [rx, ry]: RectZone, dx: number, dy: number, square: boolean): Rect
+{
+	const dw = rx * dx;
+	const dh = ry * dy;
+	// Follow the larger drag when both axes agree. Opposing drags cancel smoothly.
+	const side = start.w + Math.max(0, dw, dh) + Math.min(0, dw, dh);
+	const w = Math.max(5, Math.round(square ? side : start.w + dw));
+	const h = Math.max(5, Math.round(square ? side : start.h + dh));
+	// Keep the opposite edge fixed, or the centre when resizing a QR from one side.
+	const x = Math.round(start.x + (start.w - w) * (1 - rx) / 2);
+	const y = Math.round(start.y + (start.h - h) * (1 - ry) / 2);
+	return { x, y, w, h };
+}
+
 export function resizeCursor(direction: RectZone): Cursor
 {
 	const [x, y] = direction;

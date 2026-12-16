@@ -26,6 +26,15 @@ def check_sales_rate_limit(scope: str, maximum: int, *, now: datetime | None = N
     """Count in a separate committed transaction before any Event/Order lock is taken."""
     if scope not in ("quotes", "orders", "status", "payments", "payment_notifications"):
         raise ValueError("Unknown sales rate scope")
+    _check_rate(scope, request.remote_addr or "unknown", maximum, window_seconds=60, now=now)
+
+
+def check_order_payment_lookup_rate(order_id: int, *, now: datetime | None = None) -> None:
+    """Limit explicit bank lookups shared by all browser tabs of an authorized order."""
+    _check_rate("order_payment_lookup", str(order_id), 1, window_seconds=5, now=now)
+
+
+def _check_rate(scope: str, subject: str, maximum: int, *, window_seconds: int, now: datetime | None) -> None:
     secret = current_app.config["RATE_LIMIT_SECRET_KEY"]
     if isinstance(secret, str):
         secret = secret.encode("utf-8")
@@ -34,15 +43,15 @@ def check_sales_rate_limit(scope: str, maximum: int, *, now: datetime | None = N
     instant = as_utc_naive(now if now is not None else get_datetime_utc())
     # A naive datetime is stored UTC, never the host's local timezone.
     seconds = int(instant.replace(tzinfo=timezone.utc).timestamp())
-    window = seconds // 60
-    identity = f"v1\0{scope}\0{window}\0{request.remote_addr or 'unknown'}".encode("utf-8")
+    window = seconds // window_seconds
+    identity = f"v1\0{scope}\0{window}\0{subject}".encode("utf-8")
     key = hmac.new(secret, identity, hashlib.sha256).digest()
-    expires = datetime.fromtimestamp((window + 2) * 60, timezone.utc).replace(tzinfo=None)
+    expires = datetime.fromtimestamp((window + 2) * window_seconds, timezone.utc).replace(tzinfo=None)
     with db_session.create_session() as session:
         count = RateLimitBucket.increment(key, maximum, expires_at=expires, db_sess=session)
         session.commit()
     if count > maximum:
-        raise SalesRateLimitError(60 - seconds % 60)
+        raise SalesRateLimitError(window_seconds - seconds % window_seconds)
 
 
 def parse_sales_json(schema: type[_Input]) -> _Input:

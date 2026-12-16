@@ -13,7 +13,7 @@ export function useBugReports(page: number)
 {
 	const usePage = stdQuery([...queryKey, page], `/api/bug_reports?p=${page}`, (response: BugReportList) =>
 		({ ...response, items: response.items.map(item => ({ ...item, createdAt: parseUtcDate(item.createdAt) })) }));
-	return usePage({ staleTime: 0 });
+	return usePage({ staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false });
 }
 
 interface BugReportList

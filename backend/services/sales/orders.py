@@ -69,6 +69,12 @@ class IssueResult:
         raise TypeError("Use IssueResult.status or issued explicitly")
 
 
+def is_lock_conflict(error: DBAPIError) -> bool:
+    if error.connection_invalidated or not isinstance(error, OperationalError):
+        return False
+    return bool(error.orig and error.orig.args and error.orig.args[0] in (1205, 1213))
+
+
 def retry_sales_transaction(operation: Callable[[Session], _Result]) -> _Result:
     """Retry DB work before COMMIT; commands recover uncertain acknowledgements by ID."""
     return run_transaction(operation, attempts=3, session_factory=db_session.create_session)
@@ -96,6 +102,7 @@ def reserve_order_result(
     *,
     config: SalesConfig | None = None,
     now: datetime | None = None,
+    required_buyer_email: str | None = None,
 ) -> ReservationResult:
     """Keep creation metadata internal so HTTP can distinguish 201 from a replay."""
     config = config or get_sales_config()
@@ -114,6 +121,7 @@ def reserve_order_result(
         previous = Order.query(for_update=True, db_sess=session).filter_by(saleId=sale.id, requestId=intent.requestId).first()
         if previous is not None:
             return replay(previous)
+        validate_sale_buyer(intent.cart, required_buyer_email)
         pricing, variants, instant = _price_cart(sale, event, intent.cart, config, now)
         if not hmac.compare_digest(pricing.quoteHash, intent.quoteHash):
             raise PublicError(
@@ -169,8 +177,7 @@ def reserve_order_result(
         try:
             return retry_sales_transaction(reserve)
         except DBAPIError as error:
-            code = error.orig.args[0] if error.orig is not None and error.orig.args else None
-            conflict_hint = isinstance(error, OperationalError) and not error.connection_invalidated and code in (1205, 1213)
+            conflict_hint = is_lock_conflict(error)
             if not error.connection_invalidated and not conflict_hint:
                 raise
             # The current Event lock waits for the old transaction before reading
@@ -185,6 +192,11 @@ def reserve_order_result(
                 continue
             raise PublicError("Результат запроса не подтверждён. Повторите тот же заказ", status=503, code="order_retry_required") from error
     raise RuntimeError("Unreachable reservation acknowledgement recovery")
+
+
+def validate_sale_buyer(cart: CartJson, required_email: str | None) -> None:
+    if required_email is not None and cart.buyerEmail != required_email:
+        raise PublicError("Введите согласованный тестовый email", code="stage_buyer_email_required", status=400)
 
 
 def get_order_status(order_ref: str, access_token: str, *, now: datetime | None = None) -> OrderStatusData:
@@ -253,10 +265,10 @@ def issue_order(order_id: int, *, now: datetime | None = None) -> IssueResult:
         return IssueResult(IssueStatus.not_found)
 
     def issue(session: Session) -> IssueResult:
-        locked = _locked_order(session, order_id)
+        locked = lock_order(session, order_id=order_id)
         if locked is None:
             return IssueResult(IssueStatus.not_found)
-        event, order = locked
+        event, order = locked.event, locked.order
         if order.fulfillmentState == FulfillmentState.manual_review or order.issuedAt is not None and order.attentionCode is not None:
             return IssueResult(IssueStatus.manual_review, order.attentionCode)
         if order.issuedAt is not None or order.fulfillmentState == FulfillmentState.issued:
@@ -268,10 +280,10 @@ def issue_order(order_id: int, *, now: datetime | None = None) -> IssueResult:
         if order.reservationState != ReservationState.held or order.fulfillmentState != FulfillmentState.pending:
             return _review(order, "fulfillment_inconsistent", session, now)
 
-        attempts = PaymentAttempt.query(for_update=True, db_sess=session).filter_by(orderId=order.id).order_by(PaymentAttempt.id).all()
+        attempts = lock_payment_attempts(order, session)
         if not _verified_payment(order, attempts):
             return _review(order, "fulfillment_payment_unverified", session, now)
-        items = _items(order, session)
+        items = lock_order_items(order, session)
         if not items or sum(item.finalPrice for item in items) != order.total:
             return _review(order, "fulfillment_inconsistent", session, now)
         identifiers = sorted({item.typeId for item in items})
@@ -288,7 +300,7 @@ def issue_order(order_id: int, *, now: datetime | None = None) -> IssueResult:
         by_type = {variant.id: variant.refresh_current_relations(event) for variant in variants}
         if any(not _valid_promise(event, item, by_type[item.typeId]) for item in items):
             return _review(order, "fulfillment_promise_changed", session, now)
-        if _tickets(items, session):
+        if lock_order_tickets(items, session):
             # An atomic issuer cannot commit links without its issued fact. Never
             # adopt a partial legacy result or recreate a deleted linked ticket.
             return _review(order, "fulfillment_inconsistent", session, now)
@@ -319,14 +331,13 @@ def issue_order(order_id: int, *, now: datetime | None = None) -> IssueResult:
         try:
             return retry_sales_transaction(issue)
         except DBAPIError as error:
-            code = error.orig.args[0] if error.orig is not None and error.orig.args else None
-            conflict_hint = isinstance(error, OperationalError) and not error.connection_invalidated and code in (1205, 1213)
+            conflict_hint = is_lock_conflict(error)
             if not error.connection_invalidated and not conflict_hint:
                 raise
 
             def recovered(session: Session) -> bool:
-                locked = _locked_order(session, order_id)
-                return locked is not None and _confirmed_issue(locked[0], locked[1], session)
+                locked = lock_order(session, order_id=order_id)
+                return locked is not None and _confirmed_issue(locked.event, locked.order, session)
 
             if retry_sales_transaction(recovered):
                 return IssueResult(IssueStatus.already_issued)
@@ -498,24 +509,38 @@ def _issue_now(value: datetime | None) -> datetime:
     return as_utc_naive(get_datetime_utc() if value is None else value).replace(microsecond=0)
 
 
-def _locked_order(session: Session, order_id: int) -> tuple[Event, Order] | None:
+@dataclass(frozen=True)
+class LockedOrder:
+    event: Event
+    order: Order
+
+
+def lock_order(session: Session, *, order_id: int | None = None, order_ref: str | None = None) -> LockedOrder | None:
+    """Lock Event → Sale → Order in that order, including for delivery and recovery."""
+    if (order_id is None) == (order_ref is None):
+        raise ValueError("Provide either an order ID or a public reference")
+    criterion = Order.id == order_id if order_id is not None else Order.publicRef == order_ref
     # Only immutable routing identity may come from an ordinary RR snapshot.
-    identity = session.execute(select(Order.saleId, Sale.eventId).join(Sale, Sale.id == Order.saleId).where(Order.id == order_id)).one_or_none()
+    identity = session.execute(select(Order.id, Order.saleId, Sale.eventId).join(Sale, Sale.id == Order.saleId).where(criterion)).one_or_none()
     if identity is None:
         return None
     event = Event.get(identity.eventId, includeDeleted=True, for_update=True, db_sess=session)
     sale = Sale.get(identity.saleId, for_update=True, db_sess=session)
-    order = Order.get(order_id, for_update=True, db_sess=session)
+    order = Order.get(identity.id, for_update=True, db_sess=session)
     if event is None or sale is None or order is None:
         return None
-    return event, order
+    return LockedOrder(event, order)
 
 
-def _items(order: Order, session: Session) -> list[OrderItem]:
+def lock_payment_attempts(order: Order, session: Session) -> list[PaymentAttempt]:
+    return PaymentAttempt.query(for_update=True, db_sess=session).filter_by(orderId=order.id).order_by(PaymentAttempt.id).all()
+
+
+def lock_order_items(order: Order, session: Session) -> list[OrderItem]:
     return OrderItem.query(for_update=True, db_sess=session).filter_by(orderId=order.id).order_by(OrderItem.position).all()
 
 
-def _tickets(items: list[OrderItem], session: Session) -> list[Ticket]:
+def lock_order_tickets(items: list[OrderItem], session: Session) -> list[Ticket]:
     if not items:
         return []
     return (
@@ -528,7 +553,7 @@ def _tickets(items: list[OrderItem], session: Session) -> list[Ticket]:
     )
 
 
-def _complete_links(event: Event, items: list[OrderItem], tickets: list[Ticket]) -> bool:
+def complete_ticket_links(event: Event, items: list[OrderItem], tickets: list[Ticket]) -> bool:
     if not items or len(items) != len(tickets):
         return False
     by_item = {ticket.orderItemId: ticket for ticket in tickets}
@@ -550,8 +575,8 @@ def _confirmed_issue(event: Event, order: Order, session: Session) -> bool:
         or order.reservationState != ReservationState.consumed
     ):
         return False
-    items = _items(order, session)
-    return _complete_links(event, items, _tickets(items, session))
+    items = lock_order_items(order, session)
+    return complete_ticket_links(event, items, lock_order_tickets(items, session))
 
 
 def _review(order: Order, code: str, session: Session, now: datetime | None) -> IssueResult:

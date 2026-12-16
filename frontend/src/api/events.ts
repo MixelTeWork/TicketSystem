@@ -20,6 +20,8 @@ export function useEvents(options: { staleTime?: number, enabled?: boolean } = {
 	const query = useQuery({
 		queryKey: queryKeyList(),
 		queryFn: ({ signal }) => fetchJsonGet<EventListData[]>(url, signal),
+		refetchOnWindowFocus: false,
+		refetchOnReconnect: false,
 		...options,
 	});
 	useQueryListItems(query.data, query.dataUpdatedAt, queryKey);

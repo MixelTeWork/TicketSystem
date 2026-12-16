@@ -148,7 +148,7 @@ def test_worker_confirms_issues_and_delivers_without_holding_database_sessions_d
     assert len(mail.messages) == 1 and len(case.payment.gateway.register_calls) == len(case.payment.gateway.status_calls) == 1
     message = BytesParser(policy=SMTP).parsebytes(mail.messages[0])
     assert str(message["Message-ID"]) == part.messageId
-    assert [attachment.get_filename() for attachment in message.iter_attachments()] == [f"ticket-{identifier}.png" for identifier in identifiers]
+    assert [attachment.get_filename() for attachment in message.iter_attachments()] == ["Билет 1.png", "Билет 2.png", "Билет 3.png"]
     assert observations == [JobKind.reconcile_payment, JobKind.deliver_order]
     assert len(renderer.calls) == 3
     assert [ticket.id for ticket in Ticket.query(db_sess=db_session).order_by(Ticket.id).all()] == identifiers
@@ -238,7 +238,7 @@ def test_callback_and_payment_replay_cannot_bypass_per_order_poll_cooldown(
     db_session.rollback()
 
     case.instant = NOW + timedelta(seconds=32)
-    assert _start(case.payment, now=case.instant) == started
+    assert _start(case.payment, now=case.instant) == {**started, "paymentUrl": None}
     assert case.run(max_jobs=1, max_attempts=2).deferred == 1
     assert len(case.payment.gateway.status_calls) == 1
     for offset in (60, 90, 120, 150):

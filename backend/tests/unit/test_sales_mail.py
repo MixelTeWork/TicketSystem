@@ -20,7 +20,7 @@ def part(**changes) -> MailPartData:
 
 
 def attachments() -> tuple[PngAttachment, ...]:
-    return (PngAttachment(101, "001-0001", PNG), PngAttachment(102, "001-0002", PNG))
+    return (PngAttachment(1, "001-0001", PNG), PngAttachment(2, "001-0002", PNG))
 
 
 @pytest.fixture
@@ -48,7 +48,7 @@ def test_mime_is_reproducible_with_stable_headers_refund_instructions_and_every_
     content = message.get_body(preferencelist=("plain",)).get_content()
     assert all(text in content for text in ("order-123", "001-0001", "001-0002", "возврата", "support@example.org"))
     files = list(message.iter_attachments())
-    assert [file.get_filename() for file in files] == ["ticket-101.png", "ticket-102.png"]
+    assert [file.get_filename() for file in files] == ["Билет 1.png", "Билет 2.png"]
     assert [file.get_payload(decode=True) for file in files] == [PNG, PNG]
     assert all(file.get_content_type() == "image/png" for file in files)
     assert b"\n" not in raw.replace(b"\r\n", b"")
@@ -69,6 +69,11 @@ def test_size_limit_applies_to_final_mime_bytes_not_just_png_sum(mail_config: Ma
     with pytest.raises(MailError) as error:
         build_ticket_message(part(), attachments(), config=replace(exact, max_message_bytes=len(raw) - 1))
     assert_safe_error(error, "delivery_part_too_large")
+
+
+def test_single_ticket_filename_has_no_position(mail_config: MailConfig):
+    raw = build_ticket_message(part(), (PngAttachment(None, "001-0001", PNG),), config=mail_config)
+    assert next(BytesParser(policy=SMTP).parsebytes(raw).iter_attachments()).get_filename() == "Билет.png"
 
 
 @pytest.mark.parametrize("batch_number", [1, 2])
@@ -239,6 +244,46 @@ def test_recipient_rejection_is_not_a_success(monkeypatch, smtp_config: SMTPConf
     with pytest.raises(MailError) as error:
         SMTPMailTransport(smtp_config).send(build_ticket_message(part(), attachments(), config=mail_config), part().recipient_email)
     assert_safe_error(error, "mail_recipient_rejected")
+
+
+def test_hidden_copy_refusal_does_not_fail_buyer_delivery(monkeypatch, caplog, smtp_config: SMTPConfig, mail_config: MailConfig):
+    class CopyRefused(SMTPDouble):
+        def has_extn(self, option):
+            return option == "size"
+
+        def mail(self, sender, *, options):
+            self.record("mail", sender, options)
+            return 250, b"OK"
+
+        def rcpt(self, recipient):
+            self.record("rcpt", recipient)
+            return (450, PRIVATE_MARKER) if recipient == copy else (250, b"OK")
+
+        def data(self, message):
+            self.record("data", message)
+            return 250, b"OK"
+
+    copy = "archive@example.org"
+    double = CopyRefused()
+    patch_smtp(monkeypatch, double)
+    message = build_ticket_message(part(), attachments(), config=mail_config)
+    SMTPMailTransport(replace(smtp_config, copy_email=copy)).send(message, part().recipient_email)
+
+    assert [call[1] for call in double.calls if call[0] == "rcpt"] == [part().recipient_email, copy]
+    assert [call[1] for call in double.calls if call[0] == "data"] == [message]
+    assert b"Bcc:" not in message and copy.encode() not in message
+    assert "mail_copy_recipient_rejected" in caplog.text and PRIVATE_MARKER not in caplog.text and copy not in caplog.text
+
+    def reject_buyer(recipient):
+        double.record("rcpt", recipient)
+        return 550, PRIVATE_MARKER
+
+    double.calls.clear()
+    monkeypatch.setattr(double, "rcpt", reject_buyer)
+    with pytest.raises(MailError) as error:
+        SMTPMailTransport(replace(smtp_config, copy_email=copy)).send(message, part().recipient_email)
+    assert_safe_error(error, "mail_recipient_rejected")
+    assert [call for call in double.calls if call[0] in ("rcpt", "data")] == [("rcpt", part().recipient_email)]
 
 
 def test_cleanup_error_does_not_erase_confirmed_data_acceptance(monkeypatch, smtp_config: SMTPConfig, mail_config: MailConfig):

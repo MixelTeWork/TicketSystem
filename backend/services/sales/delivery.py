@@ -19,7 +19,8 @@ from data.sales.order import Order
 from data.sales.states import DeliveryState, FulfillmentState
 from data.ticket_type import TicketType
 from integrations.mail import MailConfig, MailError, MailPartData, MailTransport, PngAttachment, build_ticket_message
-from services.sales.orders import _complete_links, _items, _locked_order, _tickets, retry_sales_transaction
+from services.sales.config import MAX_ORDER_ITEMS
+from services.sales.orders import complete_ticket_links, lock_order, lock_order_items, lock_order_tickets, retry_sales_transaction
 from services.sales.spool import SpoolConfig, SpoolError, delete_spooled_png, get_spooled_png_size, load_spooled_png, store_spooled_png
 from utils.dates import as_utc_naive
 from utils.ticket_rendering import RenderError, RenderLimits, TicketRenderBatch, TicketRenderData, TicketRenderResources, ticket_pattern_font_ids
@@ -43,7 +44,6 @@ class DeliveryConfig:
     spool: SpoolConfig
     mail: MailConfig
     render_limits: RenderLimits = RenderLimits()
-    max_tickets: int = 20
     retry_seconds: int = 60
     max_attempts: int = 8
     prepare_tickets_per_call: int = 4
@@ -53,14 +53,12 @@ class DeliveryConfig:
             any(
                 type(value) is not int or value < 1
                 for value in (
-                    self.max_tickets,
                     self.retry_seconds,
                     self.max_attempts,
                     self.prepare_tickets_per_call,
                 )
             )
-            or self.max_tickets > 1000
-            or self.prepare_tickets_per_call > self.max_tickets
+            or self.prepare_tickets_per_call > MAX_ORDER_ITEMS
         ):
             raise ValueError("Invalid delivery limits")
         png_limit = min(self.render_limits.max_png_bytes, self.spool.max_png_bytes, self.mail.png_budget)
@@ -186,13 +184,13 @@ def retry_order_delivery(order_id: int, *, resend_sent: bool = False, operator: 
         return False
 
     def retry(session: Session) -> bool:
-        locked = _locked_order(session, order_id)
-        if locked is None or locked[1].issuedAt is None or locked[1].fulfillmentState != FulfillmentState.issued:
+        locked = lock_order(session, order_id=order_id)
+        if locked is None or locked.order.issuedAt is None or locked.order.fulfillmentState != FulfillmentState.issued:
             return False
-        event, order = locked
-        items = _items(order, session)
-        tickets = _tickets(items, session)
-        if not _complete_links(event, items, tickets):
+        event, order = locked.event, locked.order
+        items = lock_order_items(order, session)
+        tickets = lock_order_tickets(items, session)
+        if not complete_ticket_links(event, items, tickets):
             return False
         parts = _parts(order_id, session)
         job = BackgroundJob.query(for_update=True, db_sess=session).filter_by(kind=JobKind.deliver_order, referenceId=order_id).first()
@@ -263,10 +261,10 @@ def exhaust_order_delivery(order_id: int, *, error_code: str, now: datetime | No
         raise ValueError("Invalid delivery error code")
 
     def exhaust(session: Session) -> None:
-        locked = _locked_order(session, order_id)
+        locked = lock_order(session, order_id=order_id)
         if locked is None:
             return
-        order = locked[1]
+        order = locked.order
         parts = _parts(order_id, session)
         if lease is not None and not _job_is_current(lease, session, now):
             return
@@ -298,6 +296,7 @@ class _TicketInput:
     data: TicketRenderData
     resources: TicketRenderResources
     deleted: bool
+    position: int | None
 
 
 @dataclass(frozen=True)
@@ -378,10 +377,10 @@ def _job_is_current(lease: JobLease, session: Session, now: datetime | None) -> 
     )
 
 
-def _validate_parts(parts: list[DeliveryPart], ticket_ids: tuple[int, ...], maximum: int) -> None:
+def _validate_parts(parts: list[DeliveryPart], ticket_ids: tuple[int, ...]) -> None:
     if not parts:
         return
-    if len(parts) > maximum or any(part.partCount != len(parts) or part.partNumber != number for number, part in enumerate(parts, 1)):
+    if len(parts) > len(ticket_ids) or any(part.partCount != len(parts) or part.partNumber != number for number, part in enumerate(parts, 1)):
         raise _DeliveryError("delivery_plan_inconsistent")
     ticket_order = {identifier: index for index, identifier in enumerate(ticket_ids)}
     membership: set[int] = set()
@@ -412,17 +411,17 @@ def _validate_parts(parts: list[DeliveryPart], ticket_ids: tuple[int, ...], maxi
 
 
 def _snapshot(session: Session, order_id: int, config: DeliveryConfig, *, lease: JobLease | None, now: datetime | None) -> _Snapshot:
-    locked = _locked_order(session, order_id)
+    locked = lock_order(session, order_id=order_id)
     if locked is None:
         raise _DeliveryError("delivery_order_missing")
-    event, order = locked
+    event, order = locked.event, locked.order
     if order.issuedAt is None or order.fulfillmentState != FulfillmentState.issued:
         raise _DeliveryError("delivery_not_issued")
-    items = _items(order, session)
-    if len(items) > config.max_tickets:
+    items = lock_order_items(order, session)
+    if len(items) > MAX_ORDER_ITEMS:
         raise _DeliveryError("delivery_resource_limit")
-    tickets = _tickets(items, session)
-    if not _complete_links(event, items, tickets):
+    tickets = lock_order_tickets(items, session)
+    if not complete_ticket_links(event, items, tickets):
         raise _DeliveryError("delivery_links_inconsistent")
     identifiers = sorted({ticket.typeId for ticket in tickets})
     variants = (
@@ -471,10 +470,11 @@ def _snapshot(session: Session, order_id: int, config: DeliveryConfig, *, lease:
                 ),
                 resources[ticket.typeId],
                 ticket.deleted,
+                item.position if len(items) > 1 else None,
             )
         )
     parts = _parts(order.id, session)
-    _validate_parts(parts, tuple(entry.data.ticket_id for entry in inputs), config.max_tickets)
+    _validate_parts(parts, tuple(entry.data.ticket_id for entry in inputs))
     has_sent = _has_sent(order.id, session)
     if lease is not None and not _job_is_current(lease, session, now):
         raise _DeliveryError("delivery_lease_lost", retryable=True)
@@ -531,7 +531,7 @@ def _mail_part(snapshot: _Snapshot, *, batch: int, number: int, count: int, crea
 def _prepare(snapshot: _Snapshot, identifiers: tuple[int, ...], config: DeliveryConfig, now: datetime | None) -> dict[int, str] | None:
     fingerprints: dict[int, str] = {}
     rendered = 0
-    with TicketRenderBatch(limits=config.render_limits) as batch:
+    with TicketRenderBatch(limits=config.render_limits, reuse_resources=True) as batch:
         for entry in snapshot.tickets:
             identifier = entry.data.ticket_id
             if entry.deleted or identifier not in identifiers:
@@ -555,7 +555,7 @@ def _attachment(entry: _TicketInput, fingerprints: dict[int, str], config: Deliv
     png = load_spooled_png(identifier, fingerprints[identifier], now=_now(now), config=config.spool)
     if png is None:
         raise _DeliveryError("delivery_cache_changed", retryable=True)
-    return PngAttachment(identifier, entry.data.code, png)
+    return PngAttachment(entry.position, entry.data.code, png)
 
 
 def _build_part_message(
@@ -706,10 +706,10 @@ def _mark_part(
     retryable: bool,
 ) -> None:
     def mark(session: Session) -> None:
-        locked = _locked_order(session, order_id)
+        locked = lock_order(session, order_id=order_id)
         if locked is None:
             return
-        order = locked[1]
+        order = locked.order
         parts = _parts(order_id, session)
         if not _job_is_current(lease, session, now):
             return
@@ -798,6 +798,14 @@ def _claim_sending(snapshot: _Snapshot, part: _Part, *, config: DeliveryConfig, 
         return True
 
 
+def _resources_match(snapshot: _Snapshot, fingerprints: dict[int, str], config: DeliveryConfig) -> bool:
+    with TicketRenderBatch(limits=config.render_limits, reuse_resources=True) as batch:
+        for entry in snapshot.tickets:
+            if entry.data.ticket_id in fingerprints and batch.fingerprint(entry.data, entry.resources) != fingerprints[entry.data.ticket_id]:
+                return False
+    return True
+
+
 def _verify_before_send(
     snapshot: _Snapshot,
     part: _Part,
@@ -807,10 +815,8 @@ def _verify_before_send(
     lease: JobLease,
     now: datetime | None,
 ) -> bool:
-    with TicketRenderBatch(limits=config.render_limits) as batch:
-        for entry in snapshot.tickets:
-            if entry.data.ticket_id in fingerprints and batch.fingerprint(entry.data, entry.resources) != fingerprints[entry.data.ticket_id]:
-                return False
+    if not _resources_match(snapshot, fingerprints, config):
+        return False
     current = _read(snapshot.order_id, config, lease, now)
     row = next((row for row in current.parts if row.identifier == part.identifier), None)
     if (
@@ -823,11 +829,7 @@ def _verify_before_send(
         return False
     # The current DB read may have waited on another transaction while a local
     # resource changed. Check resources again after closing that transaction.
-    with TicketRenderBatch(limits=config.render_limits) as batch:
-        for entry in current.tickets:
-            if entry.data.ticket_id in fingerprints and batch.fingerprint(entry.data, entry.resources) != fingerprints[entry.data.ticket_id]:
-                return False
-    return row.lease_until > _now(now)
+    return _resources_match(current, fingerprints, config) and row.lease_until > _now(now)
 
 
 def _finish_sent(
@@ -840,10 +842,10 @@ def _finish_sent(
     now: datetime | None,
 ) -> bool:
     def finish(session: Session) -> bool:
-        locked = _locked_order(session, snapshot.order_id)
+        locked = lock_order(session, order_id=snapshot.order_id)
         if locked is None:
             return False
-        order = locked[1]
+        order = locked.order
         parts = _parts(order.id, session)
         row = next((row for row in parts if row.id == part.identifier), None)
         if row is not None and row.state == DeliveryPartState.sent:

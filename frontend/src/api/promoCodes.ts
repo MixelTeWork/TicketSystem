@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useHasPermission } from "./operations";
+import { ApiError } from "./dataTypes";
 import { useSessionVersion } from "./session";
 import { fetchJsonGet } from "../utils/fetch";
 import { stdMutation } from "../utils/mutations";
@@ -14,12 +15,11 @@ export interface PromoCodeInput
 	maxUses: number;
 	expiresAt: string | null;
 }
-export interface PromoCodeUpdate extends PromoCodeInput { enabled: boolean; }
+export interface PromoCodeUpdate extends PromoCodeInput { enabled: boolean; version: number; }
 export interface PromoCodeData extends PromoCodeUpdate
 {
 	id: number;
 	eventId: number;
-	version: number;
 	usage: { paid: number; held: number; remaining: number };
 }
 
@@ -35,10 +35,13 @@ export function usePromoCodes(eventId: ItemId)
 		queryKey: [...queryKeyPromoCodes(eventId), version],
 		queryFn: ({ signal }) => fetchJsonGet<PromoCodeData[]>(url(eventId), signal),
 		enabled,
-		staleTime: 0,
+		staleTime: Infinity,
+		refetchOnWindowFocus: false,
+		refetchOnReconnect: false,
 		gcTime: 5 * 60 * 1000,
 	});
-	return { ...query, data: enabled && query.isSuccess && !query.isFetching ? query.data : undefined };
+	const unavailable = query.error instanceof ApiError && [401, 403, 404, 409].includes(query.error.status ?? 0);
+	return { ...query, data: enabled && !unavailable ? query.data : undefined };
 }
 
 export function useMutationCreatePromoCode(eventId: ItemId, onSuccess?: () => void)

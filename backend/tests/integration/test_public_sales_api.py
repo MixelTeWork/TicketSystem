@@ -110,25 +110,27 @@ def test_order_endpoint_does_not_block_idempotent_domain_replay_when_sales_are_c
     assert "email-canary" not in response.get_data(as_text=True)
 
 
-@pytest.mark.parametrize("recipient, expected_status", [("another@example.test", 400), ("email-canary@EXAMPLE.TEST", 201)])
-def test_staging_orders_accept_only_the_configured_mailbox(client, app, monkeypatch, sales_config, recipient, expected_status):
-    from services.sales import orders as sales_commands
-
-    monkeypatch.setitem(app.config, "STAGE_BUYER_EMAIL", "email-canary@example.test")
-    captured = []
-    monkeypatch.setattr(sales_commands, "reserve_order_result", lambda key, intent, **kwargs: captured.append(intent)
-                        or sales_commands.ReservationResult({**fake_quote(), **fake_status()}, True))
-    response = client.post(PREFIX + f"/{SALE_KEY}/orders", json={
-        **cart_payload(), "buyerEmail": recipient, "requestId": "98b1c387-cade-4795-8aa8-02a80efee2df",
-        "accessToken": TOKEN, "quoteHash": "a" * 64,
-    }, headers={"Origin": ORIGIN})
-
-    assert response.status_code == expected_status
-    if expected_status == 400:
-        assert response.json["code"] == "stage_buyer_email_required"
-        assert not captured
-    else:
-        assert captured[0].cart.buyerEmail == "email-canary@example.test"
+def test_staging_email_is_checked_at_quote_and_before_new_reservations(client, app, monkeypatch, real_public_sale):
+    sale_key, variant, _config = real_public_sale
+    address = "email-canary@example.test"
+    monkeypatch.setitem(app.config, "STAGE_BUYER_EMAIL", address)
+    headers = {"Origin": ORIGIN}
+    cart = {"buyerEmail": "email-canary@EXAMPLE.TEST", "items": [{**cart_payload()["items"][0], "typeId": variant}]}
+    url = f"{PREFIX}/{sale_key}"
+    refused = client.post(url + "/quotes", json={**cart, "buyerEmail": "another@example.test"}, headers=headers)
+    assert refused.status_code == 400 and refused.json["code"] == "stage_buyer_email_required"
+    quote = client.post(url + "/quotes", json=cart, headers=headers)
+    assert quote.status_code == 200
+    intent = {**cart, "requestId": str(uuid4()), "accessToken": TOKEN, "quoteHash": quote.json["quoteHash"]}
+    monkeypatch.setitem(app.config, "STAGE_BUYER_EMAIL", "another@example.test")
+    refused = client.post(url + "/orders", json=intent, headers=headers)
+    assert refused.status_code == 400 and refused.json["code"] == "stage_buyer_email_required"
+    monkeypatch.setitem(app.config, "STAGE_BUYER_EMAIL", address)
+    order = client.post(url + "/orders", json=intent, headers=headers)
+    assert order.status_code == 201
+    monkeypatch.setitem(app.config, "STAGE_BUYER_EMAIL", "another@example.test")
+    replay = client.post(url + "/orders", json=intent, headers=headers)
+    assert replay.status_code == 200 and replay.json == order.json
 
 
 @pytest.mark.parametrize("authorization", [None, "Basic " + TOKEN, "Bearer " + TOKEN[:-1], "Bearer " + TOKEN + "x"])

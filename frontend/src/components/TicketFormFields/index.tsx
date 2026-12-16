@@ -35,10 +35,10 @@ export default function TicketFormFields({ values, ticketTypes, resetPriceOnType
 			<input value={values.v.promocode} onChange={e => change({ promocode: e.target.value })} type="text" readOnly={financialReadonly} />
 		</FormField>
 		<FormField label="Цена (в рублях)">
-			<input value={values.v.price} placeholder={pricePlaceholder} onChange={e =>
+			<input value={values.v.price} placeholder={pricePlaceholder} inputMode="numeric" pattern="[0-9]{1,10}" title="Введите целое число рублей, до 10 цифр" onChange={e =>
 			{
-				const price = parseInt(e.target.value, 10);
-				change({ price: isFinite(price) ? `${price}` : "" });
+				const value = e.target.value.trim();
+				change({ price: /^\d{1,3}(?:[ \u00a0\u202f]\d{3})+$/.test(value) ? value.replace(/\s/g, "") : value });
 			}} type="text" readOnly={financialReadonly} />
 		</FormField>
 	</>;

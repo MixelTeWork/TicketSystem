@@ -7,6 +7,9 @@ from urllib.parse import urlsplit
 
 from flask import current_app
 
+# This is the tested end-to-end ceiling. A lower cart limit only applies to new orders.
+MAX_ORDER_ITEMS = 20
+
 
 def is_canonical_https_origin(value: str) -> bool:
     """Check exact browser-origin spelling without resolving DNS or making requests."""
@@ -45,7 +48,7 @@ class SalesConfig:
     public_origin: str | None = None
     catalog_dir: Path | None = None
     private_dir: Path | None = None
-    max_tickets: int = 20
+    max_tickets: int = MAX_ORDER_ITEMS
     reservation_seconds: int = 20 * 60
     access_seconds: int = 24 * 60 * 60
     quote_rate: int = 60
@@ -71,6 +74,8 @@ class SalesConfig:
         ):
             if type(number) is not int or number < 1:
                 raise ValueError("Sales limits must be positive integers")
+        if self.max_tickets > MAX_ORDER_ITEMS:
+            raise ValueError(f"Cart limit exceeds {MAX_ORDER_ITEMS} tickets")
         if any(rate >= 2**31 - 1 for rate in (self.quote_rate, self.order_rate, self.status_rate, self.payment_rate, self.callback_rate)):
             raise ValueError("Sales rates must fit the saturated INT32 counter")
         if self.access_seconds < self.reservation_seconds:

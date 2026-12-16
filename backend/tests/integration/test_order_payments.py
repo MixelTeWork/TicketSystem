@@ -208,7 +208,7 @@ def test_payment_start_commits_one_intent_and_immutable_bank_basket(db_session: 
         (str(item.position), str(item.id), item.finalPrice * 100) for item in items
     ]
     assert Ticket.query(db_sess=db_session).count() == 0
-    assert _start(case) == first
+    assert _start(case) == {**first, "paymentUrl": None}
     assert len(case.gateway.register_calls) == 1
 
 
@@ -361,6 +361,35 @@ def test_expired_payment_replay_hides_link_without_registering_or_releasing_star
     assert attempt.bankOrderId == bank_id and attempt.dispatchedAt == NOW and attempt.paidAmountKopecks == 0
     assert _order(db_session, case).reservationState.value == "held"
     assert len(case.gateway.register_calls) == 1
+
+
+@pytest.mark.parametrize(("action_code", "usable"), [(-100, True), (-2007, False)])
+def test_resume_requires_a_payable_bank_response(db_session: Session, payment_case: PaymentCase, action_code: int, usable: bool):
+    from services.sales.payments import start_order_payment
+
+    case = payment_case
+    initial = _start(case)
+    merchant = _attempt(db_session, case).merchantOrderId
+    case.gateway.set_observation(merchant, replace(
+        case.gateway.observation(merchant), provider_order_status=0, provider_payment_state="CREATED", provider_action_code=action_code,
+    ))
+    result = start_order_payment(case.order_ref, case.access_token, case.request_id, gateway=case.gateway, now=NOW, resume=True)
+    assert result["paymentUrl"] == (initial["paymentUrl"] if usable else None)
+    assert result["reservationState"] == "held"
+    assert len(case.gateway.register_calls) == len(case.gateway.status_calls) == 1
+
+
+def test_previous_payment_check_never_dispatches_an_unstarted_order(payment_case: PaymentCase):
+    from services.sales.payments import check_previous_payment
+
+    case = payment_case
+    expired = NOW + timedelta(minutes=21)
+    wrong_token = ("b" if case.access_token[0] != "b" else "c") + case.access_token[1:]
+    with pytest.raises(PublicError, match="Заказ не найден"):
+        check_previous_payment(case.order_ref, wrong_token, gateway=case.gateway, now=expired)
+    status = check_previous_payment(case.order_ref, case.access_token, gateway=case.gateway, now=expired)
+    assert status["paymentState"] == "not_started"
+    assert case.gateway.register_calls == case.gateway.status_calls == []
 
 
 def test_dispatch_rechecks_deadline_after_blocking_item_read(db_session: Session, payment_case: PaymentCase, monkeypatch):
@@ -713,7 +742,8 @@ def test_unknown_intent_commit_recovers_only_the_same_payment_request(
         assert error.value.status == 503
         assert case.gateway.register_calls == []
     assert state["injected"]
-    assert _start(case)["paymentUrl"] is not None
+    replay = _start(case)
+    assert replay["paymentState"] == "pending" and (replay["paymentUrl"] is None) is committed
     db_session.rollback()
     assert PaymentAttempt.query(db_sess=db_session).filter_by(orderId=case.order_id).count() == 1
     assert len(case.gateway.register_calls) == 1

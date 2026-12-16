@@ -438,3 +438,15 @@ def test_registration_requires_its_own_validated_form_and_identity(config: AlfaC
 def test_receipt_codes_must_be_explicit_wire_integers(value):
     with pytest.raises(ValueError):
         AlfaReceiptProfile(value, 0, 4, 4)
+
+
+@pytest.mark.parametrize("status,action,state,expected", [
+    (0, 0, "CREATED", True),
+    (0, -100, "CREATED", True),
+    (0, None, "CREATED", False),
+    (0, 0, None, False),
+    (1, 0, "CREATED", False),
+    (0, 0, "APPROVED", False),
+])
+def test_resume_requires_an_open_form(config: AlfaConfig, status: int, action: int | None, state: str | None, expected: bool):
+    assert AlfaGateway(config, opener=BankOpener([])).can_resume_payment(status, action, state) is expected

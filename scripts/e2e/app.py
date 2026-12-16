@@ -46,7 +46,7 @@ def parse_reservation_seconds(raw: bytes) -> int:
         return dict(pairs)
 
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=only_seconds)
-    if not isinstance(data, dict) or type(data.get("seconds")) is not int or data["seconds"] not in (5, 1200):
+    if not isinstance(data, dict) or type(data.get("seconds")) is not int or data["seconds"] not in (5, 10, 1200):
         raise ValueError("Invalid reservation duration")
     return data["seconds"]
 

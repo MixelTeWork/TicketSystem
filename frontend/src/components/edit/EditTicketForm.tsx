@@ -12,8 +12,8 @@ import Popup from "../Popup";
 import PopupConfirmDeletion from "../PopupConfirmDeletion";
 import Spinner from "../Spinner";
 import TicketFormFields from "../TicketFormFields";
+import QuotaDetails from "../TicketFormFields/QuotaDetails";
 import { ticketFormData, ticketFormValues } from "../TicketFormFields/values";
-import { QuotaDetails } from "../create/CreateTicketForm";
 
 export default function EditTicketForm({ ticket, eventId, close, setTicket }: EditTicketFormProps)
 {
@@ -74,12 +74,11 @@ export default function EditTicketForm({ ticket, eventId, close, setTicket }: Ed
 				<FormField label="Код билета"><input value={ticket?.code || ""} readOnly /></FormField>
 				{ticket?.onlinePurchase && <p className="muted">Билет оплачен онлайн. Можно изменить имя и ссылку посетителя.</p>}
 				<fieldset disabled={mutation.isPending || quota} style={{ display: "contents" }}><TicketFormFields values={values} ticketTypes={availableTypes} financialReadonly={ticket?.onlinePurchase} /></fieldset>
-				<button type="submit" className="button button_small" disabled={mutation.isPending || !availableTypes?.length}>Подтвердить</button>
+				<div className="form-actions">
+					{hasDeletePermission && <button type="button" className="button button_danger button_small" onClick={deletionOpen.setT}>Удалить билет</button>}
+					<button type="submit" className="button button_small" disabled={mutation.isPending || !availableTypes?.length}>Подтвердить</button>
+				</div>
 			</Form>
-			{hasDeletePermission && <button
-				className="button button_danger button_small"
-				onClick={deletionOpen.setT}
-			>Удалить билет</button>}
 			<PopupConfirmDeletion itemId={eventId} mutationParams={ticket?.id || 0} title="Удаление билета" onSuccess={close} mutationFn={useMutationDeleteTicket} open={deletionOpen.v} close={deletionOpen.setF} />
 		</Popup>
 	);

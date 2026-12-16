@@ -92,6 +92,9 @@ def test_all_held_places_count_even_after_deadline_and_when_paid(
     counts = get_capacity_counts(catalog.event, [catalog.first.id, catalog.second.id])
     assert counts[catalog.first.id] == CapacityCounts(issued=1, reserved=1, remaining=0)
     assert counts[catalog.second.id] == CapacityCounts(issued=0, reserved=0, remaining=None)
+    stats = {row["typeId"]: row for row in Ticket.stats_for_event(catalog.event.id, db_sess=db_session)}
+    assert (stats[catalog.first.id]["quantity"], stats[catalog.first.id]["remaining"]) == (2, 0)
+    assert (stats[catalog.second.id]["quantity"], stats[catalog.second.id]["remaining"]) == (None, None)
 
 
 @pytest.mark.parametrize("state", ["released", "consumed"])

@@ -707,7 +707,7 @@ def test_purchase_discount_uses_item_snapshot_after_promo_changes(
     db_session.commit()
     changed = logged_in_admin.post(f"/api/events/{event.id}/promo_codes/{promo.id}", json={
         "code": "FUTURE-CODE", "kind": "fixed", "value": 10, "maxUses": 4,
-        "expiresAt": "2026-11-21T00:00:00Z", "enabled": False,
+        "expiresAt": "2026-11-21T00:00:00Z", "enabled": False, "version": promo.version,
     })
     assert changed.status_code == 200
     purchase = logged_in_admin.get(f"/api/tickets/{paid_ticket.id}/purchase")

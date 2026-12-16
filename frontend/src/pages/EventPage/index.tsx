@@ -75,7 +75,11 @@ export default function EventPage()
 				{canScan && <><Link className="button" to={`/scanner/${eventId}`}>Сканер</Link><Link className="button" to={`/scanner/${eventId}/merch`}>Сканер мерча</Link><button className="button button_icon" aria-label="QR-ссылка на сканер" title="QR-ссылка на сканер" onClick={() => qrcodeLinkOpen.set(scannerLink)}><Icon icon="qr_code_2" /></button><CopyLink value={scannerLink} /></>}
 			</div>
 			<div className={styles.grid}>
-				<Section title="Виды билетов" framed={false} actions={canTypes && <button className="button button_small" onClick={editTypesFormOpen.setT}>Редактировать</button>}>
+				<Section title="Виды билетов" framed={false} actions={<>
+					<button type="button" className="button button_small button_icon" aria-label="Обновить виды билетов" title="Обновить виды билетов"
+						disabled={stats.isFetching || ticketTypes.isFetching} onClick={() => { void stats.refetch(); void ticketTypes.refetch(); }}><Icon icon="refresh" /></button>
+					{canTypes && <button className="button button_small" onClick={editTypesFormOpen.setT}>Редактировать</button>}
+				</>}>
 					{(ticketTypes.isLoading || stats.isLoading) && <Spinner />}{displayError(ticketTypes)}{displayError(stats)}
 					<EventStatistics className={styles.types} totalClassName={styles.total} event={event.data} rows={stats.data ?? []} types={ticketTypes.data ?? []} canEdit={canTypes} edit={editTypeFormOpen.set} />
 				</Section>

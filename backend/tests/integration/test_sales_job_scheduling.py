@@ -66,7 +66,7 @@ def test_untrusted_payment_signals_preserve_backoff_attempts_and_exhaustion(
             response = client.get("/api/public/sales/v1/payment-notifications", query_string={"mdOrder": bank_id})
             assert response.status_code == 200
         else:
-            assert _start(case, now=NOW + timedelta(seconds=2)) == started
+            assert _start(case, now=NOW + timedelta(seconds=2)) == {**started, "paymentUrl": None}
         db_session.rollback()
         job = BackgroundJob.get(lease.job_id, db_sess=db_session)
         assert job.attempts == 1

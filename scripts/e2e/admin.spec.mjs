@@ -20,7 +20,7 @@ test("E1 smoke: sign in, load real event data, sign out with an empty POST", asy
 	await login(page, fixture, "admin");
 	await openEvent(page, fixture);
 	for (const type of fixture.types)
-		await expect(page.getByRole("cell", { name: type.name, exact: true }).and(page.locator("td"))).toBeVisible();
+		await expect(page.getByRole("cell", { name: `${type.name} Онлайн-продажа разрешена`, exact: true })).toBeVisible();
 	await page.getByRole("link", { name: "Список билетов", exact: true }).click();
 	await expect(page.getByRole("heading", { name: `Билеты · ${fixture.event.name}`, exact: true })).toBeVisible();
 	await expect(page.locator("thead th").filter({ hasText: /^Посетитель$/ })).toBeVisible();
@@ -59,7 +59,12 @@ test("E1: manually issue, view, edit and delete a ticket through the browser", a
 	await create.getByLabel("Посетитель", { exact: true }).fill(visitor);
 	await create.getByLabel("Ссылка на посетителя", { exact: true }).fill("https://example.test/visitor");
 	await create.getByLabel("Промокод", { exact: true }).fill("E1-MANUAL");
-	await create.getByLabel("Цена (в рублях)", { exact: true }).fill("42");
+	const price = create.getByLabel("Цена (в рублях)", { exact: true });
+	await price.fill("1 50");
+	expect(await price.evaluate(input => input.checkValidity())).toBe(false);
+	await price.fill("1 500");
+	await expect(price).toHaveValue("1500");
+	await price.fill("42");
 	const created = apiResponse(page, "POST", "/api/tickets");
 	await create.getByRole("button", { name: "Создать", exact: true }).click();
 	const createdResponse = await created;
@@ -150,6 +155,7 @@ for (const kind of ["percent", "fixed"])
 		await editor.getByRole("button", { name: "Сохранить", exact: true }).click();
 		const updated = await changed;
 		expect(updated.status()).toBe(200);
+		expect(updated.request().postDataJSON().version).toBe(promo.version);
 		const updatedPromo = await updated.json();
 		expect(updatedPromo.maxUses).toBe(9);
 		expect(updatedPromo.enabled).toBe(false);

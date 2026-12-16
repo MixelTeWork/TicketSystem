@@ -91,8 +91,47 @@ test("edits and disables an expired code without changing its expiry or historic
 	await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => init.method == "POST")).toHaveLength(1));
 	const [url, init] = fetchMock.mock.calls.find(([, init]) => init.method == "POST")!;
 	expect(url).toBe("/api/events/7/promo_codes/1");
-	expect(JSON.parse(String(init.body))).toEqual({ code: "ПЕРЕИМЕНОВАН", kind: "percent", value: 20, maxUses: 10, expiresAt: "2020-01-01T23:30:15.000Z", enabled: false });
+	expect(JSON.parse(String(init.body))).toEqual({ code: "ПЕРЕИМЕНОВАН", kind: "percent", value: 20, maxUses: 10, expiresAt: "2020-01-01T23:30:15.000Z", enabled: false, version: 1 });
 	await screen.findByText("ПЕРЕИМЕНОВАН");
+});
+
+test("a stale editor keeps the draft until the organizer explicitly loads newer terms", async () =>
+{
+	const { fetchMock } = setup([code]);
+	fireEvent.click(await screen.findByRole("button", { name: "Изменить промокод ЗИМА" }));
+	fireEvent.change(screen.getByLabelText("Лимит билетов"), { target: { value: "100" } });
+	fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ msg: "Конфликт", code: "promo_outdated" }), { status: 409 }));
+	fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+	const reload = await screen.findByRole("button", { name: /Загрузить актуальные условия/ });
+	expect((screen.getByLabelText("Лимит билетов") as HTMLInputElement).value).toBe("100");
+	expect((screen.getByRole("button", { name: "Сохранить" }) as HTMLButtonElement).disabled).toBe(true);
+	fetchMock.mockResolvedValueOnce(new Response(JSON.stringify([{ ...code, enabled: false, version: 2 }])));
+	fireEvent.click(reload);
+	await waitFor(() => expect((screen.getByLabelText("Включён") as HTMLInputElement).checked).toBe(false));
+	expect((screen.getByLabelText("Лимит билетов") as HTMLInputElement).value).toBe("10");
+	fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+	await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => init.method == "POST")).toHaveLength(2));
+	const posts = fetchMock.mock.calls.filter(([, init]) => init.method == "POST");
+	expect(JSON.parse(String(posts[1][1].body))).toMatchObject({ version: 2, enabled: false });
+});
+
+test("late reload of a conflicted promo cannot replace a newly opened draft", async () =>
+{
+	const { fetchMock } = setup([code]);
+	const edit = { name: "Изменить промокод ЗИМА" };
+	fireEvent.click(await screen.findByRole("button", edit));
+	fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ msg: "Конфликт", code: "promo_outdated" }), { status: 409 }));
+	fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+	const reload = await screen.findByRole("button", { name: /Загрузить актуальные условия/ });
+	let finish!: (response: Response) => void;
+	fetchMock.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+	fireEvent.click(reload);
+	fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+	fireEvent.click(screen.getByRole("button", edit));
+	fireEvent.change(screen.getByLabelText("Промокод"), { target: { value: "ЧЕРНОВИК" } });
+	finish(new Response(JSON.stringify([{ ...code, enabled: false, version: 2 }])));
+	await screen.findByText("Отключён");
+	expect(screen.getByDisplayValue("ЧЕРНОВИК")).toBeTruthy();
 });
 
 test("no promo read permission keeps the section and request absent", () =>

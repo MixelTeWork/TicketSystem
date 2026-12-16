@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import re
 import smtplib
@@ -64,6 +65,7 @@ class SMTPConfig:
     password: str = field(repr=False)
     security: str = "starttls"
     timeout_seconds: float = 20
+    copy_email: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not _safe_text(self.host, 253) or not self.host.isascii() or any(char.isspace() or char in "/\\@?#" for char in self.host):
@@ -74,6 +76,8 @@ class SMTPConfig:
             raise ValueError("Invalid SMTP credentials")
         if type(self.timeout_seconds) not in (int, float) or not math.isfinite(self.timeout_seconds) or not 0 < self.timeout_seconds <= 60:
             raise ValueError("Invalid SMTP timeout")
+        if self.copy_email is not None:
+            object.__setattr__(self, "copy_email", _email_address(self.copy_email))
 
 
 @dataclass(frozen=True)
@@ -89,7 +93,7 @@ class MailPartData:
 
 @dataclass(frozen=True)
 class PngAttachment:
-    ticket_id: int
+    position: int | None
     ticket_code: str = field(repr=False)
     png: bytes = field(repr=False)
 
@@ -120,19 +124,19 @@ def build_ticket_message(part: MailPartData, attachments: tuple[PngAttachment, .
             or not 1 <= len(attachments) <= 1000
         ):
             raise ValueError("Invalid mail part")
-        identities: set[int] = set()
+        positions: set[int | None] = set()
         for attachment in attachments:
             if (
                 not isinstance(attachment, PngAttachment)
-                or type(attachment.ticket_id) is not int
-                or attachment.ticket_id < 1
-                or attachment.ticket_id in identities
+                or attachment.position is None and len(attachments) != 1
+                or attachment.position is not None and (type(attachment.position) is not int or attachment.position < 1)
+                or attachment.position in positions
                 or not _safe_text(attachment.ticket_code, 128)
                 or not isinstance(attachment.png, bytes)
                 or not attachment.png.startswith(_PNG_SIGNATURE)
             ):
                 raise ValueError("Invalid mail attachment")
-            identities.add(attachment.ticket_id)
+            positions.add(attachment.position)
         if sum(len(attachment.png) for attachment in attachments) > config.max_message_bytes:
             raise MailError("delivery_part_too_large")
 
@@ -155,7 +159,8 @@ def build_ticket_message(part: MailPartData, attachments: tuple[PngAttachment, .
         message["Subject"] = subject.render(**values).strip()
         message.set_content(body.render(**values), charset="utf-8")
         for attachment in attachments:
-            message.add_attachment(attachment.png, maintype="image", subtype="png", filename=f"ticket-{attachment.ticket_id}.png")
+            filename = "Билет.png" if attachment.position is None else f"Билет {attachment.position}.png"
+            message.add_attachment(attachment.png, maintype="image", subtype="png", filename=filename)
         # A fixed boundary also makes the exact size used for planning reproducible after restart.
         boundary = hashlib.sha256(part.message_id.encode("ascii")).hexdigest()
         message.set_boundary(f"ticket-{boundary}")
@@ -188,6 +193,7 @@ class SMTPMailTransport:
                 any(not isinstance(defect, MultipartInvariantViolationDefect) for defect in headers.defects)
                 or len(headers.get_all("From", [])) != 1
                 or len(headers.get_all("To", [])) != 1
+                or "Bcc" in headers
                 or headers["From"].defects
                 or headers["To"].defects
             ):
@@ -212,14 +218,28 @@ class SMTPMailTransport:
                 connection.starttls(context=context)
                 connection.ehlo()
             connection.login(self.config.username, self.config.password)
-            transmitting = True
-            refused = connection.sendmail(sender, [recipient], message)
-            if refused:
-                transient = any(
-                    isinstance(response, tuple) and response and type(response[0]) is int and 400 <= response[0] < 500
-                    for response in refused.values()
-                )
-                raise MailError("mail_unavailable" if transient else "mail_recipient_rejected")
+            copy = self.config.copy_email
+            if copy is None or copy == recipient:
+                transmitting = True
+                refused = connection.sendmail(sender, [recipient], message)
+                if recipient in refused:
+                    raise smtplib.SMTPRecipientsRefused(refused)
+            else:
+                # Only archive mail if the server accepts the buyer as a recipient.
+                mail_options = (f"size={len(message)}",) if connection.has_extn("size") else ()
+                code, response = connection.mail(sender, options=mail_options)
+                if code != 250:
+                    raise smtplib.SMTPSenderRefused(code, response, sender)
+                code, response = connection.rcpt(recipient)
+                if code not in (250, 251):
+                    raise smtplib.SMTPRecipientsRefused({recipient: (code, response)})
+                code, _ = connection.rcpt(copy)
+                if code not in (250, 251):
+                    logging.getLogger(__name__).warning("mail_copy_recipient_rejected", extra={"bafser_safe_message": True})
+                transmitting = True
+                code, response = connection.data(message)
+                if code != 250:
+                    raise smtplib.SMTPDataError(code, response)
         except smtplib.SMTPAuthenticationError as error:
             raise MailError("mail_unavailable" if 400 <= error.smtp_code < 500 else "mail_authentication_failed") from None
         except smtplib.SMTPNotSupportedError:

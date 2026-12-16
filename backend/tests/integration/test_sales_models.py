@@ -287,7 +287,7 @@ def test_promo_management_requires_manager_and_event_access(
         db_session.commit()
         Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
         PromoCode.get(created.id, for_update=True, db_sess=db_session)
-        created.update(actor, sales_catalog.event, "MANAGER", "fixed", 15, 2, EXPIRY, True)
+        created.update(actor, sales_catalog.event, "MANAGER", "fixed", 15, 2, EXPIRY, True, expected_version=created.version)
         db_session.flush()
         assert created.value == 15
         assert created.version == 2
@@ -297,7 +297,7 @@ def test_promo_management_requires_manager_and_event_access(
         assert error.value.status == 403
         PromoCode.get(promo.id, for_update=True, db_sess=db_session)
         with pytest.raises(PublicError) as error:
-            promo.update(actor, sales_catalog.event, "FORBIDDEN", "fixed", 10, 8, EXPIRY, False)
+            promo.update(actor, sales_catalog.event, "FORBIDDEN", "fixed", 10, 8, EXPIRY, False, expected_version=promo.version)
         assert error.value.status == 403
         assert (promo.code, promo.value, promo.version, promo.enabled) == ("ORIGINAL", 20, 1, True)
         assert db_session.query(PromoCode).count() == 1
@@ -315,7 +315,7 @@ def test_promo_commands_require_current_event_lock(
         if operation == "add":
             PromoCode.add(admin, sales_catalog.event, "NEW", "fixed", 10, 2, EXPIRY)
         elif operation == "update":
-            promo.update(admin, sales_catalog.event, "NEW", "fixed", 10, 2, EXPIRY, True)
+            promo.update(admin, sales_catalog.event, "NEW", "fixed", 10, 2, EXPIRY, True, expected_version=promo.version)
         else:
             promo.usage(sales_catalog.event)
     assert promo.code == "ORIGINAL"
@@ -328,7 +328,7 @@ def test_promo_update_requires_its_own_lock(db_session: Session, admin: User, sa
 
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
     with pytest.raises(ForUpdateRequiredError):
-        promo.update(admin, sales_catalog.event, "NEW", "fixed", 10, 2, EXPIRY, True)
+        promo.update(admin, sales_catalog.event, "NEW", "fixed", 10, 2, EXPIRY, True, expected_version=promo.version)
     assert promo.version == 1
 
 
@@ -378,7 +378,7 @@ def test_promo_cannot_be_used_or_edited_under_another_event_lock(db_session: Ses
     with pytest.raises(ValueError):
         promo.usage(other_event)
     with pytest.raises(ValueError):
-        promo.update(admin, other_event, "WRONG-EVENT", "fixed", 10, 8, EXPIRY, True)
+        promo.update(admin, other_event, "WRONG-EVENT", "fixed", 10, 8, EXPIRY, True, expected_version=promo.version)
     assert (promo.code, promo.version) == ("ORIGINAL", 1)
 
 
@@ -436,7 +436,7 @@ def test_promo_old_alias_blocks_reuse_without_remaining_a_current_code(
     original_hash = promo.codeHash
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
     PromoCode.get(promo.id, for_update=True, db_sess=db_session)
-    promo.update(admin, sales_catalog.event, "RENAMED", "percent", 20, 8, EXPIRY, True)
+    promo.update(admin, sales_catalog.event, "RENAMED", "percent", 20, 8, EXPIRY, True, expected_version=promo.version)
     db_session.commit()
     assert PromoCode.find_current(promo.eventId, " original ", db_sess=db_session) is None
     assert db_session.query(PromoCodeAlias).filter_by(eventId=promo.eventId, codeHash=original_hash).one().promoCodeId == promo.id
@@ -448,7 +448,7 @@ def test_promo_old_alias_blocks_reuse_without_remaining_a_current_code(
         PromoCode.add(admin, sales_catalog.event, "original", "fixed", 10, 8, EXPIRY)
     assert error.value.code == "promo_code_exists"
     PromoCode.get(promo.id, for_update=True, db_sess=db_session)
-    promo.update(admin, sales_catalog.event, "ORIGINAL", "percent", 20, 8, EXPIRY, True)
+    promo.update(admin, sales_catalog.event, "ORIGINAL", "percent", 20, 8, EXPIRY, True, expected_version=promo.version)
     assert PromoCode.find_current(promo.eventId, "original", for_update=True, db_sess=db_session) is promo
     db_session.commit()
     assert promo.codeHash == original_hash
@@ -484,7 +484,7 @@ def test_promo_creation_and_rename_follow_outer_rollback(db_session: Session, ad
     before_logs = db_session.query(Log).count()
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
     PromoCode.get(saved.id, for_update=True, db_sess=db_session)
-    saved.update(admin, sales_catalog.event, "ROLLED_BACK", "fixed", 30, 9, EXPIRY, False)
+    saved.update(admin, sales_catalog.event, "ROLLED_BACK", "fixed", 30, 9, EXPIRY, False, expected_version=saved.version)
     db_session.flush()
     assert db_session.query(PromoCodeAlias).count() == 2
     db_session.rollback()
@@ -562,10 +562,10 @@ def test_promo_usage_counts_positions_and_retains_paid_or_unknown_reservations(
     PromoCode.get(promo.id, for_update=True, db_sess=db_session)
     assert promo.usage(sales_catalog.event) == {"paid": 3, "held": 2, "remaining": 3}
     with pytest.raises(PublicError) as error:
-        promo.update(admin, sales_catalog.event, promo.code, promo.kind, promo.value, 4, EXPIRY, True)
+        promo.update(admin, sales_catalog.event, promo.code, promo.kind, promo.value, 4, EXPIRY, True, expected_version=promo.version)
     assert error.value.code == "promo_limit_in_use"
     assert (promo.maxUses, promo.version) == (8, 1)
-    promo.update(admin, sales_catalog.event, promo.code, promo.kind, promo.value, 5, EXPIRY, True)
+    promo.update(admin, sales_catalog.event, promo.code, promo.kind, promo.value, 5, EXPIRY, True, expected_version=promo.version)
     db_session.commit()
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
     PromoCode.get(promo.id, for_update=True, db_sess=db_session)
@@ -588,7 +588,7 @@ def test_changing_promo_terms_does_not_rewrite_reserved_item(
     db_session.commit()
     Event.get(sales_catalog.event.id, for_update=True, db_sess=db_session)
     PromoCode.get(promo.id, for_update=True, db_sess=db_session)
-    promo.update(admin, sales_catalog.event, "FUTURE", "fixed", 40, 8, NOW - timedelta(seconds=1), False)
+    promo.update(admin, sales_catalog.event, "FUTURE", "fixed", 40, 8, NOW - timedelta(seconds=1), False, expected_version=promo.version)
     db_session.commit()
     db_session.expire(item)
     assert (item.promoCodeId, item.promoCode, item.promoKind, item.promoValue, item.promoVersion) == (

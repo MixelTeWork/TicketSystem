@@ -13,6 +13,7 @@ EXPECTED_API_ROUTES = {
     ("POST", "/api/public/sales/v1/<sale_key>/quotes"),
     ("POST", "/api/public/sales/v1/<sale_key>/orders"),
     ("GET", "/api/public/sales/v1/orders/<order_ref>"),
+    ("POST", "/api/public/sales/v1/orders/<order_ref>/payment-check"),
     ("POST", "/api/public/sales/v1/orders/<order_ref>/payment"),
     ("GET", "/api/public/sales/v1/payment-notifications"),
     ("GET", "/api/bug_reports"),

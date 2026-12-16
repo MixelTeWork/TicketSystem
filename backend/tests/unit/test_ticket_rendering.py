@@ -410,6 +410,30 @@ def test_batch_yields_one_png_at_a_time_reuses_background_and_closes_resources(t
         batch.render(ticket, design)
 
 
+def test_delivery_reuses_only_one_template_per_pass_and_always_hashes_ticket_data(ticket, design, monkeypatch):
+    reads = []
+    read = rendering._read_file
+
+    def track(path, *args):
+        reads.append(path)
+        return read(path, *args)
+
+    monkeypatch.setattr(rendering, "_read_file", track)
+    with TicketRenderBatch(reuse_resources=True) as batch:
+        first = batch.fingerprint(ticket, design)
+        assert batch.fingerprint(replace(ticket, person_name="Другой"), design) != first
+        assert reads == [design.image_path, FALLBACK_FONT_PATH]
+        batch.fingerprint(ticket, TicketRenderResources())
+        assert batch.fingerprint(ticket, design) == first
+        assert reads.count(design.image_path) == 2
+
+    with Image.new("RGB", (1280, 720), "white") as image:
+        image.save(design.image_path)
+    with TicketRenderBatch(reuse_resources=True) as batch:
+        assert batch.fingerprint(ticket, design) != first
+        assert reads.count(design.image_path) == 3
+
+
 def test_batch_invalidates_cached_background_on_current_byte_change(ticket, design):
     with TicketRenderBatch() as batch:
         first = batch.render(ticket, design)

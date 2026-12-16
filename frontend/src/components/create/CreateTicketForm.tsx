@@ -11,6 +11,7 @@ import type { Ticket } from "../../api/tickets";
 import useUser from "../../api/user";
 import displayError from "../../utils/displayError";
 import TicketFormFields from "../TicketFormFields";
+import QuotaDetails from "../TicketFormFields/QuotaDetails";
 import { ticketFormData, ticketFormValues } from "../TicketFormFields/values";
 import { newRequestId, pendingTicketKey, readPendingTicket, writePendingTicket, type PendingTicket } from "../../utils/pendingTicket";
 
@@ -141,19 +142,4 @@ export default function CreateTicketForm({ open, eventId, close, setTicket }: Cr
 	</>;
 }
 
-export function QuotaDetails({ details }: { details: unknown })
-{
-	const data = isQuotaDetails(details) ? details : null;
-	return data && <p>Лимит: {data.quantity} · Выдано: {data.issuedCount} · Забронировано: {data.reservedCount} · Осталось: {data.remaining}</p>;
-}
 interface CreateTicketFormProps extends PopupProps { eventId: number | string; setTicket: (ticket: Ticket) => void; }
-
-interface TicketLimitDetails { quantity: number; issuedCount: number; reservedCount: number; remaining: number; }
-function isQuotaDetails(value: unknown): value is TicketLimitDetails
-{
-	return typeof value == "object" && value !== null
-		&& "quantity" in value && typeof value.quantity == "number"
-		&& "issuedCount" in value && typeof value.issuedCount == "number"
-		&& "reservedCount" in value && typeof value.reservedCount == "number"
-		&& "remaining" in value && typeof value.remaining == "number";
-}

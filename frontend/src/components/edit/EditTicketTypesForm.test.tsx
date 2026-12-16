@@ -82,7 +82,7 @@ test("new ticket types stay out of online sale until explicitly selected", async
 	vi.stubGlobal("fetch", fetchMock);
 	render(<QueryClientProvider client={client}><EditTicketTypesForm eventId={7} event={eventFixture({ onlineSalesConfigured: true })} open /></QueryClientProvider>);
 	fireEvent.click(screen.getByRole("button", { name: /Добавить вид/ }));
-	expect((screen.getByLabelText("В продаже: вид билета 1") as HTMLInputElement).checked).toBe(false);
+	expect((screen.getByLabelText("Разрешить онлайн-покупку: вид билета 1") as HTMLInputElement).checked).toBe(false);
 	fireEvent.change(screen.getByLabelText("Название вида билета 1"), { target: { value: "Новый" } });
 	fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 	await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
@@ -96,7 +96,7 @@ test("an event without connected sales has no online sale controls", async () =>
 	client.setQueryData(["ticket_catalog", "7"], { eventId: 7, categories: [] });
 	render(<QueryClientProvider client={client}><EditTicketTypesForm eventId={7} event={eventFixture()} open /></QueryClientProvider>);
 	fireEvent.click(screen.getByRole("button", { name: /Добавить вид/ }));
-	expect(screen.queryByLabelText("В продаже: вид билета 1")).toBeNull();
+	expect(screen.queryByLabelText("Разрешить онлайн-покупку: вид билета 1")).toBeNull();
 });
 
 test("changing online sale sends the existing catalog flag without rewriting other fields", async () =>
@@ -109,8 +109,8 @@ test("changing online sale sends the existing catalog flag without rewriting oth
 	const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(catalog)));
 	vi.stubGlobal("fetch", fetchMock);
 	render(<QueryClientProvider client={client}><EditTicketTypesForm eventId={7} event={eventFixture({ onlineSalesConfigured: true })} open /></QueryClientProvider>);
-	expect((screen.getByLabelText("В продаже: Онлайн") as HTMLInputElement).checked).toBe(true);
-	fireEvent.click(screen.getByLabelText("В продаже: Онлайн"));
+	expect((screen.getByLabelText("Разрешить онлайн-покупку: Онлайн") as HTMLInputElement).checked).toBe(true);
+	fireEvent.click(screen.getByLabelText("Разрешить онлайн-покупку: Онлайн"));
 	fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 	await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
 	expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ categoryChanges: [], typeChanges: [{ action: "update", id: 9, onlineSaleEnabled: false }] });

@@ -220,6 +220,31 @@ test("an unauthorized text log request also returns to login", async () =>
 	expect(await screen.findByRole("button", { name: "Войти" })).toBeTruthy();
 });
 
+test.each(["503", "invalid JSON"])("%s - failed background session refresh preserves the draft until recovery or logout", async failure =>
+{
+	let status = 200;
+	vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string) =>
+		Promise.resolve(url == "/api/user" && status == 503 && failure == "invalid JSON"
+			? new Response("{")
+			: url == "/api/user" ? response(status == 200 ? usher : { msg: "Ошибка" }, status) : response({ items: [] }))));
+	const client = renderApp("/profile");
+	await waitFor(() => expect(client.getQueryState(["user"])?.fetchStatus).toBe("idle"));
+	fireEvent.click(screen.getByRole("button", { name: "Изменить" }));
+	fireEvent.change(screen.getByRole("textbox"), { target: { value: "Черновик" } });
+	status = 503;
+	fireEvent.focus(window);
+	const retry = await screen.findByRole("button", { name: "Проверить снова" });
+	expect(screen.getByDisplayValue("Черновик")).toBeTruthy();
+	status = 200;
+	fireEvent.click(retry);
+	await waitFor(() => expect(screen.queryByText("Проверить снова")).toBeNull());
+	expect(screen.getByDisplayValue("Черновик")).toBeTruthy();
+	status = 401;
+	fireEvent.focus(window);
+	expect(await screen.findByRole("button", { name: "Войти" })).toBeTruthy();
+	expect(screen.queryByDisplayValue("Черновик")).toBeNull();
+});
+
 test("profile edits survive ordinary user updates and reset when permissions change", async () =>
 {
 	const user = { ...usher, roles: ["Билетёр", "Кассир"], operations: ["scan_tickets", "create_tickets"] };

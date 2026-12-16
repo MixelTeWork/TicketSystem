@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { useEvents } from "../../api/events";
 import { useHasPermission } from "../../api/operations";
 import CreateEventForm from "../../components/create/CreateEventForm";
+import Icon from "../../components/Icon";
 import Layout from "../../components/Layout";
 import { DataTable, EmptyState, matchesSearch, PageHeading, SearchField, SectionLinks } from "../../components/Page";
 import Spinner from "../../components/Spinner";
@@ -33,7 +34,10 @@ export default function EventsPage()
 	];
 	return <Layout centeredPage>
 		<SectionLinks links={links} />
-		<PageHeading title="Мероприятия">{canAdd && <button className="button button_primary" onClick={createFormOpen.setT}>＋ Добавить</button>}</PageHeading>
+		<PageHeading title="Мероприятия">
+			{(canView || canScan) && <button type="button" className="button button_icon" aria-label="Обновить мероприятия" title="Обновить мероприятия" disabled={events.isFetching} onClick={() => void events.refetch()}><Icon icon="refresh" /></button>}
+			{canAdd && <button className="button button_primary" onClick={createFormOpen.setT}>＋ Добавить</button>}
+		</PageHeading>
 		{canView || canScan ? <>
 			<div className="toolbar"><SearchField value={search.v} onChange={search.set} placeholder="Название или дата мероприятия" /></div>
 			{events.isLoading && <Spinner />}

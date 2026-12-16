@@ -12,6 +12,13 @@
 	font-weight: 400;
 }
 
+.onlineSale {
+	display: inline-flex;
+	vertical-align: middle;
+	margin-inline-start: 0.4em;
+	color: var(--ink);
+}
+
 .category th {
 	padding-block: 10px 7px;
 	border-top: 1px solid var(--line);

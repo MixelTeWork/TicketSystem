@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import useUser from "./api/user";
+import { ApiError } from "./api/dataTypes";
 import hasPermission, { type Operation } from "./api/operations";
 import Preloader from "./components/Preloader";
 import ScrollToTop from "./utils/scrollToTop";
@@ -34,6 +35,8 @@ import UsersPage from "./pages/UsersPage";
 export default function App()
 {
 	const user = useUser();
+	const temporaryFailure = user.isRefetchError && user.data.auth &&
+		(user.error instanceof TypeError || user.error instanceof SyntaxError || (user.error instanceof ApiError && (user.error.status ?? 0) >= 500));
 	const sessionVersion = useSessionVersion();
 	const location = useLocation();
 	useRefreshSession(location.pathname);
@@ -54,8 +57,10 @@ export default function App()
 		<MessageFromBackend />
 
 		{user.isLoading && <Preloader />}
-		{displayError(user)}
-		{user.isSuccess &&
+		{temporaryFailure ? <div role="alert" className="danger-text">
+			Не удалось обновить данные пользователя. <button type="button" className="button button_small" disabled={user.isFetching} onClick={() => void user.refetch()}>Проверить снова</button>
+		</div> : displayError(user)}
+		{(user.isSuccess || temporaryFailure) &&
 			<Routes key={`routes:${sessionVersion}`}>
 				<Route path="/auth" element={!user.data?.auth ? <AuthPage /> : <Navigate to={returnPath} replace />} />
 				{ProtectedRoute("scan_tickets", "/scanner", <ScannerEventsPage />)}

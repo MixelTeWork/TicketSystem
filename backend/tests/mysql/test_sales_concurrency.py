@@ -90,7 +90,7 @@ def test_promo_usage_ignores_old_repeatable_read_snapshot(sale_catalog: tuple[in
         assert event is not None and promo is not None and actor is not None
         assert promo.usage(event) == {"paid": 0, "held": 1, "remaining": 9}
         with pytest.raises(PublicError) as error:
-            promo.update(actor, event, "INITIAL", "percent", 20, 0, NOW + timedelta(days=7), True)
+            promo.update(actor, event, "INITIAL", "percent", 20, 0, NOW + timedelta(days=7), True, expected_version=promo.version)
         assert error.value.code == "promo_limit_in_use"
         reader.rollback()
 
@@ -148,7 +148,7 @@ def test_usage_requires_refresh_of_stale_promo_limit(sale_catalog: tuple[int, in
             promo = PromoCode.get(promo_id, for_update=True, db_sess=writer)
             actor = User.get_admin(db_sess=writer)
             assert event is not None and promo is not None and actor is not None
-            promo.update(actor, event, "INITIAL", "percent", 20, 1, NOW + timedelta(days=7), True)
+            promo.update(actor, event, "INITIAL", "percent", 20, 1, NOW + timedelta(days=7), True, expected_version=promo.version)
             writer.commit()
         event = Event.get(event_id, for_update=True, db_sess=reader)
         assert event is not None and cached.maxUses == 10

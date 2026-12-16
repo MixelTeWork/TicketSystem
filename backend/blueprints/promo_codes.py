@@ -36,6 +36,7 @@ class CreatePromoCodeJson(JsonObj):
 
 class UpdatePromoCodeJson(CreatePromoCodeJson):
     enabled: bool
+    version: int = JsonObj.field(min_value=1, max_value=Constants.INT32_MAX)
 
 
 @bp.get("/api/events/<int:eventId>/promo_codes")
@@ -48,7 +49,8 @@ def promo_codes(eventId: int):
     if event is None:
         return response_not_found("event", eventId)
     promos = PromoCode.all_for_event(user, event)
-    result = [promo.get_dict(promo.usage(event)) for promo in promos]
+    usage = PromoCode.usage_for_event(event, promos)
+    result = [promo.get_dict(usage[promo.id]) for promo in promos]
     user.db_sess.commit()
     return jsonify(result)
 
@@ -64,8 +66,7 @@ def add_promo_code(eventId: int):
     if event is None:
         return response_not_found("event", eventId)
     promo = PromoCode.add(user, event, data.code, data.kind, data.value, data.maxUses, data.expiresAt)
-    PromoCode.get(promo.id, for_update=True, db_sess=user.db_sess)
-    result = promo.get_dict(promo.usage(event))
+    result = promo.get_dict(promo.unused_counts())
     user.db_sess.commit()
     return jsonify(result)
 
@@ -84,7 +85,7 @@ def change_promo_code(eventId: int, promoId: int):
     promo = PromoCode.query(for_update=True, db_sess=user.db_sess).filter_by(id=promoId, eventId=event.id).first()
     if promo is None:
         return jsonify({"msg": "Промокод не найден"}), 404
-    promo.update(user, event, data.code, data.kind, data.value, data.maxUses, data.expiresAt, data.enabled)
-    result = promo.get_dict(promo.usage(event))
+    usage = promo.update(user, event, data.code, data.kind, data.value, data.maxUses, data.expiresAt, data.enabled, expected_version=data.version)
+    result = promo.get_dict(usage)
     user.db_sess.commit()
     return jsonify(result)

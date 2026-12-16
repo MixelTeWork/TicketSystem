@@ -15,7 +15,7 @@ export default function PurchaseDetails({ ticketId }: { ticketId: number })
 			<dt>Заказ</dt><dd>{purchase.data.orderRef}</dd>
 			<dt>Email покупателя</dt><dd>{purchase.data.buyerEmail}</dd>
 			<dt>Платёжный идентификатор</dt><dd>{purchase.data.bankOrderId}</dd>
-			<dt>Позиция в платеже</dt><dd>{purchase.data.bankPosition}</dd>
+			<dt>Позиция в заказе</dt><dd>{purchase.data.bankPosition}</dd>
 			<dt>Оплачено</dt><dd>{purchase.data.finalPrice} ₽</dd>
 			{purchase.data.discountAmount > 0 && <>
 				<dt>Куплен со скидкой</dt><dd>{purchase.data.discountAmount} ₽ от {purchase.data.basePrice} ₽</dd>

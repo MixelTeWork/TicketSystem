@@ -168,6 +168,9 @@ class AlfaGateway:
         if intent.amount_kopecks > _MAX_WIRE_AMOUNT or any(item.amount_kopecks > _MAX_WIRE_AMOUNT for item in intent.items):
             raise GatewayError("bank_invalid_request")
 
+    def can_resume_payment(self, order_status: int | None, action_code: int | None, payment_state: str | None) -> bool:
+        return order_status == 0 and action_code in (0, -100) and payment_state == "CREATED"
+
     def validate_payment_url(self, url: str, bank_order_id: str) -> bool:
         if (
             not isinstance(url, str)
@@ -334,7 +337,14 @@ class AlfaGateway:
             # Alfa reports this terminal combination after the payment window expires.
             if _integer(payment.get("approvedAmount", 0)) == 0:
                 state = GatewayState.closed
-        elif not chargeback and paid == 0 and refunded == 0 and order_status in (0, 1, 5, 6) and payment_state in ("CREATED", "APPROVED", "DECLINED"):
+        elif (
+            not chargeback
+            and paid == 0
+            and refunded == 0
+            and order_status in (0, 1, 5, 6)
+            and payment_state in ("CREATED", "APPROVED", "DECLINED")
+            and ((order_status, payment_state) != (0, "CREATED") or _integer(payment.get("approvedAmount", 0)) == 0)
+        ):
             state = GatewayState.pending
         reason = None
         if state == GatewayState.unknown:

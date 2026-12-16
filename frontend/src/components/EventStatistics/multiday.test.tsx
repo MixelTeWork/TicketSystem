@@ -7,9 +7,9 @@ import type { EventData } from "../../api/events";
 afterEach(cleanup);
 const event: EventData = { onlineSalesConfigured: true, id: 7, name: "Два дня", date: "2026-10-20", active: true, endDate: "2026-10-21", dayCount: 2, days: [{ id: 1, dayOffset: 0, date: "2026-10-20" }, { id: 2, dayOffset: 1, date: "2026-10-21" }] };
 const rows: TicketStats[] = [
-	{ categoryId: 10, categoryName: "Стандартная категория", price: null, deleted: false, categoryDeleted: false, validDates: [], typeId: 1, name: "Первый", count: 100, scanned: 80, checkinCount: 80, merchIssued: 70, authOnPltf: 0, dayOffsets: [0], byDay: [{ eventDayId: 1, dayOffset: 0, date: "2026-10-20", checkedIn: 80, eligible: 100 }, { eventDayId: 2, dayOffset: 1, date: "2026-10-21", checkedIn: 0, eligible: 0 }] },
-	{ categoryId: 10, categoryName: "Стандартная категория", price: null, deleted: false, categoryDeleted: false, validDates: [], typeId: 2, name: "Второй", count: 60, scanned: 45, checkinCount: 45, merchIssued: 35, authOnPltf: 0, dayOffsets: [1], byDay: [{ eventDayId: 1, dayOffset: 0, date: "2026-10-20", checkedIn: 0, eligible: 0 }, { eventDayId: 2, dayOffset: 1, date: "2026-10-21", checkedIn: 45, eligible: 60 }] },
-	{ categoryId: 20, categoryName: "Дополнительная категория", price: null, deleted: false, categoryDeleted: false, validDates: [], typeId: 3, name: "Оба", count: 40, scanned: 35, checkinCount: 55, merchIssued: 28, authOnPltf: 0, dayOffsets: [0, 1], byDay: [{ eventDayId: 1, dayOffset: 0, date: "2026-10-20", checkedIn: 30, eligible: 40 }, { eventDayId: 2, dayOffset: 1, date: "2026-10-21", checkedIn: 25, eligible: 40 }] },
+	{ categoryId: 10, categoryName: "Стандартная категория", price: null, quantity: null, remaining: null, deleted: false, categoryDeleted: false, validDates: [], typeId: 1, name: "Первый", count: 100, scanned: 80, checkinCount: 80, merchIssued: 70, authOnPltf: 0, dayOffsets: [0], byDay: [{ eventDayId: 1, dayOffset: 0, date: "2026-10-20", checkedIn: 80, eligible: 100 }, { eventDayId: 2, dayOffset: 1, date: "2026-10-21", checkedIn: 0, eligible: 0 }] },
+	{ categoryId: 10, categoryName: "Стандартная категория", price: null, quantity: null, remaining: null, deleted: false, categoryDeleted: false, validDates: [], typeId: 2, name: "Второй", count: 60, scanned: 45, checkinCount: 45, merchIssued: 35, authOnPltf: 0, dayOffsets: [1], byDay: [{ eventDayId: 1, dayOffset: 0, date: "2026-10-20", checkedIn: 0, eligible: 0 }, { eventDayId: 2, dayOffset: 1, date: "2026-10-21", checkedIn: 45, eligible: 60 }] },
+	{ categoryId: 20, categoryName: "Дополнительная категория", price: null, quantity: null, remaining: null, deleted: false, categoryDeleted: false, validDates: [], typeId: 3, name: "Оба", count: 40, scanned: 35, checkinCount: 55, merchIssued: 28, authOnPltf: 0, dayOffsets: [0, 1], byDay: [{ eventDayId: 1, dayOffset: 0, date: "2026-10-20", checkedIn: 30, eligible: 40 }, { eventDayId: 2, dayOffset: 1, date: "2026-10-21", checkedIn: 25, eligible: 40 }] },
 ];
 test("uses eligible visits as denominator and counts used tickets separately", () =>
 {
@@ -44,8 +44,8 @@ test("distinguishes an eligible day with no issued tickets from a day outside th
 	const empty = { ...rows[0], count: 0, scanned: 0, checkinCount: 0, merchIssued: 0, byDay: rows[0].byDay.map(day => ({ ...day, checkedIn: 0, eligible: 0 })) };
 	render(<EventStatistics event={event} rows={[empty]} types={[]} canEdit={false} edit={vi.fn()} />);
 	const cells = within(screen.getByText("Первый").closest("tr")!).getAllByRole("cell");
-	expect(cells[3].textContent).toBe("0 (—)");
-	expect(cells[4].textContent).toBe("—");
+	expect(cells[4].textContent).toBe("0 (—)");
+	expect(cells[5].textContent).toBe("—");
 });
 
 test("groups actual categories and retains deleted history without changing totals", () =>

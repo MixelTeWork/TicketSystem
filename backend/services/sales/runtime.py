@@ -86,6 +86,7 @@ def build_sales_runtime(sales: SalesConfig, env: Mapping[str, str]) -> SalesRunt
             password=_required(env, "SMTP_PASSWORD"),
             security=security,
             timeout_seconds=_integer(env, "SMTP_TIMEOUT_SECONDS", default=20),
+            copy_email=env.get(_PREFIX + "SMTP_COPY_EMAIL") or None,
         ))
         delivery = DeliveryConfig(
             spool=SpoolConfig(sales.private_dir),
@@ -94,8 +95,6 @@ def build_sales_runtime(sales: SalesConfig, env: Mapping[str, str]) -> SalesRunt
                 support_email=_required(env, "MAIL_SUPPORT_EMAIL"),
                 max_message_bytes=_integer(env, "MAIL_MAX_MESSAGE_BYTES"),
             ),
-            max_tickets=sales.max_tickets,
-            prepare_tickets_per_call=min(DeliveryConfig.prepare_tickets_per_call, sales.max_tickets),
         )
     return SalesRuntime(gateway, mail_transport, delivery)
 

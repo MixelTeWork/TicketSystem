@@ -177,7 +177,7 @@ def _reserve_and_start(client: FlaskClient, case: SalesFlowCase, prepared: Prepa
     started = client.post(payment_url, json={"requestId": request_id}, headers=headers)
     assert started.status_code == 200 and started.json["paymentUrl"], started.json
     replay = client.post(payment_url, json={"requestId": request_id}, headers=headers)
-    assert replay.status_code == 200 and replay.json == started.json
+    assert replay.status_code == 202 and replay.json == {**started.json, "paymentUrl": None}
     with session_factory.create_session() as session:
         order = Order.query(db_sess=session).filter_by(publicRef=reference).one()
         attempt = PaymentAttempt.query(db_sess=session).filter_by(orderId=order.id).one()
@@ -278,6 +278,13 @@ def _assert_mail_history(case: SalesFlowCase, orders: tuple[GuestOrder, ...]) ->
         by_message = {part.messageId: part for part in parts}
         assert len(by_message) == len(parts)
         by_order = {order.order_id: order for order in orders}
+        ticket_positions = dict(
+            session.query(Ticket.id, OrderItem.position).join(OrderItem, Ticket.orderItemId == OrderItem.id)
+            .filter(OrderItem.orderId.in_(by_order)).all()
+        )
+        order_sizes = Counter(
+            item.orderId for item in OrderItem.query(db_sess=session).filter(OrderItem.orderId.in_(by_order)).all()
+        )
         counts: Counter[str] = Counter()
         assert case.mail.recipients == [BUYER_EMAIL] * len(case.mail.messages)
         for raw in case.mail.messages:
@@ -296,7 +303,8 @@ def _assert_mail_history(case: SalesFlowCase, orders: tuple[GuestOrder, ...]) ->
             assert guest.reference in body.get_content()
             attachments = list(message.iter_attachments())
             assert [attachment.get_filename() for attachment in attachments] == [
-                f"ticket-{identifier}.png" for identifier in part.ticketIds
+                "Билет.png" if order_sizes[part.orderId] == 1 else f"Билет {ticket_positions[identifier]}.png"
+                for identifier in part.ticketIds
             ]
             for attachment in attachments:
                 assert attachment.get_content_type() == "image/png"

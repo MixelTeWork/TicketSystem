@@ -171,12 +171,7 @@ class _JobResult:
 class _OrderState:
     expires_at: datetime
     reservation: ReservationState
-    payment: PaymentState
-    fulfillment: FulfillmentState
-    delivery: DeliveryState
     paid: bool
-    issued: bool
-    attention: str | None
     checked_at: datetime | None
     payment_error: str | None
 
@@ -189,34 +184,28 @@ def _code(value: object, fallback: str = "sales_job_failed") -> str:
     return value if isinstance(value, str) and _SAFE_CODE.fullmatch(value) else fallback
 
 
-def _state(order_id: int) -> _OrderState | None:
+def _state(order_id: int, *, check_payment: bool) -> _OrderState | None:
     with db_session.create_session() as session:
-        order = Order.get(order_id, db_sess=session)
+        order = session.execute(
+            select(Order.expiresAt, Order.reservationState, Order.paidAt).where(Order.id == order_id)
+        ).one_or_none()
         if order is None:
             return None
-        # Current reads avoid an old checkedAt after a slow DB read. The short
-        # scheduler session is closed before any command acquires Event locks.
-        attempts = (
-            session.execute(
-                select(PaymentAttempt)
+        attempt = None
+        if check_payment:
+            # Read the latest check time even after waiting on another worker.
+            attempts = session.execute(
+                select(PaymentAttempt.checkedAt, PaymentAttempt.errorCode)
                 .where(PaymentAttempt.orderId == order_id)
                 .order_by(PaymentAttempt.id)
                 .with_for_update(read=True)
-                .execution_options(populate_existing=True),
-            )
-            .scalars()
-            .all()
-        )
-        attempt = attempts[0] if len(attempts) == 1 else None
+            ).all()
+            if len(attempts) == 1:
+                attempt = attempts[0]
         return _OrderState(
             order.expiresAt,
             order.reservationState,
-            order.paymentState,
-            order.fulfillmentState,
-            order.deliveryState,
             order.paidAt is not None,
-            order.issuedAt is not None,
-            order.attentionCode,
             attempt.checkedAt if attempt is not None else None,
             attempt.errorCode if attempt is not None else None,
         )
@@ -303,7 +292,7 @@ def _execute(lease: JobLease, config: WorkerConfig, sales: SalesConfig) -> _JobR
             return _JobResult(done=True)
         return _JobResult(done=True, error_code=_code(issued.reason, "fulfillment_manual_review"))
 
-    state = _state(lease.reference_id)
+    state = _state(lease.reference_id, check_payment=lease.kind == JobKind.reconcile_payment)
     if state is None:
         return _JobResult(done=True)
     if lease.kind == JobKind.expire_order:
@@ -329,7 +318,9 @@ def _execute(lease: JobLease, config: WorkerConfig, sales: SalesConfig) -> _JobR
         return _JobResult(done=True)
     if reconciled.reason:
         return _JobResult(done=False, error_code=_code(reconciled.reason))
-    return _JobResult(done=False, retry_after=config.poll_seconds)
+    # Keep unresolved payments under reconciliation after expiry, with fewer calls to the bank.
+    retry_after = max(config.poll_seconds, 300) if instant >= state.expires_at else config.poll_seconds
+    return _JobResult(done=False, retry_after=retry_after)
 
 
 def _finish(lease: JobLease, outcome: _JobResult, config: WorkerConfig, *, duration_ms: int | None = None) -> str:

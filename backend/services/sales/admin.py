@@ -18,6 +18,7 @@ from data.ticket import Ticket
 from data.ticket_type import TicketType
 from services.sales.delivery import retry_order_delivery
 from services.sales.orders import retry_sales_transaction
+from services.sales.payments import can_resolve_payment_review
 from utils.dates import as_utc_naive
 
 
@@ -252,7 +253,8 @@ def inspect_order(order_id: int, *, history: bool = False, history_limit: int = 
             **_order_summary(order),
             "paidAt": _stamp(order.paidAt),
             "issuedAt": _stamp(order.issuedAt),
-            "guidance": _order_guidance(order),
+            "guidance": _order_guidance(order, jobs),
+            "actions": _order_actions(order, attempts),
             "payments": [
                 {
                     "id": attempt.id,
@@ -374,7 +376,28 @@ def _order_summary(order: Order) -> dict[str, object]:
     }
 
 
-def _order_guidance(order: Order) -> str:
+def _order_actions(order: Order, attempts: list[PaymentAttempt]) -> list[str]:
+    actions = []
+    if len(attempts) == 1:
+        attempt = attempts[0]
+        if attempt.dispatchedAt is not None:
+            actions.append("reconcile")
+        if can_resolve_payment_review(order, attempt):
+            actions.append("resolve-review")
+        if (
+            order.reservationState == ReservationState.held
+            and order.expiresAt <= _now()
+            and order.paidAt is None
+            and order.issuedAt is None
+            and not (attempt.paidAmountKopecks or attempt.refundedAmountKopecks or attempt.disputed)
+        ):
+            actions.append("close-unpaid")
+    if order.issuedAt is not None and order.fulfillmentState == FulfillmentState.issued:
+        actions.append("delivery" if order.deliveryState != DeliveryState.sent else "resend")
+    return actions
+
+
+def _order_guidance(order: Order, jobs: list[BackgroundJob]) -> str:
     if order.fulfillmentState == FulfillmentState.manual_review or order.attentionCode is not None:
         return "Сверьте исходную транзакцию и историю заказа. Не снимайте ручную проверку и не отмечайте оплату прямым изменением БД."
     if order.paidAt is not None and order.issuedAt is None:
@@ -382,7 +405,7 @@ def _order_guidance(order: Order) -> str:
     if order.issuedAt is not None and order.deliveryState != DeliveryState.sent:
         return "Билеты выпущены. Проверьте deliver_order и части писем; повтор неизвестной отправки может дать дубликат письма."
     if order.reservationState == ReservationState.held and order.expiresAt <= _now():
-        return (
-            "Сверьте статус в банке. Таймер, отказ или один ответ «не найден» не разрешают снять бронь; нужно подтверждение окончательного закрытия."
-        )
+        if any(job.kind == JobKind.reconcile_payment and job.state in (JobState.ready, JobState.leased) for job in jobs):
+            return "Срок оплаты истёк. Воркер ещё сверяет платёж с банком."
+        return "Срок оплаты истёк. Для снятия брони нужно подтверждение банка, что заказ окончательно закрыт."
     return "Проверьте финансовые факты, текущие билеты и партии писем. История изменений доступна через order --history."

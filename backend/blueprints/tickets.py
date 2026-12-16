@@ -147,6 +147,21 @@ def add_ticket():
                 abort(403)
 
 
+def _ticket_type_for_write(event: Event, type_id: int, allow_over_limit: bool, *, current_type_id: int | None = None) -> TicketType | None:
+    """Only a new assignment consumes quota. An existing type may have been retired."""
+    ttype = TicketType.get(type_id, includeDeleted=True, for_update=True)
+    if ttype is None:
+        return None
+    if ttype.eventId != event.id:
+        raise PublicError(f"TicketType with 'typeId={type_id}' is for another event")
+    ttype.refresh_current_relations(event)
+    if type_id != current_type_id:
+        if not ttype.available:
+            raise PublicError("Разновидность недоступна для выдачи", code="variant_unavailable", status=409)
+        check_quota(event, ttype, allow_over_limit)
+    return ttype
+
+
 def _create_ticket(user: User, data: NewTicketJson):
     session = user.db_sess
     actor_id = user.id
@@ -158,15 +173,9 @@ def _create_ticket(user: User, data: NewTicketJson):
         previous = _request_operation(session, user.id, request_id)
         if previous is not None:
             return _replay(previous, fingerprint, session, event)
-        ttype = TicketType.get(data.typeId, includeDeleted=True, for_update=True)
+        ttype = _ticket_type_for_write(event, data.typeId, data.allowOverLimit)
         if ttype is None:
             return response_not_found("ticketType", data.typeId)
-        if ttype.eventId != data.eventId:
-            raise PublicError(f"TicketType with 'typeId={data.typeId}' is for another event")
-        ttype.refresh_current_relations(event)
-        if not ttype.available:
-            raise PublicError("Разновидность недоступна для выдачи", code="variant_unavailable", status=409)
-        check_quota(event, ttype, data.allowOverLimit)
         ticket = Ticket.new(user, ttype, event, data.personName, data.personLink, data.promocode, data.code, data.price)
         session.flush()
         session.add(
@@ -240,16 +249,8 @@ def update_ticket(ticketId: int):
     promocode = UD(data.promocode, ticket.promocode)
     price = UD(data.price, ticket.price)
     ticket.check_financial_terms(type_id, promocode, price)
-    ttype = TicketType.get(type_id, includeDeleted=True, for_update=True)
-    if ttype is None:
+    if _ticket_type_for_write(event, type_id, data.allowOverLimit, current_type_id=ticket.typeId) is None:
         return response_not_found("ticketType", type_id)
-    if ttype.eventId != ticket.eventId:
-        raise PublicError(f"TicketType with 'typeId={type_id}' is for another event")
-    ttype.refresh_current_relations(event)
-    if type_id != ticket.typeId:
-        if not ttype.available:
-            raise PublicError("Разновидность недоступна для выдачи", code="variant_unavailable", status=409)
-        check_quota(event, ttype, data.allowOverLimit)
     ticket.update(user, type_id, data.personName, data.personLink, promocode, price)
     session.commit()
     return ticket.get_dict()
@@ -327,6 +328,11 @@ def _scan_ticket(operation: str):
 
     if ticket.eventId != eventId:
         return result(False, "event", ticket, ticket.event)
+
+    # The event may have been disabled while waiting for the ticket. Read it
+    # in the new snapshot without locking the whole event for each scanner.
+    if event.deleted or not event.active:
+        return response_msg("Event is not active", 403, code="event_inactive")
 
     checkins = ticket.load_checkins(current_read=False)
     now = get_datetime_utc()

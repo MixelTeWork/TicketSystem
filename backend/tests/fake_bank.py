@@ -43,6 +43,9 @@ class FakeGateway:
     def payment_url(bank_order_id: str) -> str:
         return f"https://bank.example.test/pay?mdOrder={bank_order_id}"
 
+    def can_resume_payment(self, order_status: int | None, action_code: int | None, payment_state: str | None) -> bool:
+        return order_status == 0 and action_code in (0, -100) and payment_state == "CREATED"
+
     def validate_payment_url(self, url: str, bank_order_id: str) -> bool:
         return valid_bank_id(bank_order_id) and url == self.payment_url(bank_order_id)
 

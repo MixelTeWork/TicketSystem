@@ -22,5 +22,5 @@ export function ticketResponseFixture(overrides: Partial<ResponseTicket> = {}): 
 }
 export function statsFixture(overrides: Partial<TicketStats> = {}): TicketStats
 {
-	return { typeId: 2, name: "Standard", categoryId: 1, categoryName: "Standard category", price: null, deleted: false, categoryDeleted: false, dayOffsets: [0], validDates: ["2026-10-26"], count: 0, scanned: 0, authOnPltf: 0, merchIssued: 0, checkinCount: 0, byDay: [{ eventDayId: 1, dayOffset: 0, date: "2026-10-26", checkedIn: 0, eligible: 0 }], ...overrides };
+	return { typeId: 2, name: "Standard", categoryId: 1, categoryName: "Standard category", price: null, quantity: null, remaining: null, deleted: false, categoryDeleted: false, dayOffsets: [0], validDates: ["2026-10-26"], count: 0, scanned: 0, authOnPltf: 0, merchIssued: 0, checkinCount: 0, byDay: [{ eventDayId: 1, dayOffset: 0, date: "2026-10-26", checkedIn: 0, eligible: 0 }], ...overrides };
 }

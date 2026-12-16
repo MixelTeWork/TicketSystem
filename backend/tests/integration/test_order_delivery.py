@@ -72,7 +72,8 @@ class RendererDouble:
     resource_generation = 0
     error: RenderError | None = None
 
-    def __init__(self, *, limits):
+    def __init__(self, *, limits, reuse_resources=False):
+        assert reuse_resources
         self.limits = limits
 
     def __enter__(self):
@@ -213,6 +214,31 @@ def twenty_ticket_case(
     return DeliveryCase(context, config, _claim(context.order_id), FakeMail())
 
 
+def test_smaller_cart_limit_preserves_old_delivery_and_resend(twenty_ticket_case: DeliveryCase, tmp_path: Path):
+    from services.sales.config import SalesConfig
+    from services.sales.runtime import build_sales_runtime
+
+    case = twenty_ticket_case
+    settings = SalesConfig(private_dir=tmp_path / "private", max_tickets=2)
+    runtime = build_sales_runtime(settings, {
+        "TICKETSYSTEM_SALES_SMTP_USERNAME": "tickets@example.test",
+        "TICKETSYSTEM_SALES_SMTP_PASSWORD": "fake",
+        "TICKETSYSTEM_SALES_MAIL_SUPPORT_EMAIL": "support@example.test",
+        "TICKETSYSTEM_SALES_MAIL_MAX_MESSAGE_BYTES": "6000",
+    })
+    assert runtime.delivery is not None
+    case.config = runtime.delivery
+    assert _complete(case).error_code is None
+    _finish_job(case)
+    initial = len(case.mail.messages)
+    assert initial > 1
+    assert retry_order_delivery(case.context.order_id, resend_sent=True, now=case.instant)
+    case.lease = _claim(case.context.order_id, now=case.instant)
+    assert _complete(case).error_code is None
+    for batch in (case.mail.messages[:initial], case.mail.messages[initial:]):
+        assert sum(len(list(BytesParser(policy=SMTP).parsebytes(raw).iter_attachments())) for raw in batch) == 20
+
+
 def test_initial_twenty_ticket_plan_uses_actual_final_mime_sizes(
     db_session: Session, twenty_ticket_case: DeliveryCase, renderer,
 ):
@@ -220,11 +246,11 @@ def test_initial_twenty_ticket_plan_uses_actual_final_mime_sizes(
     outcome = _complete(case)
     assert outcome.error_code is None and 1 < len(case.mail.messages) < 20
     assert all(len(raw) <= case.config.mail.max_message_bytes for raw in case.mail.messages)
-    sent_ids = []
+    filenames = []
     for raw in case.mail.messages:
         message = BytesParser(policy=SMTP).parsebytes(raw)
-        sent_ids.extend(int(item.get_filename().removeprefix("ticket-").removesuffix(".png")) for item in message.iter_attachments())
-    assert sent_ids == _ticket_ids(db_session, case) and len(set(sent_ids)) == 20
+        filenames.extend(item.get_filename() for item in message.iter_attachments())
+    assert filenames == [f"Билет {position}.png" for position in range(1, 21)]
     assert len(renderer.calls) == 20
 
 
@@ -297,9 +323,8 @@ def test_oversized_saved_part_bounds_png_reads_and_releases_bytes_before_repack(
     assert peak_png_bytes <= case.config.mail.max_message_bytes + max(read_sizes)
     messages = case.mail.messages[message_count:]
     assert len(messages) > 1 and all(len(raw) <= case.config.mail.max_message_bytes for raw in messages)
-    sent_ids = [int(attachment.get_filename().removeprefix("ticket-").removesuffix(".png"))
-                for raw in messages for attachment in BytesParser(policy=SMTP).parsebytes(raw).iter_attachments()]
-    assert sent_ids == identifiers and len(set(sent_ids)) == 20
+    filenames = [attachment.get_filename() for raw in messages for attachment in BytesParser(policy=SMTP).parsebytes(raw).iter_attachments()]
+    assert filenames == [f"Билет {position}.png" for position in range(1, 21)]
     rows = _rows(db_session, case)
     by_id = {row.id: row for row in rows}
     assert by_id[selected_id].state == DeliveryPartState.superseded
@@ -347,7 +372,7 @@ def test_name_and_link_change_invalidates_prepared_png_without_reissuing(
     db_session.commit()
     assert _complete(case).error_code is None
     files = list(BytesParser(policy=SMTP).parsebytes(case.mail.messages[0]).iter_attachments())
-    corrected = next(file for file in files if file.get_filename() == f"ticket-{identifiers[0]}.png")
+    corrected = next(file for file in files if file.get_filename() == "Билет 1.png")
     assert b"Corrected visitor" in corrected.get_payload(decode=True)
     assert renderer.calls.count(identifiers[0]) == 2 and _ticket_ids(db_session, case) == identifiers
     count = len(case.mail.messages)
@@ -470,7 +495,7 @@ def test_expired_job_never_sends_and_fresh_clock_is_read_after_blocking_reads(
 ):
     case = delivery_case
     assert not case.run().done
-    original = delivery._tickets
+    original = delivery.lock_order_tickets
     instant = case.instant
 
     def blocked_read(items, session):
@@ -479,7 +504,7 @@ def test_expired_job_never_sends_and_fresh_clock_is_read_after_blocking_reads(
         instant = case.lease.lease_until + timedelta(seconds=1)
         return value
 
-    monkeypatch.setattr(delivery, "_tickets", blocked_read)
+    monkeypatch.setattr(delivery, "lock_order_tickets", blocked_read)
     monkeypatch.setattr(delivery, "get_datetime_utc", lambda: instant)
     outcome = deliver_order(case.context.order_id, lease=case.lease, config=case.config, transport=case.mail)
     assert not outcome.done and outcome.error_code == "delivery_lease_lost" and not case.mail.messages

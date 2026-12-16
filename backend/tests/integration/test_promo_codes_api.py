@@ -37,7 +37,7 @@ def test_promo_create_list_rename_disable_and_permanent_alias(logged_in_admin: F
         "maxUses": 4, "expiresAt": "2020-01-01T12:00:00+00:00", "enabled": True, "version": 1,
         "usage": {"paid": 0, "held": 0, "remaining": 4},
     }
-    changed = client.post(f"{url}/{original['id']}", json={**TERMS, "code": "Renamed", "enabled": False})
+    changed = client.post(f"{url}/{original['id']}", json={**TERMS, "code": "Renamed", "enabled": False, "version": 1})
     assert changed.status_code == 200
     assert changed.get_json()["version"] == 2 and changed.get_json()["enabled"] is False
     listed = client.get(url)
@@ -45,7 +45,7 @@ def test_promo_create_list_rename_disable_and_permanent_alias(logged_in_admin: F
     assert listed.cache_control.private and listed.cache_control.no_store
     duplicate = client.post(url, json={**TERMS, "code": "oRIGINAL"})
     assert duplicate.status_code == 409 and duplicate.get_json()["code"] == "promo_code_exists"
-    repeated = client.post(f"{url}/{original['id']}", json={**TERMS, "code": "Renamed", "enabled": False})
+    repeated = client.post(f"{url}/{original['id']}", json={**TERMS, "code": "Renamed", "enabled": False, "version": 1})
     assert repeated.status_code == 200 and repeated.get_json() == changed.get_json()
 
 
@@ -71,7 +71,7 @@ def test_promo_routes_require_manager_and_event_grant(
     url = f"/api/events/{promo_event.id}/promo_codes"
     responses = [
         client.get(url), client.post(url, json=TERMS),
-        client.post(f"{url}/{promo.id}", json={**TERMS, "code": "Changed-existing", "enabled": False}),
+        client.post(f"{url}/{promo.id}", json={**TERMS, "code": "Changed-existing", "enabled": False, "version": 1}),
     ]
     assert [response.status_code for response in responses] == ([200] * 3 if allowed else [403] * 3)
 
@@ -98,7 +98,7 @@ def test_promo_update_cannot_reach_another_event(
     other = Event.new(admin, "Other promo event", date(2026, 11, 21))
     response = logged_in_admin.post(f"/api/events/{promo_event.id}/promo_codes", json=TERMS)
     promo_id = response.get_json()["id"]
-    changed = logged_in_admin.post(f"/api/events/{other.id}/promo_codes/{promo_id}", json={**TERMS, "enabled": False})
+    changed = logged_in_admin.post(f"/api/events/{other.id}/promo_codes/{promo_id}", json={**TERMS, "enabled": False, "version": 1})
     assert changed.status_code == 404
     assert logged_in_admin.get(f"/api/events/{promo_event.id}/promo_codes").get_json() == [response.get_json()]
 
@@ -116,6 +116,7 @@ def test_promo_usage_keeps_paid_and_unknown_holds_and_rejects_lower_limit(
     Event.get(promo_event.id, for_update=True, db_sess=db_session)
     variant = single_day_variant(admin, promo_event, "Promo variant", 100, datetime(2026, 11, 19))
     promo = PromoCode.add(admin, promo_event, "Original", "percent", 20, 4, datetime(2020, 1, 1, 12))
+    PromoCode.add(admin, promo_event, "Other", "fixed", 10, 8, None)
     sale = Sale(eventId=promo_event.id, sellerId=admin.id, publicKey="promo-api", createdAt=datetime(2026, 11, 19))
     db_session.add(sale)
     db_session.flush()
@@ -143,9 +144,28 @@ def test_promo_usage_keeps_paid_and_unknown_holds_and_rejects_lower_limit(
     listed = logged_in_admin.get(url)
     assert listed.status_code == 200
     assert listed.get_json()[0]["usage"] == {"paid": 1, "held": 1, "remaining": 2}
-    reduced = logged_in_admin.post(f"{url}/{promo.id}", json={**TERMS, "maxUses": 1, "enabled": True})
+    assert listed.get_json()[1]["usage"] == {"paid": 0, "held": 0, "remaining": 8}
+    reduced = logged_in_admin.post(f"{url}/{promo.id}", json={**TERMS, "maxUses": 1, "enabled": True, "version": 1})
     assert reduced.status_code == 409 and reduced.get_json()["code"] == "promo_limit_in_use"
     assert logged_in_admin.get(url).get_json() == listed.get_json()
+    raised = logged_in_admin.post(f"{url}/{promo.id}", json={**TERMS, "maxUses": 7, "enabled": True, "version": 1})
+    assert raised.status_code == 200 and raised.get_json()["usage"] == {"paid": 1, "held": 1, "remaining": 5}
+
+
+def test_stale_promo_editor_cannot_reenable_a_disabled_discount(logged_in_admin: FlaskClient, promo_event: Event):
+    client = logged_in_admin
+    url = f"/api/events/{promo_event.id}/promo_codes"
+    original = client.post(url, json=TERMS).get_json()
+    path = f"{url}/{original['id']}"
+    disabled = client.post(path, json={**TERMS, "enabled": False, "version": original["version"]})
+    assert disabled.status_code == 200
+    stale = {**TERMS, "enabled": True, "maxUses": 100}
+    assert client.post(path, json=stale).status_code == 400
+    conflict = client.post(path, json={**stale, "version": original["version"]})
+    assert conflict.status_code == 409 and conflict.get_json()["code"] == "promo_outdated"
+    assert client.get(url).get_json() == [disabled.get_json()]
+    updated = client.post(path, json={**stale, "version": disabled.get_json()["version"]})
+    assert updated.status_code == 200 and updated.get_json()["maxUses"] == 100
 
 
 def test_zero_promo_limit_means_exhausted(logged_in_admin: FlaskClient, promo_event: Event):
@@ -165,7 +185,7 @@ def test_promo_accepts_utc_z_and_explicit_offsets_on_create_and_update(
     created = logged_in_admin.post(url, json=terms)
     assert created.status_code == 200
     assert created.get_json()["expiresAt"] == "2026-11-21T12:00:00+00:00"
-    updated = logged_in_admin.post(f"{url}/{created.get_json()['id']}", json={**terms, "enabled": False})
+    updated = logged_in_admin.post(f"{url}/{created.get_json()['id']}", json={**terms, "enabled": False, "version": 1})
     assert updated.status_code == 200
     assert updated.get_json()["expiresAt"] == created.get_json()["expiresAt"]
 
@@ -189,7 +209,7 @@ def test_promo_rejects_invalid_expiry_without_changing_terms_or_claiming_alias(
     assert created.status_code == 200
     original = created.get_json()
     rejected_update = client.post(f"{url}/{original['id']}", json={
-        **TERMS, "code": "Rejected", "value": 30, "expiresAt": expiry, "enabled": False,
+        **TERMS, "code": "Rejected", "value": 30, "expiresAt": expiry, "enabled": False, "version": 1,
     })
     assert rejected_update.status_code == 400
     assert client.get(url).get_json() == [original]
@@ -215,7 +235,7 @@ def test_promo_normalizes_portable_utc_expiry_to_seconds_on_create_and_update(
     assert created.status_code == 200
     assert created.get_json()["expiresAt"] == normalized
     assert client.get(url).get_json() == [created.get_json()]
-    updated = client.post(f"{url}/{created.get_json()['id']}", json={**terms, "enabled": False})
+    updated = client.post(f"{url}/{created.get_json()['id']}", json={**terms, "enabled": False, "version": 1})
     assert updated.status_code == 200
     assert updated.get_json()["expiresAt"] == normalized
     assert client.get(url).get_json() == [updated.get_json()]

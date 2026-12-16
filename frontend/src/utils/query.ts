@@ -11,13 +11,14 @@ export function itemUrl(url: ItemUrl, id: ItemId)
 	return typeof url == "function" ? url(id) : `${url}/${id}`;
 }
 
-type QueryHook<TData> = (options?: { staleTime?: number }) => UseQueryResult<TData, Error>;
+type QueryOptions = { staleTime?: number, refetchOnWindowFocus?: boolean, refetchOnReconnect?: boolean };
+type QueryHook<TData> = (options?: QueryOptions) => UseQueryResult<TData, Error>;
 
 export function stdQuery<TData>(key: QueryKey, url: string): QueryHook<TData>;
 export function stdQuery<TResponse, TData>(key: QueryKey, url: string, select: (data: TResponse) => TData): QueryHook<TData>;
 export function stdQuery<TResponse, TData>(key: QueryKey, url: string, select?: (data: TResponse) => TData)
 {
-	return function useStdQuery(options: { staleTime?: number } = {})
+	return function useStdQuery(options: QueryOptions = {})
 	{
 		return useQuery({ ...options, queryKey: key, queryFn: async ({ signal }) =>
 		{

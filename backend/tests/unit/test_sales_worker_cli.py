@@ -15,7 +15,7 @@ from scripts.sales_worker import main
 
 
 @pytest.mark.parametrize("command", [
-    [], ["run"], ["list"], ["retry"], ["orders"], ["order"], ["reconcile"], ["delivery"], ["close-unpaid"], ["resolve-review"],
+    [], ["run"], ["list"], ["retry"], ["orders"], ["order"], ["reconcile"], ["delivery"], ["close-unpaid"], ["resolve-review"], ["manage"],
 ])
 def test_help_exits_before_importing_application_or_reading_secrets(monkeypatch, capsys, command: list[str]):
     original_import = builtins.__import__
@@ -40,6 +40,35 @@ def test_python_module_help_works_with_no_application_environment():
     assert result.returncode == 0, result.stdout + result.stderr
     assert all(command in result.stdout for command in ("run", "list", "retry", "order", "reconcile", "delivery"))
     assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize("confirm", ["нет", "да"])
+def test_manage_requires_confirmation_and_records_the_operator_for_review(monkeypatch, confirm):
+    from types import SimpleNamespace
+
+    from scripts import sales_console
+    from services.sales.payments import ReconcileResult, ReconcileStatus
+
+    case = {
+        "id": 9, "total": 120, "paymentState": "manual_review", "reservationState": "held", "fulfillmentState": "pending",
+        "deliveryState": "pending", "attentionCode": "payment_state_unverified", "guidance": "Сверьте платёж.",
+        "payments": [{"merchantOrderId": "a" * 32, "bankOrderId": "original-bank-id"}], "actions": ["resolve-review"], "jobs": [],
+    }
+    monkeypatch.setattr(sales_console.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(sales_console, "inspect_order", lambda order: case)
+    monkeypatch.setattr(sales_console, "get_sales_gateway", lambda: "gateway")
+    responses = iter(("1", "Оператор", "Сверка 14", confirm))
+    monkeypatch.setattr(builtins, "input", lambda prompt: next(responses))
+    calls = []
+    def resolve(order_id, **kwargs):
+        calls.append((order_id, kwargs))
+        return ReconcileResult(ReconcileStatus.paid)
+
+    monkeypatch.setattr(sales_console, "resolve_payment_review", resolve)
+
+    assert sales_console.manage_order(9) == 0
+    expected = (9, {"merchant_order_id": "a" * 32, "operator": "Оператор", "evidence_reference": "Сверка 14", "gateway": "gateway"})
+    assert calls == ([expected] if confirm == "да" else [])
 
 
 def test_worker_cleanup_limit_matches_both_maintenance_consumers():
@@ -189,4 +218,9 @@ def test_cli_dispatches_inside_the_runtime_context_without_running_setup(
 
     assert main(arguments) == 0
     assert calls == [expected_call] and not entered["active"]
-    assert json.loads(capsys.readouterr().out) == result
+    printed = json.loads(capsys.readouterr().out)
+    if arguments[0] == "run":
+        from datetime import datetime, timedelta
+
+        assert datetime.fromisoformat(printed.pop("startedAt")).utcoffset() == timedelta(0)
+    assert printed == result

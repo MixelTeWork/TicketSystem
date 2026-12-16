@@ -1,4 +1,4 @@
-import { pointInRect, rectZone, resizeCursor, type RectZone } from "./geometry";
+import { pointInRect, rectZone, resizeCursor, resizeRect, type RectZone } from "./geometry";
 import type { Cursor, EditorRenderState, InspectorInputFunc, InspectorSetFunc, MoveMode, TicketPattern, TicketPatternObject, TicketPatternObjectType } from "./types";
 
 export class EditorInteraction
@@ -6,7 +6,7 @@ export class EditorInteraction
 	private transform = { x: 0, y: 0, s: 1 };
 	private moving = { sx: 0, sy: 0, vx: 0, vy: 0, vw: 0, vh: 0, mode: null as MoveMode };
 	private drawing = { sx: 0, sy: 0, ex: 0, ey: 0, active: false, type: null as TicketPatternObjectType | null };
-	private resizing = { dir: [0, 0] as RectZone, keepAspect: false, aspect: 1 };
+	private resizeDirection: RectZone = [0, 0];
 	private canvasSize = { w: 0, h: 0 };
 	private selected = -1;
 	private readonly selectionBorder = 16;
@@ -125,10 +125,8 @@ export class EditorInteraction
 				let resize = false;
 				if (this.selected == i)
 				{
-					this.resizing.dir = rectZone(wx, wy, obj, this.selectionBorder / this.transform.s);
-					resize = this.resizing.dir[0] != 0 || this.resizing.dir[1] != 0;
-					this.resizing.aspect = obj.h / obj.w;
-					this.resizing.keepAspect = obj.type == "qr";
+					this.resizeDirection = rectZone(wx, wy, obj, this.selectionBorder / this.transform.s);
+					resize = this.resizeDirection[0] != 0 || this.resizeDirection[1] != 0;
 				}
 				if (pointInRect(wx, wy, obj) || resize)
 				{
@@ -139,7 +137,7 @@ export class EditorInteraction
 					this.moving.vw = obj.w;
 					this.moving.vh = obj.h;
 					this.moving.mode = resize ? "resize" : "obj";
-					this.setCursor(resize ? resizeCursor(this.resizing.dir) : "move");
+					this.setCursor(resize ? resizeCursor(this.resizeDirection) : "move");
 					return true;
 				}
 			}
@@ -174,70 +172,8 @@ export class EditorInteraction
 			const obj = this.data.objects[this.selected];
 			const dx = (x - this.moving.sx) / this.transform.s;
 			const dy = (y - this.moving.sy) / this.transform.s;
-			const [rx, ry] = this.resizing.dir;
-			if (this.resizing.keepAspect)
-			{
-				if (rx > 0)
-				{
-					obj.w = this.moving.vw + dx;
-					obj.h = obj.w * this.resizing.aspect;
-					if (ry < 0)
-						obj.y = this.moving.vy - (obj.h - this.moving.vh);
-					if (ry == 0)
-						obj.y = this.moving.vy - (obj.h - this.moving.vh) / 2;
-				}
-				if (rx < 0)
-				{
-					obj.x = this.moving.vx + dx;
-					obj.w = this.moving.vw - dx;
-					obj.h = obj.w * this.resizing.aspect;
-					if (ry < 0)
-						obj.y = this.moving.vy - (obj.h - this.moving.vh);
-					if (ry == 0)
-						obj.y = this.moving.vy - (obj.h - this.moving.vh) / 2;
-				}
-				if (rx == 0)
-				{
-					if (ry > 0)
-					{
-						obj.h = this.moving.vh + dy;
-					}
-					if (ry < 0)
-					{
-						obj.y = this.moving.vy + dy;
-						obj.h = this.moving.vh - dy;
-					}
-					obj.w = obj.h / this.resizing.aspect;
-					obj.x = this.moving.vx - (obj.w - this.moving.vw) / 2;
-				}
-			}
-			else
-			{
-				if (rx > 0)
-				{
-					obj.w = this.moving.vw + dx;
-				}
-				if (rx < 0)
-				{
-					obj.x = this.moving.vx + dx;
-					obj.w = this.moving.vw - dx;
-				}
-				if (ry > 0)
-				{
-					obj.h = this.moving.vh + dy;
-				}
-				if (ry < 0)
-				{
-					obj.y = this.moving.vy + dy;
-					obj.h = this.moving.vh - dy;
-				}
-			}
-			obj.w = Math.max(obj.w, 5);
-			obj.h = Math.max(obj.h, 5);
-			obj.x = Math.round(obj.x);
-			obj.y = Math.round(obj.y);
-			obj.w = Math.round(obj.w);
-			obj.h = Math.round(obj.h);
+			const { vx, vy, vw, vh } = this.moving;
+			Object.assign(obj, resizeRect({ x: vx, y: vy, w: vw, h: vh }, this.resizeDirection, dx, dy, obj.type == "qr"));
 			this.setInspector(obj);
 			return true;
 		}

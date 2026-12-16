@@ -110,12 +110,17 @@ class _Object:
 
 
 @dataclass(frozen=True)
-class _Snapshot:
-    ticket: TicketRenderData
+class _Template:
     objects: tuple[_Object, ...] | None
     image: _FileData
     fonts: dict[int, _FileData]
     fallback: _FileData
+
+
+@dataclass(frozen=True)
+class _Snapshot:
+    ticket: TicketRenderData
+    template: _Template
     fingerprint: str
 
 
@@ -305,8 +310,7 @@ def ticket_pattern_font_ids(pattern: object, max_objects: int) -> set[int]:
     }
 
 
-def _snapshot(ticket: TicketRenderData, resources: TicketRenderResources, limits: RenderLimits) -> _Snapshot:
-    _validate_ticket(ticket, limits)
+def _read_template(resources: TicketRenderResources, limits: RenderLimits) -> _Template:
     objects = _normalize_pattern(resources.pattern, limits)
     image = (
         _read_file(resources.image_path, resources.allowed_roots, IMAGE_EXTENSIONS, limits.max_image_bytes)
@@ -326,17 +330,21 @@ def _snapshot(ticket: TicketRenderData, resources: TicketRenderResources, limits
             used += len(font.data)
     if used > limits.max_resource_bytes:
         raise RenderError("resource_limit")
+    return _Template(objects, image, fonts, fallback)
+
+
+def _snapshot(ticket: TicketRenderData, template: _Template, limits: RenderLimits) -> _Snapshot:
     document = {
         "version": RENDERER_VERSION,
         "ticket": asdict(ticket),
-        "objects": [asdict(obj) for obj in objects] if objects is not None else None,
-        "image": (image.status, image.digest),
-        "fonts": {key: (value.status, value.digest) for key, value in fonts.items()},
-        "fallback": (fallback.status, fallback.digest),
+        "objects": [asdict(obj) for obj in template.objects] if template.objects is not None else None,
+        "image": (template.image.status, template.image.digest),
+        "fonts": {key: (value.status, value.digest) for key, value in template.fonts.items()},
+        "fallback": (template.fallback.status, template.fallback.digest),
         "limits": asdict(limits),
     }
     fingerprint = hashlib.sha256(json.dumps(document, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
-    return _Snapshot(ticket, objects, image, fonts, fallback, fingerprint)
+    return _Snapshot(ticket, template, fingerprint)
 
 
 def ticket_render_fingerprint(
@@ -346,7 +354,8 @@ def ticket_render_fingerprint(
     limits: RenderLimits = RenderLimits(),
 ) -> str:
     """Hash current values and bounded file bytes, without importing imaging libraries."""
-    return _snapshot(ticket, resources, limits).fingerprint
+    with TicketRenderBatch(limits=limits) as batch:
+        return batch.fingerprint(ticket, resources)
 
 
 def _bounded_cmap(data: bytes) -> bool:
@@ -422,8 +431,10 @@ class TicketRenderBatch:
     time; the batch retains neither results nor ticket values after each render.
     """
 
-    def __init__(self, *, limits: RenderLimits = RenderLimits()):
+    def __init__(self, *, limits: RenderLimits = RenderLimits(), reuse_resources: bool = False):
         self.limits = limits
+        self._reuse_resources = reuse_resources
+        self._cached: tuple[TicketRenderResources, _Template] | None = None
         self._background: Any = None
         self._background_digest: str | None = None
         self._fonts: OrderedDict[tuple[str, int], tuple[Any, frozenset[int], int]] = OrderedDict()
@@ -447,6 +458,7 @@ class TicketRenderBatch:
         self._background = None
         self._fonts.clear()
         self._font_cache_bytes = 0
+        self._cached = None
         self._closed = True
 
     def fingerprint(self, ticket: TicketRenderData, resources: TicketRenderResources) -> str:
@@ -455,7 +467,17 @@ class TicketRenderBatch:
     def prepare(self, ticket: TicketRenderData, resources: TicketRenderResources) -> _Snapshot:
         """Read the bounded resources used by both the fingerprint and the PNG."""
         self._ensure_open()
-        return _snapshot(ticket, resources, self.limits)
+        _validate_ticket(ticket, self.limits)
+        # Delivery shares one immutable resource descriptor per variant within
+        # a pass. Never keep multiple templates or reuse them across DB checks.
+        if self._cached is not None and self._cached[0] is resources:
+            template = self._cached[1]
+        else:
+            self._cached = None
+            template = _read_template(resources, self.limits)
+            if self._reuse_resources:
+                self._cached = resources, template
+        return _snapshot(ticket, template, self.limits)
 
     def render_many(self, tickets: Iterable[tuple[TicketRenderData, TicketRenderResources]]) -> Iterator[RenderedTicket]:
         for ticket, resources in tickets:
@@ -522,7 +544,7 @@ class TicketRenderBatch:
         return font, cmap
 
     def _text_runs(self, text: str, obj: _Object, snapshot: _Snapshot) -> list[tuple[str, Any]]:
-        candidates = (snapshot.fonts.get(obj.font, _FileData("missing")), snapshot.fallback)
+        candidates = (snapshot.template.fonts.get(obj.font, _FileData("missing")), snapshot.template.fallback)
         loaded = [font for resource in candidates if (font := self._load_font(resource, max(1, round(obj.h)))) is not None]
         required = {ord(character) for character in text}
         if loaded and required.issubset(loaded[0][1]):
@@ -546,7 +568,7 @@ class TicketRenderBatch:
             text = re.sub(r"[\t\n\v\f\r]", " ", texts[obj.type])
             if not text:
                 continue
-            selected = self._load_font(snapshot.fonts.get(obj.font, _FileData("missing")), max(1, round(obj.h))) if obj.font >= 0 else None
+            selected = self._load_font(snapshot.template.fonts.get(obj.font, _FileData("missing")), max(1, round(obj.h))) if obj.font >= 0 else None
             for _, font in self._text_runs(text, obj, snapshot):
                 if font is None:
                     missing_glyph = True
@@ -692,8 +714,8 @@ class TicketRenderBatch:
 
         ticket = snapshot.ticket
         matrix = self._qr_matrix(ticket.code)
-        background = self._decode_background(snapshot.image)
-        objects = snapshot.objects
+        background = self._decode_background(snapshot.template.image)
+        objects = snapshot.template.objects
         if background is not None and objects is not None:
             image = background.copy()
         else:
@@ -744,12 +766,12 @@ def preview_ticket_png(ticket: TicketRenderData, resources: TicketRenderResource
     messages: list[str] = []
     with TicketRenderBatch() as batch:
         snapshot = batch.prepare(ticket, resources)
-        background = batch._decode_background(snapshot.image)
-        if background is None or snapshot.objects is None:
+        background = batch._decode_background(snapshot.template.image)
+        if background is None or snapshot.template.objects is None:
             messages.append("Фон или макет недоступен. Показан стандартный билет.")
             objects = batch._standard_objects()
         else:
-            objects = snapshot.objects
+            objects = snapshot.template.objects
             placed = {obj.type for obj in objects}
             if "qr" not in placed:
                 messages.append("QR-код не размещён. Билет нельзя будет проверить сканером.")
@@ -759,7 +781,7 @@ def preview_ticket_png(ticket: TicketRenderData, resources: TicketRenderResource
             missing = [label for kind, label in labels if kind not in placed]
             if missing:
                 messages.append("Не размещены: " + ", ".join(missing) + ". Эти данные не будут напечатаны на билете.")
-            if any(obj.x < 0 or obj.y < 0 or obj.x + obj.w > background.width or obj.y + obj.h > background.height for obj in snapshot.objects):
+            if any(obj.x < 0 or obj.y < 0 or obj.x + obj.w > background.width or obj.y + obj.h > background.height for obj in objects):
                 messages.append("Часть элементов выходит за границы билета. Макет сохранён без изменения координат.")
         font_warning = batch._font_warning(_ticket_texts(ticket), objects, snapshot)
         if font_warning is not None:
