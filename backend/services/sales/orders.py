@@ -13,7 +13,7 @@ from typing import TypeVar
 from uuid import uuid4
 
 from bafser import Log, PublicError, UserRole, db_session, get_datetime_utc, run_transaction
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -281,6 +281,9 @@ def issue_order(order_id: int, *, now: datetime | None = None) -> IssueResult:
             return _review(order, "fulfillment_inconsistent", session, now)
 
         attempts = lock_payment_attempts(order, session)
+        if any(previous.state == PaymentState.closed and previous.bankOrderId and previous.checkedAt is None for previous in attempts[:-1]):
+            # Reconciliation enqueues issue_order again after checking the older notification.
+            return IssueResult(IssueStatus.not_ready)
         if not _verified_payment(order, attempts):
             return _review(order, "fulfillment_payment_unverified", session, now)
         items = lock_order_items(order, session)
@@ -484,6 +487,7 @@ def _quote_data(pricing: PricingResult) -> QuoteData:
         ],
         "total": pricing.total,
         "discountedCount": pricing.discountedCount,
+        "promoLimited": pricing.promo_limited,
         "quoteHash": pricing.quoteHash,
     }
 
@@ -533,7 +537,27 @@ def lock_order(session: Session, *, order_id: int | None = None, order_ref: str 
 
 
 def lock_payment_attempts(order: Order, session: Session) -> list[PaymentAttempt]:
-    return PaymentAttempt.query(for_update=True, db_sess=session).filter_by(orderId=order.id).order_by(PaymentAttempt.id).all()
+    return PaymentAttempt.query(for_update=True, db_sess=session).filter_by(orderId=order.id).order_by(PaymentAttempt.number).all()
+
+
+def unchecked_closed_payment():
+    return exists(select(PaymentAttempt.id).where(
+        PaymentAttempt.orderId == Order.id, PaymentAttempt.state == PaymentState.closed,
+        PaymentAttempt.bankOrderId.is_not(None), PaymentAttempt.checkedAt.is_(None),
+    ))
+
+
+def current_payment(attempts: list[PaymentAttempt]) -> PaymentAttempt | None:
+    """Only one attempt may carry money. All predecessors must have been closed unpaid."""
+    for number, attempt in enumerate(attempts, 1):
+        if attempt.number != number:
+            return None
+        if number < len(attempts) and (
+            attempt.state != PaymentState.closed or attempt.activeSlot is not None or not attempt.bankOrderId or attempt.checkedAt is None
+            or attempt.paidAmountKopecks or attempt.refundedAmountKopecks or attempt.disputed
+        ):
+            return None
+    return attempts[-1] if attempts else None
 
 
 def lock_order_items(order: Order, session: Session) -> list[OrderItem]:
@@ -595,9 +619,9 @@ def _review(order: Order, code: str, session: Session, now: datetime | None) -> 
 
 
 def _verified_payment(order: Order, attempts: list[PaymentAttempt]) -> bool:
-    if len(attempts) != 1 or order.paymentState != PaymentState.paid or order.currency != "RUB":
+    attempt = current_payment(attempts)
+    if attempt is None or order.paymentState != PaymentState.paid or order.currency != "RUB":
         return False
-    attempt = attempts[0]
     expected = order.total * 100
     return (
         attempt.state == PaymentState.paid

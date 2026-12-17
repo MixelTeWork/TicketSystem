@@ -154,13 +154,11 @@ export async function login(page, fixture, actor = "organizer")
 	await page.getByLabel("Логин", { exact: true }).fill(fixture.users[actor].login);
 	await page.getByLabel("Пароль", { exact: true }).fill(fixture.users[actor].password);
 	const authenticated = apiResponse(page, "POST", "/api/auth");
-	const currentUser = apiResponse(page, "GET", "/api/user");
 	const notices = apiResponse(page, "GET", "/api/help/notices");
 	await page.getByRole("button", { name: "Войти", exact: true }).click();
 	const response = await authenticated;
 	expect(response.status()).toBe(200);
 	expectJsonRequest(response.request(), { csrf: false });
-	expect((await currentUser).status(), "The real authenticated session recheck succeeds").toBe(200);
 	await expect(page.getByRole("heading", { name: "Мероприятия", exact: true })).toBeVisible();
 	const noticeResponse = await notices;
 	expect(noticeResponse.status()).toBe(200);

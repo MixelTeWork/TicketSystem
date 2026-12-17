@@ -82,6 +82,7 @@ def intent() -> RegistrationIntent:
     return RegistrationIntent(
         MERCHANT_ID, 10_000, "RUB", NOW, NOW + timedelta(minutes=20), "private-buyer@example.test",
         (BasketItem("1", "101", "Билет Standard 2026-12-01", 7_500), BasketItem("2", "102", "Билет Other 2026-12-01", 2_500)),
+        "98b1c387-cade-4795-8aa8-02a80efee2df",
     )
 
 
@@ -117,7 +118,8 @@ def test_registration_sends_final_basket_and_absolute_expiry_once(config: AlfaCo
     fields = parse_qs(request.data.decode("utf-8"), strict_parsing=True)
     assert fields["userName"] == ["r-test-api"] and fields["password"] == ["credential-must-not-leak"]
     assert fields["orderNumber"] == [MERCHANT_ID] and fields["amount"] == ["10000"] and fields["currency"] == ["810"]
-    assert fields["returnUrl"] == [config.return_url] and fields["failUrl"] == [config.fail_url]
+    assert fields["returnUrl"] == [config.return_url + "?checkout=" + intent.order_ref]
+    assert fields["failUrl"] == [config.fail_url + "&checkout=" + intent.order_ref]
     assert fields["expirationDate"] == ["2026-11-20T10:20:00"] and "sessionTimeoutSecs" not in fields
     assert fields["taxSystem"] == ["0"]
     basket = json.loads(fields["orderBundle"][0])
@@ -170,6 +172,7 @@ def test_invalid_intent_is_rejected_before_http(config: AlfaConfig, intent: Regi
     {"api_base": "http://alfa.rbsuat.com/payment/rest"}, {"api_base": "https://evil.example/payment/rest"},
     {"user_name": "r-demo-operator"}, {"password": "x\ny"}, {"public_origin": "https://event.example:443"},
     {"return_url": "https://evil.example/result"}, {"fail_url": "https://event.example/result#x"},
+    {"return_url": "https://event.example/result?checkout="},
     {"payment_origins": ("https://alfa.rbsuat.com/",)}, {"payment_origins": ()},
     {"registration_enabled": 1}, {"currency_code": "978"}, {"timeout_seconds": 0}, {"timeout_seconds": float("inf")},
     {"timeout_seconds": float("nan")}, {"response_limit": True}, {"response_limit": 0}, {"response_limit": 1024**2 + 1},
@@ -276,7 +279,8 @@ def test_invalid_lookup_is_rejected_before_http(config: AlfaConfig, changes: dic
 
 @pytest.mark.parametrize("order_status,payment_state,paid,refunded,action,expected", [
     (0, "CREATED", 0, 0, -100, GatewayState.pending), (1, "APPROVED", 0, 0, 0, GatewayState.pending),
-    (5, "CREATED", 0, 0, 0, GatewayState.pending), (6, "DECLINED", 0, 0, 200, GatewayState.pending),
+    (5, "CREATED", 0, 0, 0, GatewayState.pending), (6, "DECLINED", 0, 0, 200, GatewayState.declined),
+    (6, "DECLINED", 0, 0, -2014, GatewayState.declined), (6, "DECLINED", 0, 0, 71015, GatewayState.declined),
     (6, "DECLINED", 0, 0, -2007, GatewayState.closed), (0, "CREATED", 0, 0, -2007, GatewayState.pending),
     (6, "DECLINED", 100, 0, -2007, GatewayState.unknown), (6, "DEPOSITED", 0, 0, -2007, GatewayState.unknown),
     (3, "REVERSED", 0, 0, 0, GatewayState.unknown), (2, "DEPOSITED", 10_000, 0, 0, GatewayState.paid),

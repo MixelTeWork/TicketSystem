@@ -238,18 +238,22 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
         retry_after: int,
         now: datetime | None = None,
         preserve_delay: bool = True,
+        max_signal_delay: int | None = None,
         duration_ms: int | None = None,
         db_sess: Session,
     ) -> bool:
         """Schedule healthy polling/progress without counting it as a failed attempt."""
         if type(retry_after) is not int or retry_after < 1:
             raise ValueError("Invalid job polling interval")
+        if max_signal_delay is not None and (type(max_signal_delay) is not int or max_signal_delay < 1):
+            raise ValueError("Invalid job signal interval")
         return BackgroundJob._finish(
             lease,
             now=now,
             retry_after=retry_after,
             error_code=None,
             preserve_delay=preserve_delay,
+            max_signal_delay=max_signal_delay,
             reset_attempts=True,
             duration_ms=duration_ms,
             db_sess=db_sess,
@@ -309,6 +313,7 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
         retry_after: int | None,
         error_code: str | None,
         preserve_delay: bool = False,
+        max_signal_delay: int | None = None,
         reset_attempts: bool = False,
         final_error: bool = False,
         refund_attempt: bool = False,
@@ -336,6 +341,8 @@ class BackgroundJob(SqlAlchemyBase, IdMixin):
         job.state = JobState.ready if changed or retry_after is not None else JobState.failed if final_error else JobState.done
         if changed:
             if preserve_delay and retry_after is not None:
+                if max_signal_delay is not None:
+                    retry_after = min(retry_after, max_signal_delay)
                 job.runAfter = max(job.runAfter, _schedule(instant + timedelta(seconds=retry_after)))
             else:
                 job.runAfter = min(job.runAfter, _schedule(instant))

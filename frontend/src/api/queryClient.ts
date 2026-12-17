@@ -1,13 +1,14 @@
 import { MutationCache, QueryCache, QueryClient, type DefaultOptions } from "@tanstack/react-query";
 import { ApiError } from "./dataTypes";
 import { getSessionVersion, setSessionUser, trackSessionUser } from "./session";
+import { clearTicketAssets } from "../utils/ticketAssets";
 import { createEmptyUser, queryKey, type User } from "./user";
 
 export function createQueryClient(defaultOptions: DefaultOptions = {})
 {
 	const mutationSessions = new WeakMap<object, number>();
 	const client: QueryClient = new QueryClient({
-		queryCache: new QueryCache({ onError: error => { void handleError(error); } }),
+		queryCache: new QueryCache({ onError: (error, query) => { void handleError(error, query.queryKey[0] == queryKey()[0]); } }),
 		mutationCache: new MutationCache({
 			onMutate: (_variables, mutation) => { mutationSessions.set(mutation, getSessionVersion(client)); },
 			onError: (error, _variables, _context, mutation) =>
@@ -28,8 +29,15 @@ export function createQueryClient(defaultOptions: DefaultOptions = {})
 		},
 	});
 
-	function handleError(error: Error)
+	function handleError(error: Error, checkingUser = false)
 	{
+		if (error instanceof ApiError && error.status == 403)
+		{
+			clearTicketAssets();
+			void client.invalidateQueries({ queryKey: ["help"], refetchType: "none" });
+			if (!checkingUser)
+				void client.refetchQueries({ queryKey: queryKey(), exact: true, type: "active" }, { cancelRefetch: false });
+		}
 		if (error instanceof ApiError && error.status == 401 && client.getQueryData<User>(queryKey())?.auth !== false)
 			return setSessionUser(client, createEmptyUser());
 	}

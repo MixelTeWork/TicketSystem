@@ -5,25 +5,29 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TypedDict
 
-from bafser import Log, PublicError, db_session, get_datetime_utc
-from sqlalchemy import and_, exists, or_, select
+from bafser import Log, PublicError, UserRole, db_session, get_datetime_utc
+from sqlalchemy import and_, exists, func, or_, select
 
+from data import Roles
 from data.event import Event
 from data.sales.jobs import BackgroundJob, JobKind, JobState
-from data.sales.order import Order, OrderItem
+from data.sales.order import Order, OrderItem, format_order_number
 from data.sales.payment import PaymentAttempt
 from data.sales.sale import Sale
 from data.sales.states import DeliveryState, FulfillmentState, PaymentState, ReservationState
 from data.ticket import Ticket
 from data.ticket_type import TicketType
+from data.user import User
+from integrations.alfa import ACTION_DESCRIPTIONS
+from services.sales.config import get_sales_config
 from services.sales.delivery import retry_order_delivery
-from services.sales.orders import retry_sales_transaction
+from services.sales.orders import current_payment, retry_sales_transaction, unchecked_closed_payment
 from services.sales.payments import can_resolve_payment_review
 from utils.dates import as_utc_naive
 
 
 class TicketPurchaseData(TypedDict):
-    orderRef: str
+    orderNumber: str
     buyerEmail: str
     bankOrderId: str
     bankPosition: int
@@ -81,7 +85,7 @@ def get_ticket_purchase(ticket: Ticket) -> TicketPurchaseData | None:
     ):
         raise _unavailable()
     return {
-        "orderRef": order.publicRef,
+        "orderNumber": format_order_number(order.id),
         "buyerEmail": order.buyerEmail,
         "bankOrderId": attempt.bankOrderId,
         "bankPosition": item.position,
@@ -92,12 +96,111 @@ def get_ticket_purchase(ticket: Ticket) -> TicketPurchaseData | None:
     }
 
 
-def list_jobs(*, limit: int = 50, problem_only: bool = True) -> list[dict[str, object]]:
+class SaleEntry(TypedDict):
+    id: int | None
+    eventId: int
+    eventName: str
+    eventDate: str
+    eventDeleted: bool
+    sellerId: int | None
+    sellerName: str | None
+    saleKey: str | None
+    enabled: bool
+    catalogVersion: int
+    publishedVersion: int
+
+
+def configure_sale(event_id: int, seller_id: int, state: str, *, expected: SaleEntry | None = None) -> dict[str, object]:
+    """Use the same locked sale switch for the SSH console and the Timeweb launcher."""
+    if state not in ("configure", "open", "close"):
+        raise ValueError("Invalid sale operation")
+    config = get_sales_config()
+    if state != "close" and config.seller_id is not None and config.seller_id != seller_id:
+        raise PublicError("Продавец не совпадает с настройкой TICKETSYSTEM_SALES_SELLER_ID")
+    with db_session.create_session() as session:
+        event = Event.get(event_id, for_update=True, includeDeleted=state == "close", db_sess=session)
+        admin = User.get_by_login("admin", db_sess=session)
+        if event is None or admin is None:
+            raise PublicError("Проверьте номер мероприятия и наличие администратора")
+        # Compare the selection under the same event lock as the write. Catalog
+        # publication alone must not invalidate an operator's confirmation.
+        current = None
+        if expected is not None or state == "close":
+            current = Sale.query(for_update=True, db_sess=session).filter_by(eventId=event.id).first()
+        if expected is not None:
+            if (
+                expected["eventId"] != event.id or expected["eventName"] != event.name or expected["eventDate"] != event.date.isoformat()
+                or expected["eventDeleted"] != event.deleted or expected["sellerId"] != seller_id
+                or expected["id"] != (current.id if current else None) or expected["enabled"] != bool(current and current.enabled)
+            ):
+                raise PublicError("Мероприятие или продажа изменились. Проверьте обновлённую карточку.")
+        if state == "close":
+            # A revoked organizer or an archived event must not prevent a shutdown.
+            if current is None or current.sellerId != seller_id:
+                raise PublicError("Для этого мероприятия и организатора нет продажи")
+            sale = current
+            sale.set_enabled(admin, event, enabled=False)
+        else:
+            seller = User.get(seller_id, db_sess=session)
+            if seller is None:
+                raise PublicError("Проверьте номер организатора")
+            sale = Sale.configure(admin, event, seller)
+            if state == "open":
+                session.flush()
+                sale = Sale.get(sale.id, for_update=True, db_sess=session)
+                assert sale is not None
+                sale.set_enabled(admin, event, enabled=True)
+        result = {"eventId": event.id, "sellerId": sale.sellerId, "saleKey": sale.publicKey, "enabled": sale.enabled}
+        session.commit()
+        return result
+
+
+def list_sellers() -> list[tuple[int, str]]:
+    """Show eligible account IDs for the initial sales configuration."""
+    with db_session.create_session() as session:
+        rows = session.execute(
+            select(User.id, User.name)
+            .join(UserRole, UserRole.userId == User.id)
+            .where(User.deleted.is_(False), UserRole.roleId.in_((Roles.manager, Roles.owner)))
+            .distinct().order_by(User.id)
+        )
+        return [(user_id, name) for user_id, name in rows]
+
+
+def list_sales(*, include_unconfigured: bool = False) -> list[SaleEntry]:
+    """Inspect sale switches and the last published catalog version without scheduling any work."""
+    seller_id = get_sales_config().seller_id if include_unconfigured else None
+    statement = (
+        select(Event.id, Event.name, Event.date, Event.deleted, Sale, User.name)
+        .select_from(Event)
+        .outerjoin(Sale, Sale.eventId == Event.id)
+        .outerjoin(User, User.id == func.coalesce(Sale.sellerId, seller_id))
+        .order_by(Event.date.desc(), Event.id.desc())
+    )
+    if include_unconfigured:
+        statement = statement.where(or_(Event.deleted.is_(False), Sale.id.is_not(None)))
+    else:
+        statement = statement.where(Sale.id.is_not(None))
+    with db_session.create_session() as session:
+        return [
+            {
+                "id": sale.id if sale else None, "eventId": event_id, "eventName": name, "eventDate": date.isoformat(),
+                "eventDeleted": deleted, "sellerId": sale.sellerId if sale else seller_id, "sellerName": seller_name,
+                "saleKey": sale.publicKey if sale else None, "enabled": bool(sale and sale.enabled),
+                "catalogVersion": sale.catalogVersion if sale else 0, "publishedVersion": sale.publishedVersion if sale else 0,
+            }
+            for event_id, name, date, deleted, sale, seller_name in session.execute(statement)
+        ]
+
+
+def list_jobs(*, limit: int = 50, problem_only: bool = True, job_id: int | None = None) -> list[dict[str, object]]:
     """Developer diagnostics contain IDs and safe codes, never buyer tokens or mail."""
     if type(limit) is not int or not 1 <= limit <= 1000:
         raise ValueError("Invalid job list limit")
     with db_session.create_session() as session:
         query = BackgroundJob.query(db_sess=session)
+        if job_id is not None:
+            query = query.filter_by(id=job_id)
         if problem_only:
             query = query.filter(
                 or_(BackgroundJob.lastErrorCode.is_not(None), (BackgroundJob.state == JobState.leased) & (BackgroundJob.leaseUntil <= _now()))
@@ -105,6 +208,7 @@ def list_jobs(*, limit: int = 50, problem_only: bool = True) -> list[dict[str, o
         return [
             {
                 "id": job.id,
+                "generation": job.generation,
                 "kind": job.kind.value,
                 "referenceId": job.referenceId,
                 "state": job.state.value,
@@ -120,7 +224,7 @@ def list_jobs(*, limit: int = 50, problem_only: bool = True) -> list[dict[str, o
         ]
 
 
-def retry_job(job_id: int, *, operator: str = "console") -> bool:
+def retry_job(job_id: int, *, operator: str = "console", failed_generation: int | None = None) -> bool:
     """Requeue an explicit operator intent; this cannot clear financial review."""
     if not isinstance(operator, str) or not 1 <= len(operator.strip()) <= 128 or not operator.isprintable():
         raise PublicError("Укажите имя оператора", code="invalid_operator")
@@ -131,12 +235,14 @@ def retry_job(job_id: int, *, operator: str = "console") -> bool:
             return False
         kind, reference = job.kind, job.referenceId
     if kind == JobKind.deliver_order:
-        return retry_order_delivery(reference, operator=operator)
+        return retry_order_delivery(reference, operator=operator, failed_generation=failed_generation)
 
     def retry(session):
         job = BackgroundJob.get(job_id, for_update=True, db_sess=session)
         instant = _now()
         if job is None or job.state == JobState.leased and job.leaseUntil is not None and job.leaseUntil > instant:
+            return False
+        if failed_generation is not None and (job.state != JobState.failed or job.generation != failed_generation):
             return False
         BackgroundJob.enqueue(job.kind, job.referenceId, now=instant, db_sess=session)
         Log.updated(
@@ -152,17 +258,28 @@ def retry_job(job_id: int, *, operator: str = "console") -> bool:
     return retry_sales_transaction(retry)
 
 
-def find_orders(query: str | None = None, *, attention_only: bool = False, limit: int = 50) -> list[dict[str, object]]:
+def find_orders(
+    query: str | None = None, *, attention_only: bool = False, limit: int = 50, offset: int = 0, group: str = "all",
+) -> list[dict[str, object]]:
     """Console-only exact lookup by ID/ref/email/ticket or original bank operation."""
-    from data.sales.order import OrderItem
-    from data.ticket import Ticket
-
     if type(limit) is not int or not 1 <= limit <= 1000 or query is not None and (not isinstance(query, str) or len(query) > 254):
         raise ValueError("Invalid order search")
+    if type(offset) is not int or offset < 0:
+        raise ValueError("Invalid order offset")
     with db_session.create_session() as session:
-        statement = select(Order)
+        statement = select(Order, Event.name).join(Sale, Sale.id == Order.saleId).join(Event, Event.id == Sale.eventId)
+        if group == "held":
+            statement = statement.where(Order.reservationState == ReservationState.held)
+        elif group == "paid":
+            statement = statement.where(Order.paidAt.is_not(None))
+        elif group == "undelivered":
+            statement = statement.where(Order.paidAt.is_not(None), Order.deliveryState != DeliveryState.sent)
+        elif group != "all":
+            raise ValueError("Invalid order group")
         if query is not None:
             needle = query.strip()
+            if needle.startswith("#") and needle[1:].isascii() and needle[1:].isdecimal():
+                needle = needle[1:]
             if not needle:
                 raise ValueError("Order search must not be empty")
             conditions = [
@@ -190,6 +307,7 @@ def find_orders(query: str | None = None, *, attention_only: bool = False, limit
             statement = statement.where(
                 or_(
                     Order.attentionCode.is_not(None),
+                    unchecked_closed_payment(),
                     Order.fulfillmentState == FulfillmentState.manual_review,
                     Order.deliveryState == DeliveryState.failed,
                     and_(Order.expiresAt <= _now(), Order.reservationState == ReservationState.held, Order.paidAt.is_(None)),
@@ -220,8 +338,8 @@ def find_orders(query: str | None = None, *, attention_only: bool = False, limit
                     ),
                 )
             )
-        rows = session.execute(statement.order_by(Order.createdAt.desc(), Order.id.desc()).limit(limit)).scalars().all()
-        return [_order_summary(order) for order in rows]
+        rows = session.execute(statement.order_by(Order.createdAt.desc(), Order.id.desc()).offset(offset).limit(limit))
+        return [{**_order_summary(order), "eventName": name} for order, name in rows]
 
 
 def inspect_order(order_id: int, *, history: bool = False, history_limit: int = 50) -> dict[str, object] | None:
@@ -233,9 +351,12 @@ def inspect_order(order_id: int, *, history: bool = False, history_limit: int = 
     if type(history_limit) is not int or not 1 <= history_limit <= 1000:
         raise ValueError("Invalid order history limit")
     with db_session.create_session() as session:
-        order = Order.get(order_id, db_sess=session)
-        if order is None:
+        row = session.execute(
+            select(Order, Event.name).join(Sale, Sale.id == Order.saleId).join(Event, Event.id == Sale.eventId).where(Order.id == order_id)
+        ).one_or_none()
+        if row is None:
             return None
+        order, event_name = row
         attempts = PaymentAttempt.query(db_sess=session).filter_by(orderId=order_id).order_by(PaymentAttempt.number).all()
         items = OrderItem.query(db_sess=session).filter_by(orderId=order_id).order_by(OrderItem.position).all()
         tickets = session.execute(select(Ticket).where(Ticket.orderItemId.in_([item.id for item in items]))).scalars().all()
@@ -251,9 +372,10 @@ def inspect_order(order_id: int, *, history: bool = False, history_limit: int = 
         )
         result: dict[str, object] = {
             **_order_summary(order),
+            "eventName": event_name,
             "paidAt": _stamp(order.paidAt),
             "issuedAt": _stamp(order.issuedAt),
-            "guidance": _order_guidance(order, jobs),
+            "guidance": _order_guidance(order, jobs, attempts),
             "actions": _order_actions(order, attempts),
             "payments": [
                 {
@@ -272,6 +394,9 @@ def inspect_order(order_id: int, *, history: bool = False, history_limit: int = 
                     "disputed": attempt.disputed,
                     "providerOrderStatus": attempt.providerOrderStatus,
                     "providerActionCode": attempt.providerActionCode,
+                    "providerActionDescription": (
+                        ACTION_DESCRIPTIONS.get(attempt.providerActionCode) if attempt.providerActionCode is not None else None
+                    ),
                     "providerPaymentState": attempt.providerPaymentState,
                 }
                 for attempt in attempts
@@ -309,6 +434,7 @@ def inspect_order(order_id: int, *, history: bool = False, history_limit: int = 
             "jobs": [
                 {
                     "id": job.id,
+                    "generation": job.generation,
                     "kind": job.kind.value,
                     "state": job.state.value,
                     "attempts": job.attempts,
@@ -378,10 +504,10 @@ def _order_summary(order: Order) -> dict[str, object]:
 
 def _order_actions(order: Order, attempts: list[PaymentAttempt]) -> list[str]:
     actions = []
-    if len(attempts) == 1:
-        attempt = attempts[0]
-        if attempt.dispatchedAt is not None:
-            actions.append("reconcile")
+    attempt = current_payment(attempts)
+    if any(item.dispatchedAt is not None for item in attempts):
+        actions.append("reconcile")
+    if attempt is not None:
         if can_resolve_payment_review(order, attempt):
             actions.append("resolve-review")
         if (
@@ -397,15 +523,26 @@ def _order_actions(order: Order, attempts: list[PaymentAttempt]) -> list[str]:
     return actions
 
 
-def _order_guidance(order: Order, jobs: list[BackgroundJob]) -> str:
+def _order_guidance(order: Order, jobs: list[BackgroundJob], attempts: list[PaymentAttempt]) -> str:
+    if any(item.state == PaymentState.closed and item.bankOrderId and item.checkedAt is None for item in attempts):
+        return "Получено уведомление по закрытой попытке оплаты. Выполните сверку заказа с банком."
     if order.fulfillmentState == FulfillmentState.manual_review or order.attentionCode is not None:
         return "Сверьте исходную транзакцию и историю заказа. Не снимайте ручную проверку и не отмечайте оплату прямым изменением БД."
     if order.paidAt is not None and order.issuedAt is None:
         return "Оплата подтверждена. Проверьте задание issue_order; повтор задания не должен создавать второй комплект билетов."
     if order.issuedAt is not None and order.deliveryState != DeliveryState.sent:
         return "Билеты выпущены. Проверьте deliver_order и части писем; повтор неизвестной отправки может дать дубликат письма."
-    if order.reservationState == ReservationState.held and order.expiresAt <= _now():
+    overdue = _now() - order.expiresAt
+    if order.reservationState == ReservationState.held and overdue.total_seconds() >= 0:
+        minutes = int(overdue.total_seconds() // 60)
+        age = f"Срок оплаты истёк {minutes} мин назад." if minutes else "Срок оплаты только что истёк."
         if any(job.kind == JobKind.reconcile_payment and job.state in (JobState.ready, JobState.leased) for job in jobs):
-            return "Срок оплаты истёк. Воркер ещё сверяет платёж с банком."
-        return "Срок оплаты истёк. Для снятия брони нужно подтверждение банка, что заказ окончательно закрыт."
-    return "Проверьте финансовые факты, текущие билеты и партии писем. История изменений доступна через order --history."
+            if minutes >= 30:
+                return f"{age} Сверьте операцию в кабинете банка. Фоновая проверка продолжается."
+            return f"{age} Воркер ещё сверяет платёж с банком."
+        return f"{age} Для снятия брони нужно подтверждение банка, что заказ окончательно закрыт."
+    if order.deliveryState == DeliveryState.sent:
+        return "Письма отправлены. Если покупатель не получил билеты, сверьте адрес и проверьте состав отправки."
+    if order.reservationState == ReservationState.released:
+        return "Бронь снята, заказ закрыт без оплаты."
+    return "Бронь действует. Дождитесь оплаты или автоматической проверки после окончания срока."

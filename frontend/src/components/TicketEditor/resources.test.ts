@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { EditorResources } from "./resources";
 import { normalizePattern } from "./pattern";
+import { attachFont, clearTicketAssets, detachFont, ticketFont } from "../../utils/ticketAssets";
 
 const originalFonts = Object.getOwnPropertyDescriptor(document, "fonts");
 beforeEach(() =>
@@ -11,6 +12,7 @@ beforeEach(() =>
 });
 afterEach(() =>
 {
+	clearTicketAssets();
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 	if (originalFonts) Object.defineProperty(document, "fonts", originalFonts);
@@ -31,6 +33,40 @@ function setup(renderQr = vi.fn<() => Promise<HTMLImageElement>>().mockResolvedV
 	resources.setFontTypes({}, normalizePattern(null));
 	return { resources, images, changed };
 }
+
+test("font consumers share the face until session reset and detach only the last user", () =>
+{
+	const face = ticketFont(8, "ttf");
+	attachFont(face);
+	attachFont(ticketFont(8, "ttf"));
+	expect(document.fonts.add).toHaveBeenCalledOnce();
+	detachFont(face);
+	expect(document.fonts.delete).not.toHaveBeenCalled();
+	detachFont(face);
+	expect(document.fonts.delete).toHaveBeenCalledOnce();
+	expect(ticketFont(8, "ttf")).toBe(face);
+	clearTicketAssets();
+	expect(ticketFont(8, "ttf")).not.toBe(face);
+});
+
+test("viewers share backgrounds in flight, retry failures and drop session data", async () =>
+{
+	const { resources, images } = setup();
+	const other = new EditorResources(vi.fn());
+	resources.setImage(7);
+	other.setImage(7);
+	expect(images).toHaveLength(1);
+	images[0].dispatchEvent(new Event("error"));
+	await waitFor(() => expect(other.error).toBeTruthy());
+	other.setImage(7);
+	images[1].dispatchEvent(new Event("load"));
+	await waitFor(() => expect(other.image).toBe(images[1]));
+	resources.setImage(7);
+	await waitFor(() => expect(resources.image).toBe(images[1]));
+	clearTicketAssets();
+	other.setImage(7);
+	expect(images).toHaveLength(3);
+});
 
 test("failed QR generation reports an error, discards stale QR data, and can recover", async () =>
 {

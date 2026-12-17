@@ -43,6 +43,19 @@ test("defers a notice while a work popup is open", async () =>
 	expect(await screen.findByRole("dialog", { name: "Важные изменения" })).toBeTruthy();
 });
 
+test("editing a field repeatedly does not refetch the notices", async () =>
+{
+	const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ sessionId: "one", items: [] }))));
+	vi.stubGlobal("fetch", fetch);
+	setup();
+	await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+	const field = document.body.appendChild(document.createElement("input"));
+	await act(async () => field.focus());
+	await act(async () => field.blur());
+	field.remove();
+	expect(fetch).toHaveBeenCalledOnce();
+});
+
 test("does not request or show notices in the scanner", async () =>
 {
 	const fetch = vi.fn();

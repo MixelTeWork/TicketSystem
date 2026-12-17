@@ -21,7 +21,7 @@ from data.sales.states import DeliveryState, FulfillmentState, PaymentState, Res
 from services.sales.catalog import publish_catalog
 from services.sales.config import SalesConfig, get_sales_config
 from services.sales.delivery import DeliveryConfig, deliver_order, exhaust_order_delivery
-from services.sales.orders import IssueStatus, expire_order, issue_order, retry_sales_transaction
+from services.sales.orders import IssueStatus, expire_order, issue_order, retry_sales_transaction, unchecked_closed_payment
 from services.sales.payments import ReconcileStatus, get_sales_gateway, reconcile_order_payment
 from services.sales.spool import SpoolError, cleanup_spooled_png
 from utils.dates import as_utc_naive
@@ -194,14 +194,12 @@ def _state(order_id: int, *, check_payment: bool) -> _OrderState | None:
         attempt = None
         if check_payment:
             # Read the latest check time even after waiting on another worker.
-            attempts = session.execute(
+            attempt = session.execute(
                 select(PaymentAttempt.checkedAt, PaymentAttempt.errorCode)
                 .where(PaymentAttempt.orderId == order_id)
-                .order_by(PaymentAttempt.id)
+                .order_by(PaymentAttempt.number.desc()).limit(1)
                 .with_for_update(read=True)
-            ).all()
-            if len(attempts) == 1:
-                attempt = attempts[0]
+            ).first()
         return _OrderState(
             order.expiresAt,
             order.reservationState,
@@ -214,6 +212,7 @@ def _state(order_id: int, *, check_payment: bool) -> _OrderState | None:
 def _missing_jobs(limit: int) -> int:
     """Repair only missing/incorrectly completed signals; never reset failures."""
     payment = exists(select(PaymentAttempt.id).where(PaymentAttempt.orderId == Order.id))
+    unchecked = unchecked_closed_payment()
     waiting_payment = exists(
         select(PaymentAttempt.id).where(
             PaymentAttempt.orderId == Order.id,
@@ -224,9 +223,10 @@ def _missing_jobs(limit: int) -> int:
         (JobKind.expire_order, (Order.reservationState == ReservationState.held) & ~payment & Order.paidAt.is_(None)),
         (
             JobKind.issue_order,
-            (Order.reservationState == ReservationState.held) & Order.paidAt.is_not(None) & (Order.fulfillmentState == FulfillmentState.pending),
+            (Order.reservationState == ReservationState.held) & Order.paidAt.is_not(None) & (Order.paymentState == PaymentState.paid)
+            & (Order.fulfillmentState == FulfillmentState.pending) & ~unchecked,
         ),
-        (JobKind.reconcile_payment, waiting_payment & (Order.fulfillmentState == FulfillmentState.pending)),
+        (JobKind.reconcile_payment, unchecked | (waiting_payment & (Order.fulfillmentState == FulfillmentState.pending))),
         (JobKind.deliver_order, Order.issuedAt.is_not(None) & Order.deliveryState.in_((DeliveryState.pending, DeliveryState.partial))),
     )
     recovered = 0
@@ -319,7 +319,9 @@ def _execute(lease: JobLease, config: WorkerConfig, sales: SalesConfig) -> _JobR
     if reconciled.reason:
         return _JobResult(done=False, error_code=_code(reconciled.reason))
     # Keep unresolved payments under reconciliation after expiry, with fewer calls to the bank.
-    retry_after = max(config.poll_seconds, 300) if instant >= state.expires_at else config.poll_seconds
+    retry_after = config.poll_seconds
+    if instant >= state.expires_at:
+        retry_after = max(retry_after, 3600 if instant >= state.expires_at + timedelta(minutes=30) else 300)
     return _JobResult(done=False, retry_after=retry_after)
 
 
@@ -343,6 +345,8 @@ def _finish(lease: JobLease, outcome: _JobResult, config: WorkerConfig, *, durat
             lambda session: BackgroundJob.defer(
                 lease,
                 retry_after=outcome.retry_after or config.poll_seconds,
+                # A new signal interrupts the long post-expiry pause but keeps the normal polling interval.
+                max_signal_delay=config.poll_seconds if lease.kind == JobKind.reconcile_payment else None,
                 duration_ms=duration_ms,
                 db_sess=session,
             )

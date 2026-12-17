@@ -58,6 +58,7 @@ def test_configured_profiles_also_process_existing_orders_while_sales_paused(sal
     assert gateway.expiration_timezone == "Europe/Moscow"
     assert (smtp.host, smtp.port, smtp.security) == ("smtp.timeweb.ru", 465, "ssl")
     assert delivery.mail.sender_email == smtp.username
+    assert delivery.mail.max_message_bytes == 90_000
     assert delivery.spool.private_dir == sales.private_dir
     assert delivery == build_sales_runtime(replace(sales, max_tickets=20), profiles).delivery
     for configured in (runtime, gateway, smtp):
@@ -78,7 +79,13 @@ def test_enabled_sales_require_base_configuration(profiles):
         build_sales_runtime(SalesConfig(enabled=True), profiles)
 
 
-@pytest.mark.parametrize("name", ["ALFA_PASSWORD", "SMTP_PASSWORD", "MAIL_MAX_MESSAGE_BYTES", "ALFA_PAYMENT_METHOD"])
+def test_default_mail_limit(sales, profiles):
+    del profiles["TICKETSYSTEM_SALES_MAIL_MAX_MESSAGE_BYTES"]
+    delivery = build_sales_runtime(sales, profiles).delivery
+    assert delivery and delivery.mail.max_message_bytes == 20_000_000
+
+
+@pytest.mark.parametrize("name", ["ALFA_PASSWORD", "SMTP_PASSWORD", "ALFA_PAYMENT_METHOD"])
 def test_enabled_sales_reject_incomplete_profiles(sales, profiles, name):
     key = "TICKETSYSTEM_SALES_" + name
     del profiles[key]

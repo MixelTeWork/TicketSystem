@@ -12,7 +12,7 @@ import PurchaseDetails from "./PurchaseDetails";
 export default function ViewTicket({ ticket, event, close }: ViewTicketProps)
 {
 	const ttype = useTicketType(ticket?.typeId || -1, { enabled: !ticket?.typeDeleted });
-	const purchase = ticket?.onlinePurchase ? <PurchaseDetails key={ticket.id} ticketId={ticket.id} /> : null;
+	const purchase = ticket?.onlinePurchase && !ttype.isLoading ? <PurchaseDetails key={ticket.id} ticketId={ticket.id} /> : null;
 
 	if (ticket && (ticket.typeDeleted || (ttype.error instanceof ApiError && ttype.error.status == 404) || (ttype.data && (!ttype.data.imageId || !ttype.data.pattern))))
 		return <ViewTicketSimple ticket={ticket} event={event} close={close} withoutDesign>{purchase}</ViewTicketSimple>;

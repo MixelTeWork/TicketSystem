@@ -1,5 +1,5 @@
 import QRCode from "qrcode";
-import { newFontFace } from "../../utils/useFont";
+import { attachFont, detachFont, ticketBackground, ticketFont } from "../../utils/ticketAssets";
 import { fallbackFontFamily, fallbackFontUrl } from "./font";
 import type { FontTypes, TicketPattern } from "./types";
 
@@ -69,9 +69,8 @@ export class EditorResources
 		this.imageState = source == null ? { status: "idle" } : { status: "loading" };
 		this.onChange("image");
 		if (source == null) return;
-		const url = typeof source == "number" ? `/api/img/${source}` : URL.createObjectURL(source);
-		if (typeof source != "number") this.imageUrl = url;
-		loadImage(url).then(image =>
+		const loaded = typeof source == "number" ? ticketBackground(source, loadImage) : loadImage(this.imageUrl = URL.createObjectURL(source));
+		loaded.then(image =>
 		{
 			if (version != this.imageVersion) return;
 			this.imageState = { status: "ready", value: image };
@@ -123,7 +122,7 @@ export class EditorResources
 		{
 			if (!required.has(id) || font.type != (id < 0 ? "ttf" : this.fontTypes[id]) || font.state.status == "error")
 			{
-				document.fonts.delete(font.face);
+				if (font.state.status != "error") detachFont(font.face);
 				this.fonts.delete(id);
 			}
 		}
@@ -133,10 +132,10 @@ export class EditorResources
 			if (!type || this.fonts.has(id)) continue;
 			const face = id < 0
 				? new FontFace(fallbackFontFamily, `url("${fallbackFontUrl}") format("truetype")`)
-				: newFontFace(`font_${id}`, id, type);
+				: ticketFont(id, type);
 			const font: LoadedFont = { face, type, state: { status: "loading" } };
 			this.fonts.set(id, font);
-			document.fonts.add(face);
+			attachFont(face);
 			face.load().then(() =>
 			{
 				if (this.fonts.get(id) == font) font.state = { status: "ready", value: face };
@@ -144,7 +143,7 @@ export class EditorResources
 			{
 				if (this.fonts.get(id) != font) return;
 				font.state = { status: "error", message: "Не удалось загрузить шрифт билета" };
-				document.fonts.delete(face);
+				detachFont(face);
 			}).finally(() =>
 			{
 				if (this.fonts.get(id) == font) this.onChange("fonts");
@@ -161,7 +160,7 @@ export class EditorResources
 		this.imageState = { status: "idle" };
 		this.qrState = { status: "idle" };
 		this.imageFile = null;
-		for (const font of this.fonts.values()) document.fonts.delete(font.face);
+		for (const font of this.fonts.values()) if (font.state.status != "error") detachFont(font.face);
 		this.fonts.clear();
 	}
 

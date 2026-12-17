@@ -132,9 +132,10 @@ async function assertPrivateLedger(page, expectedOrderRef)
 {
 	const result = await page.evaluate(key =>
 	{
-		const data = JSON.parse(sessionStorage.getItem(key));
+		const data = JSON.parse(localStorage.getItem(key));
 		const secret = data?.intent?.accessToken;
 		return {
+			personalData: !!data?.order && Object.keys(data.intent).some(field => field !== "accessToken"),
 			stored: typeof secret === "string" && /^[a-f0-9]{64}$/.test(secret),
 			inUrl: !!secret && location.href.includes(secret),
 			inDom: !!secret && document.documentElement.outerHTML.includes(secret),
@@ -144,6 +145,7 @@ async function assertPrivateLedger(page, expectedOrderRef)
 		};
 	}, `indiecon.checkout.v1:${prefix}:${readFixture().saleKey}`);
 	expect(result.stored).toBe(true);
+	expect(result.personalData).toBe(false);
 	expect(result.inUrl).toBe(false);
 	expect(result.inDom).toBe(false);
 	if (expectedOrderRef) expect(result.orderRef).toBe(expectedOrderRef);
@@ -155,7 +157,7 @@ async function intentFingerprint(page)
 	// Compare the complete immutable intent without copying its guest secret into diagnostics.
 	return page.evaluate(async key =>
 	{
-		const intent = JSON.parse(sessionStorage.getItem(key))?.intent;
+		const intent = JSON.parse(localStorage.getItem(key))?.intent;
 		const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(intent)));
 		return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("");
 	}, `indiecon.checkout.v1:${prefix}:${readFixture().saleKey}`);
@@ -242,7 +244,7 @@ async function advanceOrder(request, orderRef, phase = "delivered")
 async function refreshResult(page, orderRef)
 {
 	const refreshed = apiResponse(page, "GET", `${prefix}/orders/${orderRef}`);
-	await page.getByRole("button", { name: "Проверить заказ", exact: true }).click();
+	await page.getByRole("button", { name: "Обновить заказ", exact: true }).click();
 	expect((await refreshed).status()).toBe(200);
 }
 
@@ -315,16 +317,21 @@ test("E2: sold-out catalog, buyer email and purchase consent use the actual stat
 	await ticketCard(page, fixture.types[0]).getByRole("button", { name: "Добавить билет", exact: true }).click();
 	await page.getByLabel("Email покупателя", { exact: true }).fill("buyer-one@example.test");
 	await page.getByLabel("Повторите email", { exact: true }).fill("buyer-two@example.test");
+	await page.getByRole("button", { name: "Рассчитать стоимость", exact: true }).click();
+	await expect(page.getByLabel("Повторите email", { exact: true })).toBeFocused();
 	await page.getByLabel("Имя посетителя", { exact: true }).fill("Лёша Ёлкин");
 	await page.getByRole("button", { name: "Рассчитать стоимость", exact: true }).click();
 	await expect(page.getByRole("alert")).toContainText("Адреса электронной почты не совпадают");
+	await expect(page.getByLabel("Повторите email", { exact: true })).toBeFocused();
 	await expect(page.getByTestId("order-quote")).toHaveCount(0);
 	const traffic = audits.get(page.context()).entries[0].requests;
 	expect(traffic.filter(value => value.path === `${prefix}/${fixture.saleKey}/quotes`)).toHaveLength(0);
 	expect(traffic.filter(value => value.origin === "https://mc.yandex.ru")).toHaveLength(0);
 
 	await page.getByLabel("Повторите email", { exact: true }).fill("buyer-one@example.test");
+	await page.getByLabel("Промокод (необязательно)", { exact: true }).fill("   ");
 	await calculate(page, fixture);
+	await expect(page.getByTestId("order-quote")).not.toContainText("промокод", { ignoreCase: true });
 	const consent = purchaseConsent(page);
 	const confirm = page.getByRole("button", { name: /^Подтвердить заказ на / });
 	await expect(consent).not.toBeChecked();
@@ -366,7 +373,9 @@ test("E2: mixed partial promo purchase survives repeated payment navigation and 
 	expect(quote.total).toBe(420);
 	expect(quote.discountedCount).toBe(2);
 	expect(quote.items.map(item => item.discountAmount)).toEqual([20, 60, 0]);
-	await expect(page.getByTestId("order-quote")).toContainText("Промокод применён к 2 из 3 билетов");
+	await expect(page.getByTestId("order-quote")).toContainText(
+		"Оставшихся использований промокода не хватило на все билеты, он был применён к 2 из 3 билетов, с максимально возможной выгодой.",
+	);
 	await expect(page.getByTestId("order-quote").locator("li").nth(0)).toContainText(`${fixture.types[0].name} · ${cart.names[0]} — 80 ₽`);
 	await expect(page.getByTestId("order-quote").locator("li").nth(1)).toContainText(`${fixture.types[1].name} · ${cart.names[1]} — 240 ₽`);
 	await expect(page.getByTestId("order-quote").locator("li").nth(2)).not.toContainText("Скидка");
@@ -376,19 +385,19 @@ test("E2: mixed partial promo purchase survives repeated payment navigation and 
 	await page.goBack();
 	await expect(page.getByTestId("order-status")).toBeVisible();
 	expect(await assertPrivateLedger(page)).toEqual(ledger);
-	expect(await goToBank(page, order, "Проверить возможность оплаты")).toBe(bankId);
+	expect(await goToBank(page, order, "Продолжить оплату")).toBe(bankId);
 	const registered = await providerSnapshot(request);
 	expect(registered.registrationCalls).toBe(beforeProviders.registrationCalls + 1);
 	const bank = await privateJson(request, `http://providers:8081/__control/orders/${bankId}`);
 	expect(bank.amount).toBe(42_000);
 	expect(bank.basket.cartItems.items.map(item => item.itemAmount)).toEqual([8_000, 24_000, 10_000]);
 	expect(bank.basket.customerDetails.email).toBe(cart.email);
-	await page.waitForTimeout(5_100);
+	const checked = apiResponse(page, "POST", `${prefix}/orders/${order.orderRef}/payment-check`);
 	await bankAction(page);
-	await expect(page.getByRole("button", { name: "Перейти к оплате", exact: true })).toHaveCount(0);
-	const checkedPayment = apiResponse(page, "POST", `${prefix}/orders/${order.orderRef}/payment`);
-	await page.getByRole("button", { name: "Проверить возможность оплаты", exact: true }).click();
-	expect(await (await checkedPayment).json()).toMatchObject({ paymentState: "paid", paymentUrl: null });
+	expect(await (await checked).json()).toMatchObject({ paymentState: "paid" });
+	await expect(page.getByTestId("order-status")).toContainText("Оплата подтверждена");
+	await expect(page.getByRole("button", { name: /оплат[уе]/i })).toHaveCount(0);
+	expect((await providerSnapshot(request)).registrationCalls).toBe(registered.registrationCalls);
 	await expect(page).toHaveURL(/^https:\/\/shop\.test\/tickets\/result\/?$/);
 	const settled = await advanceOrder(request, order.orderRef);
 	const observedPayment = await providerSnapshot(request);
@@ -415,8 +424,9 @@ test("E2: mixed partial promo purchase survives repeated payment navigation and 
 	expect(after.items).toBe(settled.items);
 });
 
-test("E2: fixed discount keeps a one-ruble minimum on each ticket", async ({ page, request }) =>
+test("E2: fixed discount keeps a one-ruble minimum on each ticket without Web Locks", async ({ page, request }) =>
 {
+	await page.addInitScript(() => Object.defineProperty(navigator, "locks", { value: undefined }));
 	const fixture = readFixture();
 	const cart = await prepareCart(page, fixture, [0, 1], fixture.promos.fixed);
 	const quote = await calculate(page, fixture);
@@ -429,10 +439,13 @@ test("E2: fixed discount keeps a one-ruble minimum on each ticket", async ({ pag
 	expect(bank.amount).toBe(20_100);
 	expect(bank.basket.cartItems.items.map(item => item.itemAmount)).toEqual([100, 20_000]);
 	await bankAction(page);
+	await expect(page.getByTestId("order-status")).toContainText("Оплата подтверждена");
+	expect(await page.evaluate(() => navigator.locks === undefined)).toBe(true);
 	const snapshot = await advanceOrder(request, order.orderRef);
 	const tickets = snapshot.tickets.filter(ticket => cart.names.includes(ticket.personName));
 	expect(tickets).toHaveLength(2);
-	await assertDelivery(page, request, cart, tickets);
+	const messages = await assertDelivery(page, request, cart, tickets);
+	expect(messages[0].subject).toBe(`Билеты к заказу #${order.orderNumber}` + (messages.length > 1 ? `, письмо 1 из ${messages.length}` : ""));
 });
 
 test("E2: an unstarted reservation expires in real time and restores the last place", async ({ page, request }) =>
@@ -458,7 +471,7 @@ test("E2: an unstarted reservation expires in real time and restores the last pl
 		expect(recorded).toMatchObject({ reservationState: "released", paymentState: "closed", fulfillmentState: "pending" });
 		expect((await providerSnapshot(request)).registrationCalls).toBe(providersBefore.registrationCalls);
 		await refreshResult(page, order.orderRef);
-		await expect(page.getByTestId("order-status")).toContainText("Бронь снята");
+		await expect(page.getByTestId("order-status")).toHaveText("Заказ не был оплачен. Бронь снята.");
 		await expect(page.getByRole("link", { name: "Оформить другой заказ", exact: true })).toBeVisible();
 		other = await page.context().newPage();
 		await openShop(other, fixture);
@@ -484,24 +497,54 @@ test("E2: a new basket after expiry can verify the old payment without losing ei
 		const old = await reserve(page, fixture);
 		const bankId = await goToBank(page, old);
 		await privateJson(request, "http://providers:8081/__control", { action: "order", bankOrderId: bankId, state: "paid" });
-		await page.getByRole("link", { name: "Вернуться к заказу", exact: true }).click();
+		const returnUrl = await page.getByRole("link", { name: "Вернуться к заказу", exact: true }).getAttribute("href");
+		expect(new URL(returnUrl).searchParams.get("checkout")).toBe(old.orderRef);
+		// The buyer closes the bank page instead of following its return link.
+		await page.goto(fixture.shopUrl + "/tickets/result");
 		await expect(page.getByTestId("order-status")).toContainText("Срок оплаты истёк", { timeout: 15_000 });
+		const originalTab = await page.context().newPage();
+		await originalTab.goto(fixture.shopUrl + "/tickets/result");
+		await expect(originalTab.getByRole("button", { name: "Обновить заказ" })).toBeEnabled();
 		await privateJson(request, "http://control:8001/reservation", { seconds: 1200 });
 		await prepareCart(page, fixture, [0]);
 		await calculate(page, fixture);
 		const next = await reserve(page, fixture);
 		const ledger = await assertPrivateLedger(page, next.orderRef);
+		await originalTab.reload();
+		await expect(originalTab.getByRole("heading", { name: `Заказ #${old.orderNumber}`, exact: true })).toBeVisible();
+		await expect(originalTab.getByRole("button", { name: "Обновить заказ" })).toBeEnabled();
+		await originalTab.close();
 		await expect(page.getByRole("button", { name: "Оплатить новый заказ", exact: true })).toHaveCount(0);
 		const verified = apiResponse(page, "POST", `${prefix}/orders/${old.orderRef}/payment-check`);
 		await page.getByRole("button", { name: "Проверить предыдущий заказ", exact: true }).click();
 		expect(await (await verified).json()).toMatchObject({ orderRef: old.orderRef, paymentState: "paid" });
 		await expect(page.getByRole("main")).toContainText("уже оплачен");
 		await expect(page.getByRole("button", { name: "Оплатить новый заказ", exact: true })).toBeVisible();
+		const restored = await page.context().newPage();
+		await restored.goto(returnUrl);
+		await expect(restored.getByRole("heading", { name: `Заказ #${old.orderNumber}`, exact: true })).toBeVisible();
+		await expect(restored.getByTestId("order-status")).toContainText("Оплата подтверждена");
+		await expect(restored.getByRole("button", { name: /оплат[уе]/i })).toHaveCount(0);
+		await assertPrivateLedger(restored, next.orderRef);
+		await restored.close();
 		await page.getByRole("link", { name: `Заказ #${old.orderNumber}`, exact: true }).click();
 		await expect(page.getByTestId("order-status")).toContainText("Оплата подтверждена");
 		await page.goto(fixture.shopUrl + "/tickets/result");
 		await expect(page.getByRole("heading", { name: `Заказ #${next.orderNumber}`, exact: true })).toBeVisible();
 		expect(await assertPrivateLedger(page, next.orderRef)).toEqual(ledger);
+		await expect(page.getByRole("button", { name: "Обновить заказ" })).toBeEnabled();
+		const before = await providerSnapshot(request);
+		await page.goto(fixture.shopUrl + "/tickets");
+		const latest = page.locator(".saved-order");
+		await expect(latest).toContainText(`Заказ #${next.orderNumber}`);
+		await expect(latest.locator("strong")).toHaveText(new Intl.NumberFormat("ru-RU", {
+			style: "currency", currency: "RUB", maximumFractionDigits: 0,
+		}).format(next.total));
+		await expect(latest).toContainText("Забронирован · оплатить до");
+		await page.getByText("Предыдущие заказы (1)", { exact: true }).click();
+		await expect(page.getByRole("link", { name: `Заказ #${old.orderNumber}`, exact: true })).toBeVisible();
+		await expect(page.locator(".history li")).toContainText("Оплачен");
+		expect((await providerSnapshot(request)).appStatusGets).toBe(before.appStatusGets);
 	}
 	finally
 	{
@@ -607,7 +650,10 @@ test("E2: killing a worker during leased bank IO recovers after the real lease d
 	await calculate(page, fixture);
 	const order = await reserve(page, fixture);
 	const bankId = await goToBank(page, order);
-	await bankAction(page);
+	// No redirect. Only the worker should see the bank's result.
+	await privateJson(request, "http://providers:8081/__control", { action: "order", bankOrderId: bankId, state: "paid" });
+	await page.goto(fixture.shopUrl + "/tickets/result");
+	await expect(page.getByTestId("order-status")).toBeVisible();
 	const providersBefore = await providerSnapshot(request);
 	await configureProviders(request, { holdNextStatus: true });
 	let stopped = false;
@@ -669,7 +715,7 @@ test("E2: a manual status check recovers an error without polling or replacing t
 		&& new URL(response.url()).pathname.startsWith(`${prefix}/orders/`));
 	const order = await reserve(page, fixture);
 	expect((await initialStatus).status()).toBe(200);
-	const check = page.getByRole("button", { name: "Проверить заказ", exact: true });
+	const check = page.getByRole("button", { name: "Обновить заказ", exact: true });
 	await expect(check).toBeEnabled();
 	const identity = await assertPrivateLedger(page);
 	const fingerprint = await intentFingerprint(page);
@@ -727,7 +773,7 @@ test("E2: a lost registration response is recovered without registering the merc
 	await expect(page.getByTestId("order-status")).toBeVisible();
 	expect(await assertPrivateLedger(page)).toEqual(identity);
 	const retried = apiResponse(page, "POST", `${prefix}/orders/${order.orderRef}/payment`);
-	await page.getByRole("button", { name: "Проверить возможность оплаты", exact: true }).click();
+	await page.getByRole("button", { name: "Продолжить оплату", exact: true }).click();
 	expect((await retried).status()).toBe(202);
 	await worker(request);
 	const providers = await providerSnapshot(request);
@@ -785,6 +831,74 @@ for (const [label, action] of [["cancel", "Вернуться без оплат�
 		await expect(page.getByTestId("order-status")).not.toContainText("Бронь снята");
 	});
 
+test("E2: a failed status check on retry keeps the original reservation without a second registration", async ({ page, request }) =>
+{
+	const fixture = readFixture();
+	try
+	{
+		await prepareCart(page, fixture, [0]);
+		await calculate(page, fixture);
+		const order = await reserve(page, fixture);
+		const bankId = await goToBank(page, order);
+		const check = apiResponse(page, "POST", `${prefix}/orders/${order.orderRef}/payment-check`);
+		await bankAction(page, "Отклонить платёж");
+		expect(await (await check).json()).toMatchObject({ retryAttempt: 1 });
+		const before = await providerSnapshot(request);
+		const path = `${prefix}/orders/${order.orderRef}/payment`;
+		const resume = page.getByRole("button", { name: "Продолжить оплату", exact: true });
+		const retry = page.getByRole("button", { name: "Повторить оплату", exact: true });
+		await expect(resume).toHaveCount(0);
+		await configureProviders(request, { statusFailures: 1 });
+		const unavailable = apiResponse(page, "POST", path);
+		await retry.click();
+		expect((await unavailable).status()).toBe(202);
+		await expect(page.getByText(/Форму оплаты открыть не удалось. Нажмите «Обновить заказ»/)).toBeVisible();
+		await refreshResult(page, order.orderRef);
+		await page.reload();
+		await expect(page.getByText(/Форму оплаты открыть не удалось/)).toBeVisible();
+		await expect(page.getByRole("button", { name: "Обновить заказ" })).toBeEnabled();
+		await expect(resume).toHaveCount(0);
+		await expect(retry).toHaveCount(0);
+		const after = await providerSnapshot(request);
+		expect(after.statusRequests).toBe(before.statusRequests + 1);
+		expect(after.registrationCalls).toBe(before.registrationCalls);
+		expect((await privateJson(request, `http://providers:8081/__control/orders/${bankId}`)).state).toBe("declined");
+		expect(orderFact(await facts(request), order.orderRef)).toMatchObject({ reservationState: "held", fulfillmentState: "pending" });
+	}
+	finally
+	{
+		await configureProviders(request);
+	}
+});
+
+test("E2: retry replaces a declined registration and keeps the existing order and deadline", async ({ page, request }) =>
+{
+	const fixture = readFixture();
+	const before = await facts(request);
+	const cart = await prepareCart(page, fixture, [0]);
+	await calculate(page, fixture);
+	const order = await reserve(page, fixture);
+	const first = await goToBank(page, order);
+	await bankAction(page, "Отклонить платёж");
+	await expect(page.getByTestId("order-status")).toContainText("Платёж не прошёл");
+	const second = await goToBank(page, order, "Повторить оплату");
+	expect(second).not.toBe(first);
+	const previous = await privateJson(request, `http://providers:8081/__control/orders/${first}`);
+	const current = await privateJson(request, `http://providers:8081/__control/orders/${second}`);
+	expect(previous.state).toBe("declined");
+	const original = await request.get(`https://bank.test/payment?mdOrder=${first}`);
+	expect(original.status()).toBe(200);
+	expect(await original.text()).not.toContain('value="pay"');
+	expect(current.expiresAt).toBe(previous.expiresAt);
+	expect(current.basket).toEqual(previous.basket);
+	await bankAction(page);
+	const settled = await advanceOrder(request, order.orderRef);
+	expect(settled.orders.length).toBe(before.orders.length + 1);
+	expect(settled.attempts).toBe(before.attempts + 2);
+	expect(settled.tickets.length).toBe(before.tickets.length + 1);
+	expect(await deliveredMessages(request, cart.email)).toHaveLength(1);
+});
+
 test("E2: bank-confirmed expiry closes the unpaid order and releases its reservation", async ({ page, request }) =>
 {
 	const fixture = readFixture();
@@ -817,7 +931,9 @@ test("E2: a paid order is reconciled and delivered when no bank callback arrives
 	await configureProviders(request, { callbackEnabled: false });
 	const bankId = await goToBank(page, order);
 	const before = await providerSnapshot(request);
-	await bankAction(page);
+	await privateJson(request, "http://providers:8081/__control", { action: "order", bankOrderId: bankId, state: "paid" });
+	await page.goto(fixture.shopUrl + "/tickets/result");
+	await expect(page.getByTestId("order-status")).toBeVisible();
 	const snapshot = await advanceOrder(request, order.orderRef);
 	const observed = await providerSnapshot(request);
 	expect(observed.callbackAttempts).toBe(before.callbackAttempts);
@@ -878,7 +994,7 @@ test("E2: a twenty-ticket basket is capped and delivered as numbered MIME parts 
 	const messages = await assertDelivery(page, request, cart, tickets);
 	expect(messages.length).toBeGreaterThan(1);
 	for (let index = 0; index < messages.length; index++)
-		expect(messages[index].subject).toContain(`письмо ${index + 1} из ${messages.length}`);
+		expect(messages[index].subject).toBe(`Билеты к заказу #${order.orderNumber}, письмо ${index + 1} из ${messages.length}`);
 	await refreshResult(page, order.orderRef);
 	await expect(page.getByTestId("order-status")).toContainText("Билеты отправлены на вашу почту");
 });
@@ -932,6 +1048,34 @@ test("E2: losing the reservation acknowledgement recovers the exact saved order 
 	expect(providers.registrationCalls).toBe(providersBefore.registrationCalls);
 });
 
+test("E2: the same browser recovers an order across tabs and discards expired guest access", async ({ page }) =>
+{
+	const fixture = readFixture();
+	await prepareCart(page, fixture, [0]);
+	await calculate(page, fixture);
+	const order = await reserve(page, fixture);
+	const ledger = await assertPrivateLedger(page, order.orderRef);
+	const other = await page.context().newPage();
+	await other.goto(fixture.shopUrl + "/tickets/result");
+	await expect(other.getByRole("heading", { name: `Заказ #${order.orderNumber}`, exact: true })).toBeVisible();
+	await expect(other.getByRole("button", { name: "Перейти к оплате" })).toBeEnabled();
+	expect(await assertPrivateLedger(other, order.orderRef)).toEqual(ledger);
+	await other.close();
+	await page.goto(fixture.shopUrl + "/tickets/result?checkout=unknown");
+	await expect(page.getByText(/Заказ не найден в этом браузере/)).toBeVisible();
+	await assertPrivateLedger(page, order.orderRef);
+	const key = `indiecon.checkout.v1:${prefix}:${fixture.saleKey}`;
+	await page.evaluate(key =>
+	{
+		const saved = JSON.parse(localStorage.getItem(key));
+		saved.order.accessExpiresAt = new Date(Date.now() - 1000).toISOString();
+		localStorage.setItem(key, JSON.stringify(saved));
+	}, key);
+	await page.goto(fixture.shopUrl + "/tickets/result");
+	await expect(page.getByText(/Заказ не найден в этом браузере/)).toBeVisible();
+	expect(await page.evaluate(key => localStorage.getItem(key) === null, key)).toBe(true);
+});
+
 test("E2: an acknowledged reservation stays blocked after browser storage fails", async ({ page, request }) =>
 {
 	await page.addInitScript(() =>
@@ -939,7 +1083,7 @@ test("E2: an acknowledged reservation stays blocked after browser storage fails"
 		const setItem = Storage.prototype.setItem;
 		Storage.prototype.setItem = function (key, value)
 		{
-			if (this === sessionStorage && key.startsWith("indiecon.checkout.v1:") && JSON.parse(value).order)
+			if (this === localStorage && key.startsWith("indiecon.checkout.v1:") && JSON.parse(value).order)
 				throw new DOMException("Test storage capacity", "QuotaExceededError");
 			return setItem.call(this, key, value);
 		};

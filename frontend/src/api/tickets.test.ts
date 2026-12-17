@@ -28,7 +28,7 @@ test("rejects malformed known timestamps", () =>
 });
 
 const clients: QueryClient[] = [];
-const purchase = { orderRef: "ORDER-1", buyerEmail: "buyer@example.org", bankOrderId: "BANK-1", bankPosition: 2, basePrice: 1000, discountAmount: 200, finalPrice: 800, promoCode: "SALE" };
+const purchase = { orderNumber: "00000017", buyerEmail: "buyer@example.org", bankOrderId: "BANK-1", bankPosition: 2, basePrice: 1000, discountAmount: 200, finalPrice: 800, promoCode: "SALE" };
 const user: User = { auth: true, id: 1, name: "Manager", login: "manager", roles: ["manager"], operations: ["page_events"] };
 
 function setup(operations = user.operations)

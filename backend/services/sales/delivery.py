@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from data.font import Font
 from data.sales.delivery import DeliveryPart, DeliveryPartState
 from data.sales.jobs import BackgroundJob, JobKind, JobLease, JobState
-from data.sales.order import Order
+from data.sales.order import Order, format_order_number
 from data.sales.states import DeliveryState, FulfillmentState
 from data.ticket_type import TicketType
 from integrations.mail import MailConfig, MailError, MailPartData, MailTransport, PngAttachment, build_ticket_message
@@ -171,7 +171,9 @@ def deliver_order(
         return DeliveryOutcome(False, config.retry_seconds, "delivery_database_unknown")
 
 
-def retry_order_delivery(order_id: int, *, resend_sent: bool = False, operator: str = "console", now: datetime | None = None) -> bool:
+def retry_order_delivery(
+    order_id: int, *, resend_sent: bool = False, operator: str = "console", now: datetime | None = None, failed_generation: int | None = None,
+) -> bool:
     """Developer intent only: retry unfinished parts or explicitly request a new immutable resend batch."""
     if (
         type(order_id) is not int
@@ -199,6 +201,8 @@ def retry_order_delivery(order_id: int, *, resend_sent: bool = False, operator: 
             return False
         if job is not None and job.state == JobState.leased and job.leaseUntil is not None and job.leaseUntil > instant:
             return False
+        if failed_generation is not None and (job is None or job.state != JobState.failed or job.generation != failed_generation):
+            return False
         if resend_sent:
             by_item = {ticket.orderItemId: ticket for ticket in tickets}
             identifiers = [by_item[item.id].id for item in items if not by_item[item.id].deleted]
@@ -210,9 +214,6 @@ def retry_order_delivery(order_id: int, *, resend_sent: bool = False, operator: 
                     part.completedAt = part.updatedAt = instant
                     part.leaseToken = part.leaseUntil = None
             batch = 1 if not parts else parts[0].batchNumber + 1
-            metadata = _mail_part(
-                _Snapshot(order.id, order.publicRef, order.buyerEmail, (), (), False), batch=batch, number=1, count=1, created_at=instant
-            )
             session.add(
                 DeliveryPart(
                     orderId=order.id,
@@ -220,7 +221,7 @@ def retry_order_delivery(order_id: int, *, resend_sent: bool = False, operator: 
                     partNumber=1,
                     partCount=1,
                     ticketIds=identifiers,
-                    messageId=metadata.message_id,
+                    messageId=_message_id(order.id, batch, 1),
                     source="resend",
                     createdAt=instant,
                     updatedAt=instant,
@@ -320,11 +321,12 @@ class _Part:
 @dataclass(frozen=True)
 class _Snapshot:
     order_id: int
-    order_ref: str
     buyer_email: str = field(repr=False)
     tickets: tuple[_TicketInput, ...]
     parts: tuple[_Part, ...]
     has_sent: bool
+    repeated: bool
+    continuation: bool
 
 
 def _now(value: datetime | None) -> datetime:
@@ -476,11 +478,25 @@ def _snapshot(session: Session, order_id: int, config: DeliveryConfig, *, lease:
     parts = _parts(order.id, session)
     _validate_parts(parts, tuple(entry.data.ticket_id for entry in inputs))
     has_sent = _has_sent(order.id, session)
+    # Repacking can happen before the first email as well as during a requested resend.
+    repeated = bool(parts and parts[0].source == "resend")
+    continuation = False
+    if parts and parts[0].source == "repack":
+        # The latest explicit resend starts its own sequence of numbered emails.
+        history = session.execute(
+            select(DeliveryPart.source, DeliveryPart.state)
+            .where(DeliveryPart.orderId == order.id, DeliveryPart.batchNumber < parts[0].batchNumber)
+            .order_by(DeliveryPart.batchNumber.desc())
+        )
+        for source, state in history:
+            continuation |= state == DeliveryPartState.sent
+            if source == "resend":
+                repeated = True
+                break
     if lease is not None and not _job_is_current(lease, session, now):
         raise _DeliveryError("delivery_lease_lost", retryable=True)
     return _Snapshot(
         order.id,
-        order.publicRef,
         order.buyerEmail,
         tuple(inputs),
         tuple(
@@ -503,6 +519,8 @@ def _snapshot(session: Session, order_id: int, config: DeliveryConfig, *, lease:
             for part in parts
         ),
         has_sent,
+        repeated,
+        continuation,
     )
 
 
@@ -523,9 +541,14 @@ def _state(order: Order, parts: list[DeliveryPart], has_sent: bool) -> None:
         order.deliveryState = DeliveryState.partial if has_sent else DeliveryState.pending
 
 
-def _mail_part(snapshot: _Snapshot, *, batch: int, number: int, count: int, created_at: datetime) -> MailPartData:
-    message_id = f"<{uuid5(NAMESPACE_URL, f'ticketsystem-delivery:{snapshot.order_id}:{batch}:{number}').hex}@tickets.invalid>"
-    return MailPartData(snapshot.order_ref, snapshot.buyer_email, message_id, created_at, number, count, batch)
+def _message_id(order_id: int, batch: int, number: int) -> str:
+    return f"<{uuid5(NAMESPACE_URL, f'ticketsystem-delivery:{order_id}:{batch}:{number}').hex}@tickets.invalid>"
+
+
+def _mail_part(snapshot: _Snapshot, message_id: str, created_at: datetime, number: int, count: int, *, repacking: bool = False) -> MailPartData:
+    continuation = snapshot.continuation or (repacking and any(part.state == DeliveryPartState.sent for part in snapshot.parts))
+    return MailPartData(format_order_number(snapshot.order_id), snapshot.buyer_email, message_id, created_at, number, count,
+                        repeated=snapshot.repeated, continuation=continuation)
 
 
 def _prepare(snapshot: _Snapshot, identifiers: tuple[int, ...], config: DeliveryConfig, now: datetime | None) -> dict[int, str] | None:
@@ -576,15 +599,7 @@ def _build_part_message(
         # MIME encoding cannot fit raw PNGs that already exceed its budget.
         if png_bytes > config.mail.max_message_bytes:
             return None
-    metadata = MailPartData(
-        snapshot.order_ref,
-        snapshot.buyer_email,
-        part.message_id,
-        part.created_at,
-        part.number,
-        part.count,
-        part.batch,
-    )
+    metadata = _mail_part(snapshot, part.message_id, part.created_at, part.number, part.count)
     try:
         return build_ticket_message(metadata, tuple(attachments), config=config.mail)
     except MailError as error:
@@ -627,7 +642,7 @@ def _pack(
     # split that portion and check the new final numbering before persisting it.
     for _ in range(len(identifiers)):
         for number, group in enumerate(groups, 1):
-            metadata = _mail_part(snapshot, batch=batch, number=number, count=len(groups), created_at=created_at)
+            metadata = _mail_part(snapshot, _message_id(snapshot.order_id, batch, number), created_at, number, len(groups), repacking=True)
             attachments = tuple(_attachment(entries[identifier], fingerprints, config, now) for identifier in group)
             try:
                 build_ticket_message(metadata, attachments, config=config.mail)
@@ -645,7 +660,7 @@ def _pack(
 
 
 def _same_content(first: _Snapshot, second: _Snapshot) -> bool:
-    return (first.order_ref, first.buyer_email, first.tickets) == (second.order_ref, second.buyer_email, second.tickets)
+    return (first.order_id, first.buyer_email, first.tickets) == (second.order_id, second.buyer_email, second.tickets)
 
 
 def _persist_plan(
@@ -674,7 +689,6 @@ def _persist_plan(
                 previous.leaseToken = previous.leaseUntil = None
         batch = 1 if not snapshot.parts else snapshot.parts[0].batch + 1
         for number, identifiers in enumerate(groups, 1):
-            metadata = _mail_part(snapshot, batch=batch, number=number, count=len(groups), created_at=created_at)
             session.add(
                 DeliveryPart(
                     orderId=order.id,
@@ -682,7 +696,7 @@ def _persist_plan(
                     partNumber=number,
                     partCount=len(groups),
                     ticketIds=list(identifiers),
-                    messageId=metadata.message_id,
+                    messageId=_message_id(order.id, batch, number),
                     source=source,
                     createdAt=created_at,
                     updatedAt=instant,
@@ -748,7 +762,7 @@ def _skip(snapshot: _Snapshot, part: _Part | None, *, config: DeliveryConfig, le
                     partNumber=1,
                     partCount=1,
                     ticketIds=[entry.data.ticket_id for entry in snapshot.tickets],
-                    messageId=_mail_part(snapshot, batch=1, number=1, count=1, created_at=instant).message_id,
+                    messageId=_message_id(order.id, 1, 1),
                     source="initial",
                     createdAt=instant,
                     updatedAt=instant,

@@ -1,5 +1,5 @@
-{% if repeated %}Дополнительная отправка. {% endif %}Заказ {{ order_ref }}. Письмо {{ part_number }} из {{ part_count }}.
+Заказ #{{ order_number }}.{% if part_count > 1 %} Письмо {{ part_number }} из {{ part_count }}.{% endif %}{% if repeated %} Отправляем билеты повторно.{% endif %}
 
-Билеты во вложениях: {{ ticket_codes }}.
+{% if continuation %}Оставшиеся билеты{% else %}Билеты{% endif %} во вложениях: {{ ticket_codes }}.
 
 Для возврата напишите на {{ support_email }}, укажите номер заказа и номера возвращаемых билетов.

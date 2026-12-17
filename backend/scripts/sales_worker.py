@@ -18,10 +18,17 @@ def main(argv: list[str] | None = None) -> int:
     retry = commands.add_parser("retry", help="Retry a job without changing payment facts")
     retry.add_argument("job_id", type=int)
     retry.add_argument("--operator", default="console", help="Operator name for the audit trail")
+    commands.add_parser("sales", help="Список продаж, ключи витрины и версии каталогов")
+    sale = commands.add_parser("sale", help="Настроить, открыть или приостановить продажу мероприятия")
+    sale.add_argument("event_id", type=int)
+    sale.add_argument("seller_id", type=int)
+    sale.add_argument("state", nargs="?", choices=("configure", "open", "close"), default="configure")
     orders = commands.add_parser("orders", help="Search by ID/ref/email/ticket/bank ID, or list recent orders")
-    orders.add_argument("query", nargs="?")
+    orders.add_argument("query", nargs="?", type=str.strip)
     orders.add_argument("--attention", action="store_true")
     orders.add_argument("--limit", type=int, default=50)
+    orders.add_argument("--offset", type=int, default=0)
+    orders.add_argument("--group", choices=("all", "held", "paid", "undelivered"), default="all")
     order = commands.add_parser("order", help="Inspect order states and bank transaction IDs")
     order.add_argument("order_id", type=int)
     order.add_argument("--history", action="store_true")
@@ -43,16 +50,21 @@ def main(argv: list[str] | None = None) -> int:
     resolve.add_argument("--merchant-order-id", required=True)
     resolve.add_argument("--operator", required=True)
     resolve.add_argument("--evidence-reference", required=True)
-    manage = commands.add_parser("manage", help="Открыть карточку заказа и выполнить доступное действие")
+    manage = commands.add_parser("manage", help="Интерактивное управление продажами, заказами и очередью заданий")
     manage.add_argument("order_id", nargs="?", type=int, help="Номер заказа. Без номера открывается список для проверки.")
+    manage.add_argument("--utc", action="store_true", help="Показывать время в UTC вместо московского")
     args = parser.parse_args(argv)
+    if args.command in ("orders", "list") and not 1 <= args.limit <= 1000:
+        parser.error("--limit must be between 1 and 1000")
+    if args.command == "orders" and (not 0 <= args.offset <= 2**31 - 1 or args.query is not None and not 1 <= len(args.query) <= 254):
+        parser.error("Invalid search text or offset")
 
     # Import after argument parsing: --help works without application secrets.
     # The production main config keeps AUTO_SETUP=False for ordinary imports.
     from bafser import PublicError
 
     from main import app
-    from services.sales.admin import find_orders, inspect_order, list_jobs, retry_job
+    from services.sales.admin import configure_sale, find_orders, inspect_order, list_jobs, list_sales, retry_job
     from services.sales.delivery import retry_order_delivery
     from services.sales.payments import confirm_unpaid_closure, get_sales_gateway, reconcile_order_payment, resolve_payment_review
     from services.sales.worker import WorkerConfig, run_worker
@@ -69,13 +81,18 @@ def main(argv: list[str] | None = None) -> int:
                     overrides["max_jobs"] = args.max_jobs
                 result = {"startedAt": started, **asdict(run_worker(config=replace(config, **overrides)))}
             elif args.command == "manage":
+                from bafser_config import stage_mode
                 from scripts.sales_console import manage_order
 
-                return manage_order(args.order_id)
+                return manage_order(args.order_id, utc=args.utc, stage=stage_mode)
             elif args.command == "list":
                 result = list_jobs(limit=args.limit, problem_only=not args.all_jobs)
             elif args.command == "orders":
-                result = find_orders(args.query, attention_only=args.attention, limit=args.limit)
+                result = find_orders(args.query, attention_only=args.attention, limit=args.limit, offset=args.offset, group=args.group)
+            elif args.command == "sales":
+                result = list_sales()
+            elif args.command == "sale":
+                result = configure_sale(args.event_id, args.seller_id, args.state)
             elif args.command == "retry":
                 result = {"queued": retry_job(args.job_id, operator=args.operator)}
             elif args.command == "order":

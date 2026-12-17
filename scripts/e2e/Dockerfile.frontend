@@ -22,12 +22,8 @@ RUN --mount=type=secret,id=npmrc,target=/root/.npmrc \
 COPY shop/ ./
 ARG PUBLIC_SALES_KEY
 ARG PUBLIC_SALES_EVENT_ID
-ENV BASE_PATH="" PUBLIC_BASE_URL=https://shop.test PUBLIC_API_URL=https://shop.test/unused-api \
-    PUBLIC_TIMETABLE_API=https://shop.test/unused-timetable \
-    PUBLIC_SALES_KEY=${PUBLIC_SALES_KEY} PUBLIC_SALES_EVENT_ID=${PUBLIC_SALES_EVENT_ID} \
-    PUBLIC_SALES_API_URL=/api/public/sales/v1 \
-    PUBLIC_SALES_PAYMENT_ORIGINS=https://bank.test PUBLIC_SALES_SUPPORT_EMAIL=support@example.test
+ENV PUBLIC_BASE_URL=https://shop.test
 RUN --network=none printf '%s\n' '# E2E public offer' > src/lib/content/legal/offer.md \
     && printf '%s\n' '# E2E event rules' > src/lib/content/legal/event-rules.md \
-    && npm run check && npm run build
+    && npm run check && npm run build -- --mode e2e
 CMD ["sh", "-c", "cp -R /work/shop/build/. /output/"]

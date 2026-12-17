@@ -32,11 +32,12 @@ def cart_payload():
 
 def fake_quote():
     return {"items": [{"clientItemId": "one", "typeId": 1, "basePrice": 100, "discountAmount": 0, "finalPrice": 100, "promoApplied": False}],
-            "total": 100, "discountedCount": 0, "quoteHash": "a" * 64}
+            "total": 100, "discountedCount": 0, "promoLimited": False, "quoteHash": "a" * 64}
 
 
 def fake_status():
     return {"orderRef": "98b1c387-cade-4795-8aa8-02a80efee2df", "orderNumber": "000001", "expiresAt": "2026-11-19T15:00:00Z",
+            "accessExpiresAt": "2026-11-20T14:40:00Z",
             "total": 100, "currency": "RUB", "reservationState": "held", "paymentState": "not_started", "fulfillmentState": "pending",
             "deliveryState": "pending", "attentionCode": None}
 

@@ -14,7 +14,7 @@ function logQuery(page: number)
 		(await fetchJsonGet<LogItemResponse[]>(`/api/debug/log?p=${page}`, signal)).map(parseLogResponse) };
 }
 
-export function useLog(page = 0)
+export function useLog(page: number, pages: number)
 {
 	const queryClient = useQueryClient();
 	const query = useQuery(logQuery(page));
@@ -22,8 +22,9 @@ export function useLog(page = 0)
 	{
 		if (page > 0)
 			void queryClient.prefetchQuery(logQuery(page - 1));
-		void queryClient.prefetchQuery(logQuery(page + 1));
-	}, [page, queryClient, query.dataUpdatedAt]);
+		if (page + 1 < pages)
+			void queryClient.prefetchQuery(logQuery(page + 1));
+	}, [page, pages, queryClient, query.dataUpdatedAt]);
 	return query;
 }
 

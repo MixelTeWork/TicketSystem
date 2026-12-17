@@ -1,8 +1,9 @@
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
-import { useMutationAuth, useMutationLogout } from "./auth";
+import { useMutationAuth, useMutationChangePassword, useMutationLogout } from "./auth";
+import { useHelpNotices } from "./help";
 import useUser, { createEmptyUser, type User, type UserData } from "./user";
 import { createQueryClient } from "./queryClient";
 import { getSessionVersion, setSessionUser, useRefreshSession, useSessionVersion } from "./session";
@@ -87,23 +88,44 @@ test.each(["sign-in", "permissions"])("an unmounted old-session mutation cannot 
 	expect(client.getMutationCache().getAll()).toEqual([]);
 });
 
-test("a delayed logout cannot sign out a newly authenticated session", async () =>
+test("changing the password ends the session and notifies other tabs", async () =>
+{
+	const { client, wrapper } = setup();
+	const storage = vi.spyOn(Storage.prototype, "setItem");
+	vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+	const { result } = renderHook(() => useMutationChangePassword(), { wrapper });
+	await act(async () => { await result.current.mutateAsync({ password: "changed" }); });
+	expect(client.getQueryData(["user"])).toEqual(createEmptyUser());
+	expect(client.getQueryData(["staff"])).toBeUndefined();
+	expect(storage).toHaveBeenCalledWith("ticketsystem-login-change", expect.any(String));
+});
+
+test.each(["login", "logout"])("a delayed %s rechecks the shared cookie instead of restoring stale identity", async action =>
 {
 	const { client, wrapper } = setup();
 	let release!: (response: Response) => void;
-	vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => { release = resolve; })));
-	const { result } = renderHook(() => useMutationLogout(), { wrapper });
-	let pending!: Promise<unknown>;
-	act(() => { pending = result.current.mutateAsync().catch(error => error); });
-	await waitFor(() => expect(release).toBeTypeOf("function"));
 	const user = { ...createEmptyUser(), auth: true, id: 3 };
+	const fetch = vi.fn().mockImplementationOnce(() => new Promise<Response>(resolve => { release = resolve; }))
+		.mockResolvedValue(new Response(JSON.stringify(user)));
+	const storage = vi.spyOn(Storage.prototype, "setItem");
+	vi.stubGlobal("fetch", fetch);
+	const { result } = renderHook(() => ({ login: useMutationAuth(), logout: useMutationLogout(), user: useUser() }), { wrapper });
+	let pending!: Promise<unknown>;
+	act(() =>
+	{
+		const { login, logout } = result.current;
+		pending = (action == "login" ? login.mutateAsync({ login: "old", password: "test" }) : logout.mutateAsync()).catch(error => error);
+	});
+	await waitFor(() => expect(release).toBeTypeOf("function"));
 	await act(async () => { await setSessionUser(client, user); });
 	await act(async () =>
 	{
-		release(new Response(null, { status: 204 }));
+		release(action == "login" ? new Response(JSON.stringify({ ...user, id: 4 })) : new Response(null, { status: 204 }));
 		expect(await pending).toBeInstanceOf(SessionChangedError);
 	});
-	expect(client.getQueryData(["user"])).toEqual(user);
+	await waitFor(() => expect(result.current.user.data).toEqual(user));
+	expect(fetch).toHaveBeenLastCalledWith("/api/user", expect.anything());
+	expect(storage).toHaveBeenCalledWith("ticketsystem-login-change", expect.any(String));
 });
 
 test.each(["mutate", "mutateAsync"] as const)("%s captures the session before asynchronous mutation setup", async method =>
@@ -228,7 +250,43 @@ test("late cancellation completion cannot clear data from a newer session", asyn
 	expect(client.getQueryData(["help", 2, "catalog"])).toEqual({ articles: [] });
 });
 
-test("focus and navigation refresh permissions for every page without cancelling the successful user request", async () =>
+test("window and tab focus reuse the current user and notices, even after a minute", async () =>
+{
+	const { client, wrapper } = setup();
+	const updatedAt = Date.now() - 61_000;
+	const notices = ["help", getSessionVersion(client), "notices"];
+	client.setQueryData(notices, { items: [] }, { updatedAt });
+	const fetch = vi.fn();
+	vi.stubGlobal("fetch", fetch);
+	renderHook(() => { useRefreshSession("/events"); return useHelpNotices(true); }, { wrapper });
+	client.setQueryData(["user"], client.getQueryData(["user"]), { updatedAt });
+	await act(async () =>
+	{
+		window.dispatchEvent(new Event("focus"));
+		focusManager.setFocused(false);
+		focusManager.setFocused(true);
+		focusManager.setFocused(undefined);
+	});
+	expect(fetch).not.toHaveBeenCalled();
+	expect(client.getQueryState(notices)?.isInvalidated).toBe(false);
+});
+
+test("a login in another tab clears private data and refreshes the session", async () =>
+{
+	const { client, wrapper } = setup();
+	const user = { ...createEmptyUser(), id: 2, auth: true };
+	const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify(user)));
+	vi.stubGlobal("fetch", fetch);
+	const hook = renderHook(() => { useRefreshSession("/events"); return useUser(); }, { wrapper });
+	await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: "help-notice-deferred:1" })); });
+	expect(fetch).not.toHaveBeenCalled();
+	await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: "ticketsystem-login-change" })); });
+	await waitFor(() => expect(hook.result.current.data?.id).toBe(2));
+	expect(fetch).toHaveBeenCalledTimes(1);
+	expect(client.getQueryData(["staff"])).toBeUndefined();
+});
+
+test("navigation shares a fresh session and later detects a change of permissions", async () =>
 {
 	const { client, wrapper } = setup();
 	let user = client.getQueryData<User>(["user"])!;
@@ -241,7 +299,8 @@ test("focus and navigation refresh permissions for every page without cancelling
 	vi.stubGlobal("fetch", fetch);
 	const hook = renderHook(({ path }) => { useRefreshSession(path); return useUser(); }, { wrapper, initialProps: { path: "/staff" } });
 	await waitFor(() => expect(hook.result.current.isFetching).toBe(false));
-	expect(fetch).toHaveBeenCalledOnce();
+	hook.rerender({ path: "/events" });
+	expect(fetch).not.toHaveBeenCalled();
 	let privateSignal: AbortSignal | undefined;
 	const pending = client.fetchQuery({ queryKey: ["events"], queryFn: ({ signal }) =>
 	{
@@ -249,7 +308,8 @@ test("focus and navigation refresh permissions for every page without cancelling
 		return new Promise(() => {});
 	} }).catch(() => undefined);
 	user = { ...user, operations: ["scan_tickets"] };
-	await act(async () => { window.dispatchEvent(new Event("focus")); });
+	client.setQueryData(["user"], client.getQueryData(["user"]), { updatedAt: Date.now() - 61_000 });
+	hook.rerender({ path: "/tickets" });
 	await waitFor(() => expect(hook.result.current.data?.operations).toEqual(["scan_tickets"]));
 	await pending;
 	expect(hook.result.current.isSuccess).toBe(true);
@@ -257,9 +317,10 @@ test("focus and navigation refresh permissions for every page without cancelling
 	expect(privateSignal?.aborted).toBe(true);
 	expect(client.getQueryData(["staff"])).toBeUndefined();
 	client.setQueryData(["tickets", "7"], [{ id: 99 }]);
+	client.setQueryData(["user"], user, { updatedAt: Date.now() - 61_000 });
 	user = { ...user, roles: ["Билетёр"] };
 	hook.rerender({ path: "/scanner" });
 	await waitFor(() => expect(hook.result.current.data?.roles).toEqual(["Билетёр"]));
-	expect(fetch).toHaveBeenCalledTimes(3);
+	expect(fetch).toHaveBeenCalledTimes(2);
 	expect(client.getQueryData(["tickets", "7"])).toBeUndefined();
 });

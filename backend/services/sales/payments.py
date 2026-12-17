@@ -13,6 +13,7 @@ from flask import current_app
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
+from typing_extensions import NotRequired
 
 from data.event import Event
 from data.sales.jobs import BackgroundJob, JobKind
@@ -36,10 +37,10 @@ from services.sales.gateway import (
     valid_bank_id,
     valid_merchant_id,
 )
-from services.sales.http import check_order_payment_lookup_rate
+from services.sales.http import check_order_payment_lookup_rate, check_order_payment_status_rate
 from services.sales.orders import (
     LockedOrder,
-    get_order_status,
+    current_payment,
     is_lock_conflict,
     lock_order,
     lock_order_items,
@@ -57,6 +58,7 @@ class PaymentData(TypedDict):
     expiresAt: str
     paymentUrl: str | None
     attentionCode: str | None
+    retryAttempt: NotRequired[int]
 
 
 class ReconcileStatus(str, Enum):
@@ -89,6 +91,12 @@ class _Dispatch:
     order_id: int
     attempt_id: int
     intent: RegistrationIntent
+
+
+@dataclass(frozen=True)
+class _FormCheck:
+    merchant_id: str
+    version: int | None = None  # An initial registration is bound to the returned operation, without a prior lookup.
 
 
 @dataclass(frozen=True)
@@ -136,6 +144,7 @@ def start_order_payment(
     gateway: PaymentGateway,
     now: datetime | None = None,
     resume: bool = False,
+    retry_attempt: int = 0,
 ) -> PaymentData:
     """Commit one intent and one dispatch marker before any mutating bank request."""
     token_hash = hash_order_access_token(access_token)
@@ -144,6 +153,8 @@ def start_order_payment(
             raise ValueError()
     except (ValueError, AttributeError, TypeError):
         raise PublicError("Некорректный ключ оплаты", code="invalid_payment_input") from None
+    if type(retry_attempt) is not int or not 0 <= retry_attempt < 2**31 or retry_attempt and not resume:
+        raise PublicError("Некорректный номер попытки оплаты", code="invalid_payment_input")
     profile = _profile(gateway)
     merchant_id = uuid4().hex
 
@@ -152,10 +163,13 @@ def start_order_payment(
         attempts = lock_payment_attempts(order, session)
         _authenticate(order, token_hash, _now(now))
         if attempts:
-            if len(attempts) != 1 or attempts[0].startRequestId != request_id:
+            # The browser keeps the original checkout key across bank registrations.
+            if attempts[0].startRequestId != request_id:
                 raise PublicError("Оплата заказа уже начата", code="payment_already_started", status=409)
             BackgroundJob.enqueue(JobKind.reconcile_payment, order.id, now=_now(now), preserve_retry=True, db_sess=session)
             return order.id
+        if retry_attempt:
+            raise PublicError("Оплата ещё не начиналась", code="invalid_payment_input")
         intent = _request(order, merchant_id, session)
         instant = _now(now)
         if order.reservationState != ReservationState.held or order.paidAt is not None or order.expiresAt <= instant:
@@ -180,7 +194,7 @@ def start_order_payment(
         order = _require_order(session, order_ref=order_ref).order
         attempts = lock_payment_attempts(order, session)
         _authenticate(order, token_hash, _now(now))
-        if len(attempts) == 1 and attempts[0].startRequestId == request_id:
+        if attempts and attempts[0].startRequestId == request_id:
             return order.id
         raise PublicError("Повторите тот же запрос оплаты", code="payment_retry_required", status=503)
 
@@ -191,15 +205,16 @@ def start_order_payment(
             if not _recoverable_acknowledgement(error):
                 raise
             order_id = retry_sales_transaction(recover)
-        dispatched = _dispatch(order_id, gateway, now)
-        result = _read_view(order_id, token_hash, gateway, now)
-        if not dispatched and result["paymentUrl"] is not None:
-            if resume:
-                check_order_payment_lookup_rate(order_id, now=now)
-                reconcile_order_payment(order_id, gateway=gateway, now=now, allow_registration=False)
-                result = _read_view(order_id, token_hash, gateway, now, verify_resume=True)
-            else:
-                result["paymentUrl"] = None
+        registration = None if retry_attempt else _dispatch(order_id, gateway, now)
+        result = _read_view(order_id, token_hash, gateway, now, registration)
+        if registration is None and resume and result["reservationState"] == "held" and result["paymentState"] in (
+            "pending", "unknown", "registering",
+        ):
+            check_order_payment_lookup_rate(order_id, now=now, retry=bool(retry_attempt))
+            check = _sync_attempts(order_id, gateway, now, retry_attempt=retry_attempt)
+            if retry_attempt and check is None:
+                check = _dispatch(order_id, gateway, now, successor_of=retry_attempt)
+            result = _read_view(order_id, token_hash, gateway, now, check)
     except GatewayError:
         raise PublicError("Онлайн-оплата временно недоступна", code="payment_unavailable", status=503) from None
     except DBAPIError as error:
@@ -215,59 +230,84 @@ def reconcile_order_payment(
     """Resolve the same bank operation and report facts separately from retry policy."""
     if type(order_id) is not int or order_id < 1:
         return ReconcileResult(ReconcileStatus.not_found)
-    profile = _profile(gateway)
     try:
         if allow_registration:
             _dispatch(order_id, gateway, now)
+        _sync_attempts(order_id, gateway, now)
     except PublicError as error:
         if error.status != 404:
             raise
         return ReconcileResult(ReconcileStatus.not_found)
     except GatewayError as error:
         _gateway_error(order_id, error.code, now)
-        return _reconciliation_result(order_id)
-
-    def lookup(session: Session) -> PaymentLookup | None:
-        order = _require_order(session, order_id=order_id).order
-        attempts = lock_payment_attempts(order, session)
-        if len(attempts) != 1:
-            return None
-        attempt = attempts[0]
-        if attempt.gatewayFingerprint != profile:
-            _attention(order, attempt, "payment_profile_changed", _now(now), session)
-            return None
-        if attempt.dispatchedAt is None:
-            return None
-        return _lookup(attempt)
-
-    request = retry_sales_transaction(lookup)
-    if request is None:
-        return _reconciliation_result(order_id)
-    try:
-        observation = gateway.status(request)
-    except GatewayError as error:
-        _gateway_error(order_id, error.code, now)
-        return _reconciliation_result(order_id)
-    _apply_observation(order_id, observation, gateway, now)
     return _reconciliation_result(order_id)
 
 
-def check_previous_payment(
+def _sync_attempts(order_id: int, gateway: PaymentGateway, now: datetime | None, *, retry_attempt: int = 0) -> _FormCheck | None:
+    profile = _profile(gateway)
+
+    def lookup(session: Session) -> list[tuple[PaymentLookup, int]]:
+        order = _require_order(session, order_id=order_id).order
+        attempts = lock_payment_attempts(order, session)
+        if not attempts:
+            return []
+        attempt = attempts[-1]
+        if any(item.gatewayFingerprint != profile for item in attempts):
+            _attention(order, attempt, "payment_profile_changed", _now(now), session)
+            return []
+        if retry_attempt and (
+            current_payment(attempts) is None or attempt.number != retry_attempt or not _can_retry(order, attempt, _now(now))
+        ):
+            return []
+        # A conflicting history blocks issuance but never hides the money on either registration.
+        return [
+            (_lookup(item), item.observationVersion) for item in attempts
+            if item.dispatchedAt is not None and (item is attempt or item.checkedAt is None or item.paidAmountKopecks or item.disputed)
+        ]
+
+    requests = retry_sales_transaction(lookup)
+    check = None
+    for request, version in requests:
+        started = _now(now)
+        try:
+            observation = gateway.status(request)
+        except GatewayError as error:
+            _gateway_error(order_id, error.code, now, merchant_id=request.merchant_order_id)
+            continue
+        check = _apply_observation(
+            order_id, observation, gateway, now, merchant_id=request.merchant_order_id, lookup_started=started,
+            lookup_version=version, replace_number=retry_attempt if len(requests) == 1 else 0,
+        )
+    return check
+
+
+def check_order_payment(
     order_ref: str, access_token: str, *, gateway: PaymentGateway, now: datetime | None = None,
 ) -> OrderStatusData:
-    """Reconcile a previous checkout without registering any payment."""
+    """Check existing attempts only. Neither a return URL nor a refresh may open a payment."""
     with db_session.create_session() as session:
         order = Order.query(db_sess=session).filter_by(publicRef=order_ref).first()
         if order is None:
             raise PublicError("Заказ не найден", code="order_not_found", status=404)
         instant = _now(now)
         _authenticate(order, hash_order_access_token(access_token), instant)
-        if order.reservationState != ReservationState.held or order.paidAt is not None or order.expiresAt > instant:
+        if order.reservationState != ReservationState.held or order.paidAt is not None or order.paymentState == PaymentState.not_started:
             return order.get_status_data()
         order_id = order.id
-    check_order_payment_lookup_rate(order_id, now=now)
-    reconcile_order_payment(order_id, gateway=gateway, now=now, allow_registration=False)
-    return get_order_status(order_ref, access_token, now=now)
+    check_order_payment_status_rate(order_id, now=now)
+    check = _sync_attempts(order_id, gateway, now)
+
+    def read(session: Session) -> OrderStatusData:
+        order = _require_order(session, order_id=order_id).order
+        attempt = _checked_attempt(order, session, check)
+        instant = _now(now)
+        _authenticate(order, hash_order_access_token(access_token), instant)
+        status = order.get_status_data()
+        if attempt is not None and _can_retry(order, attempt, instant):
+            status["retryAttempt"] = attempt.number
+        return status
+
+    return retry_sales_transaction(read)
 
 
 def confirm_unpaid_closure(
@@ -301,9 +341,9 @@ def confirm_unpaid_closure(
         locked = _require_order(session, order_id=order_id)
         order, event = locked.order, locked.event
         attempts = lock_payment_attempts(order, session)
-        if len(attempts) != 1 or attempts[0].merchantOrderId != merchant_order_id:
+        attempt = current_payment(attempts)
+        if attempt is None or attempt.merchantOrderId != merchant_order_id:
             raise PublicError("Платёжная попытка не соответствует подтверждению банка", code="closure_attempt_mismatch", status=409)
-        attempt = attempts[0]
         if (
             order.paidAt is not None
             or order.issuedAt is not None
@@ -358,9 +398,9 @@ def resolve_payment_review(
     def prepare(session: Session) -> tuple[PaymentLookup, _ReviewConfirmation] | None:
         order = _require_order(session, order_id=order_id).order
         attempts = lock_payment_attempts(order, session)
-        if len(attempts) != 1 or attempts[0].merchantOrderId != merchant_order_id:
+        attempt = current_payment(attempts)
+        if attempt is None or attempt.merchantOrderId != merchant_order_id:
             raise PublicError("Платёжная попытка не соответствует проверяемому заказу", code="review_attempt_mismatch", status=409)
-        attempt = attempts[0]
         if order.attentionCode is None and order.paymentState == PaymentState.paid:
             return None
         if attempt.gatewayFingerprint != profile:
@@ -382,9 +422,9 @@ def resolve_payment_review(
         try:
             observation = gateway.status(request)
         except GatewayError as error:
-            _gateway_error(order_id, error.code, now)
+            _gateway_error(order_id, error.code, now, merchant_id=request.merchant_order_id)
         else:
-            _apply_observation(order_id, observation, gateway, now, confirmation=confirmation)
+            _apply_observation(order_id, observation, gateway, now, merchant_id=request.merchant_order_id, confirmation=confirmation)
     return _reconciliation_result(order_id)
 
 
@@ -407,6 +447,14 @@ def signal_payment(bank_order_id: str, *, now: datetime | None = None) -> bool:
         order_id = session.execute(select(PaymentAttempt.orderId).where(PaymentAttempt.bankOrderId == bank_order_id)).scalar_one_or_none()
         if order_id is None:
             return False
+        order = _require_order(session, order_id=order_id).order
+        attempts = lock_payment_attempts(order, session)
+        for item in attempts:
+            if item.bankOrderId == bank_order_id:
+                # Invalidate outstanding lookups, including a replacement about to commit.
+                item.observationVersion += 1
+                if item is not attempts[-1]:
+                    item.checkedAt = None
         BackgroundJob.enqueue(JobKind.reconcile_payment, order_id, now=_now(now), preserve_retry=True, db_sess=session)
         return True
 
@@ -459,6 +507,7 @@ def _request(order: Order, merchant_id: str, session: Session) -> RegistrationIn
         order.expiresAt,
         order.buyerEmail,
         tuple(basket),
+        order.publicRef,
     )
 
 
@@ -474,6 +523,18 @@ def _bank_identity_conflict(error: IntegrityError) -> bool:
 def _recoverable_acknowledgement(error: DBAPIError) -> bool:
     """A hint for these idempotent commands, never proof that COMMIT was rejected."""
     return error.connection_invalidated or is_lock_conflict(error)
+
+
+def _can_retry(order: Order, attempt: PaymentAttempt, now: datetime) -> bool:
+    return (
+        order.reservationState == ReservationState.held and order.expiresAt > now
+        and order.paymentState == PaymentState.pending and order.paidAt is None and order.attentionCode is None
+        and order.fulfillmentState == FulfillmentState.pending and attempt.state == PaymentState.pending
+        and attempt.observationState == GatewayState.declined.value and attempt.errorCode is None
+        and attempt.observationReason is None
+        and attempt.bankOrderId is not None and not attempt.paidAmountKopecks and not attempt.refundedAmountKopecks
+        and not attempt.disputed
+    )
 
 
 def _view(order: Order, attempt: PaymentAttempt | None, gateway: PaymentGateway, now: datetime, *, verify_resume: bool = False) -> PaymentData:
@@ -496,7 +557,7 @@ def _view(order: Order, attempt: PaymentAttempt | None, gateway: PaymentGateway,
         and gateway.validate_payment_url(attempt.paymentUrl, attempt.bankOrderId)
     ):
         url = attempt.paymentUrl
-    return {
+    result: PaymentData = {
         "orderRef": order.publicRef,
         "paymentState": order.paymentState.value,
         "reservationState": order.reservationState.value,
@@ -504,6 +565,9 @@ def _view(order: Order, attempt: PaymentAttempt | None, gateway: PaymentGateway,
         "paymentUrl": url,
         "attentionCode": order.attentionCode,
     }
+    if verify_resume and attempt and _can_retry(order, attempt, now):
+        result["retryAttempt"] = attempt.number
+    return result
 
 
 def _attention(order: Order, attempt: PaymentAttempt, code: str, now: datetime, session: Session) -> None:
@@ -552,16 +616,16 @@ def _release(
     release_order_hold(order, event, source=source, now=now, session=session, audit_details=audit_details)
 
 
-def _prepare_dispatch(order_id: int, gateway: PaymentGateway, now: datetime | None) -> _Dispatch | None:
+def _prepare_dispatch(order_id: int, gateway: PaymentGateway, now: datetime | None, successor_of: int) -> _Dispatch | None:
     profile = _profile(gateway)
 
     def prepare(session: Session) -> _Dispatch | None:
         locked = _require_order(session, order_id=order_id)
         order, event = locked.order, locked.event
         attempts = lock_payment_attempts(order, session)
-        if len(attempts) != 1:
+        attempt = current_payment(attempts)
+        if attempt is None or order.paymentState == PaymentState.manual_review or successor_of and attempt.number != successor_of + 1:
             return None
-        attempt = attempts[0]
         if attempt.dispatchedAt is not None or order.paidAt is not None or order.reservationState != ReservationState.held:
             return None
         instant = _now(now)
@@ -599,6 +663,8 @@ def _registration_result(plan: _Dispatch, result: Registration, gateway: Payment
         attempt = PaymentAttempt.get(plan.attempt_id, for_update=True, db_sess=session)
         if attempt is None or attempt.orderId != order.id:
             raise _missing()
+        if attempt.state == PaymentState.closed:
+            return
         instant = _now(now)
         if (
             not isinstance(result, Registration)
@@ -623,7 +689,7 @@ def _registration_result(plan: _Dispatch, result: Registration, gateway: Payment
         except IntegrityError as error:
             if not _bank_identity_conflict(error):
                 raise
-            _gateway_error(plan.order_id, "payment_bank_identity_conflict", now)
+            _gateway_error(plan.order_id, "payment_bank_identity_conflict", now, merchant_id=plan.intent.merchant_order_id)
             return
         except DBAPIError as error:
             if not _recoverable_acknowledgement(error) or acknowledgement:
@@ -631,43 +697,61 @@ def _registration_result(plan: _Dispatch, result: Registration, gateway: Payment
             # Persist the same returned Registration; never call register again.
 
 
-def _gateway_error(order_id: int, code: str, now: datetime | None) -> None:
+def _gateway_error(order_id: int, code: str, now: datetime | None, *, merchant_id: str | None = None) -> None:
     def record(session: Session) -> None:
         order = _require_order(session, order_id=order_id).order
         attempts = lock_payment_attempts(order, session)
-        if len(attempts) != 1:
+        for prior in attempts[:-1]:
+            if prior.merchantOrderId == merchant_id:
+                if prior.checkedAt is None:
+                    prior.errorCode = code
+                return
+        if not attempts or merchant_id is not None and attempts[-1].merchantOrderId != merchant_id:
             return
-        attempt = attempts[0]
-        attempt.checkedAt, attempt.errorCode = _now(now), code
+        attempt = attempts[-1]
         if code in ("bank_invalid_response", "payment_bank_identity_conflict"):
-            _attention(order, attempt, code, _now(now), session)
+            attempt.checkedAt = _now(now)
+            if order.attentionCode != "previous_payment_conflict":
+                _attention(order, attempt, code, attempt.checkedAt, session)
             return
+        if current_payment(attempts) is None:
+            return
+        attempt.checkedAt, attempt.errorCode = _now(now), code
         if order.paidAt is None and attempt.state not in (PaymentState.closed, PaymentState.manual_review):
             attempt.state = order.paymentState = PaymentState.unknown
 
     retry_sales_transaction(record)
 
 
-def _dispatch(order_id: int, gateway: PaymentGateway, now: datetime | None) -> bool:
-    plan = _prepare_dispatch(order_id, gateway, now)
+def _dispatch(order_id: int, gateway: PaymentGateway, now: datetime | None, *, successor_of: int = 0) -> _FormCheck | None:
+    plan = _prepare_dispatch(order_id, gateway, now, successor_of)
     if plan is None:
-        return False
+        return None
     try:
         result = gateway.register(plan.intent)
     except GatewayError as error:
-        _gateway_error(order_id, error.code, now)
+        _gateway_error(order_id, error.code, now, merchant_id=plan.intent.merchant_order_id)
     else:
         _registration_result(plan, result, gateway, now)
-    return True
+    return _FormCheck(plan.intent.merchant_order_id)
 
 
-def _read_view(order_id: int, token_hash: bytes, gateway: PaymentGateway, now: datetime | None, *, verify_resume: bool = False) -> PaymentData:
+def _checked_attempt(order: Order, session: Session, check: _FormCheck | None) -> PaymentAttempt | None:
+    attempt = current_payment(lock_payment_attempts(order, session))
+    if check is None or attempt is None or check.merchant_id != attempt.merchantOrderId:
+        return None
+    if check.version is not None and check.version != attempt.observationVersion:
+        return None
+    return attempt
+
+
+def _read_view(order_id: int, token_hash: bytes, gateway: PaymentGateway, now: datetime | None, check: _FormCheck | None) -> PaymentData:
     def read(session: Session) -> PaymentData:
         order = _require_order(session, order_id=order_id).order
-        attempts = lock_payment_attempts(order, session)
+        attempt = _checked_attempt(order, session, check)
         instant = _now(now)
         _authenticate(order, token_hash, instant)
-        return _view(order, attempts[0] if len(attempts) == 1 else None, gateway, instant, verify_resume=verify_resume)
+        return _view(order, attempt, gateway, instant, verify_resume=check is not None and check.version is not None)
 
     return retry_sales_transaction(read)
 
@@ -843,7 +927,7 @@ def _apply_payment_state(
         reason = "payment_" + observation.uncertainty_reason.value if observation.uncertainty_reason is not None else "payment_state_unverified"
         _attention(order, attempt, reason, instant, session)
         return
-    if facts.full and (observation.state == GatewayState.paid or facts.stale and order.paidAt is not None):
+    if facts.full and (observation.state == GatewayState.paid or facts.stale and attempt.state == PaymentState.paid):
         attempt.state, attempt.activeSlot = PaymentState.paid, None
         order.paymentState = PaymentState.paid
         attempt.errorCode = None
@@ -891,44 +975,115 @@ def _apply_payment_state(
         )
 
 
+def _replace_declined(
+    order: Order, attempt: PaymentAttempt, gateway: PaymentGateway, instant: datetime, session: Session,
+) -> None:
+    merchant_id = uuid4().hex
+    gateway.validate_registration(_request(order, merchant_id, session))
+    attempt.state, attempt.activeSlot = PaymentState.closed, None
+    session.flush()  # Free the unique active slot before inserting its successor in this transaction.
+    session.add(PaymentAttempt(
+        orderId=order.id,
+        number=attempt.number + 1,
+        merchantOrderId=merchant_id,
+        expectedAmountKopecks=attempt.expectedAmountKopecks,
+        createdAt=instant.replace(microsecond=0),
+        startRequestId=str(uuid4()),
+        gatewayFingerprint=attempt.gatewayFingerprint,
+    ))
+    order.paymentState = PaymentState.registering
+    BackgroundJob.enqueue(JobKind.reconcile_payment, order.id, now=instant, db_sess=session)
+    Log.updated(attempt, None, changes=[("state", PaymentState.pending, PaymentState.closed), ("source", None, "payment_retry")],
+                now=instant, commit=False, db_sess=session)
+
+
 def _apply_observation(
     order_id: int,
     observation: PaymentObservation,
     gateway: PaymentGateway,
     now: datetime | None,
     *,
+    merchant_id: str,
+    lookup_started: datetime | None = None,
+    lookup_version: int | None = None,
+    replace_number: int = 0,
     confirmation: _ReviewConfirmation | None = None,
-) -> None:
+) -> _FormCheck | None:
     profile = _profile(gateway)
 
-    def apply(session: Session) -> None:
+    def apply(session: Session) -> _FormCheck | None:
         locked = _require_order(session, order_id=order_id)
         order = locked.order
         attempts = lock_payment_attempts(order, session)
-        if len(attempts) != 1:
+        attempt = next((item for item in attempts if item.merchantOrderId == merchant_id), None)
+        if attempt is None:
             return
-        attempt = attempts[0]
+        latest = attempts[-1]
         instant = _now(now)
+        matched = _matches_payment(order, attempt, observation)
+        if lookup_version is not None and attempt.observationVersion != lookup_version and matched and not (
+            observation.paid_amount_kopecks or observation.refunded_amount_kopecks or observation.disputed
+        ):
+            # A duplicate callback may advance the job again. Keep the latest poll cooldown,
+            # but never clear the outstanding check marker on an older registration.
+            if attempt is latest and (attempt.checkedAt is None or attempt.checkedAt < instant):
+                attempt.checkedAt = instant
+            return  # A newer callback or status supersedes this unpaid observation.
+        if attempt is not latest:
+            attempt.observationVersion += 1
+            if attempt.gatewayFingerprint != profile or not matched:
+                attempt.errorCode = "previous_payment_unverified"
+                attempt.checkedAt = None
+                return
+            if not (observation.paid_amount_kopecks or observation.refunded_amount_kopecks or observation.disputed):
+                if observation.state in (GatewayState.closed, GatewayState.declined):
+                    attempt.checkedAt, attempt.errorCode = instant, None
+                else:
+                    attempt.checkedAt, attempt.errorCode = None, "previous_payment_unverified"
+                return
+            _record_payment(order, attempt, observation, instant, session)
+            order.fulfillmentState = FulfillmentState.manual_review
+            _attention(order, latest, "previous_payment_conflict", instant, session)
+            return
         if attempt.gatewayFingerprint != profile:
             _attention(order, attempt, "payment_profile_changed", instant, session)
             return
-        if not _matches_payment(order, attempt, observation):
+        if not matched:
             _attention(order, attempt, "payment_observation_mismatch", instant, session)
             return
         facts = _record_payment(order, attempt, observation, instant, session)
+        if current_payment(attempts) is None:
+            # Preserve the latest financial verdict even while an earlier callback
+            # blocks fulfillment. Neither release nor replacement is allowed yet.
+            if attempt.paidAmountKopecks or attempt.disputed:
+                _apply_payment_state(locked, attempt, observation, facts, instant, session)
+            return
+        # A verified refusal ends the bank registration. The buyer keeps the reservation until its deadline.
+        if (
+            observation.state == GatewayState.declined and not facts.stale and observation.uncertainty_reason is None
+            and not attempt.paidAmountKopecks and not attempt.refundedAmountKopecks and not attempt.disputed
+        ):
+            if lookup_started is not None and lookup_started >= order.expiresAt and order.reservationState == ReservationState.held and (
+                order.paidAt is None and order.fulfillmentState != FulfillmentState.manual_review
+            ):
+                _release(order, attempt, locked.event, "bank_closed", instant, session)
+                return
+            if replace_number == attempt.number and _can_retry(order, attempt, instant):
+                _replace_declined(order, attempt, gateway, instant, session)
+                return
         if confirmation is not None and _can_confirm(order, attempt, observation, facts, confirmation):
             _confirm_payment(order, attempt, confirmation, instant, session)
             return
         _apply_payment_state(locked, attempt, observation, facts, instant, session)
+        return _FormCheck(attempt.merchantOrderId, attempt.observationVersion)
 
     for acknowledgement in range(2):
         try:
-            retry_sales_transaction(apply)
-            return
+            return retry_sales_transaction(apply)
         except IntegrityError as error:
             if not _bank_identity_conflict(error):
                 raise
-            _gateway_error(order_id, "payment_bank_identity_conflict", now)
+            _gateway_error(order_id, "payment_bank_identity_conflict", now, merchant_id=merchant_id)
             return
         except DBAPIError as error:
             if not _recoverable_acknowledgement(error) or acknowledgement:
@@ -942,8 +1097,13 @@ def _reconciliation_result(order_id: int) -> ReconcileResult:
         order = Order.get(order_id, db_sess=session)
         if order is None:
             return ReconcileResult(ReconcileStatus.not_found)
-        attempts = PaymentAttempt.query(db_sess=session).filter_by(orderId=order_id).order_by(PaymentAttempt.id).all()
-        attempt = attempts[0] if len(attempts) == 1 else None
+        attempts = PaymentAttempt.query(db_sess=session).filter_by(orderId=order_id).order_by(PaymentAttempt.number).all()
+        attempt = current_payment(attempts)
+        outstanding = next((item for item in attempts[:-1] if item.checkedAt is None), None)
+        if outstanding is not None and order.attentionCode != "previous_payment_conflict":
+            return ReconcileResult(
+                ReconcileStatus.pending, order.paymentState.value, order.reservationState.value, order.fulfillmentState.value, outstanding.errorCode,
+            )
         if (
             order.fulfillmentState == FulfillmentState.manual_review
             or order.paymentState == PaymentState.manual_review

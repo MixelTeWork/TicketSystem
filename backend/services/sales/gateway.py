@@ -13,6 +13,7 @@ PAYMENT_URL_MAX_LENGTH = 2048
 
 class GatewayState(str, Enum):
     pending = "pending"
+    declined = "declined"
     paid = "paid"
     closed = "closed"
     unknown = "unknown"
@@ -60,6 +61,7 @@ class RegistrationIntent:
     expires_at: datetime
     buyer_email: str = field(repr=False)
     items: tuple[BasketItem, ...] = field(repr=False)
+    order_ref: str
 
 
 @dataclass(frozen=True)
@@ -109,7 +111,7 @@ class PaymentGateway(Protocol):
     def register(self, intent: RegistrationIntent) -> Registration: ...
 
     def status(self, lookup: PaymentLookup) -> PaymentObservation:
-        """Closed means proven permanently unpayable; a local deadline is insufficient."""
+        """Declined ends this registration. Closed also ends the payment window for this order."""
         ...
 
     def can_resume_payment(self, order_status: int | None, action_code: int | None, payment_state: str | None) -> bool:

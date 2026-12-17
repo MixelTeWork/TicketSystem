@@ -62,7 +62,7 @@ class BankOrder:
     status_calls: int = 0
 
     def effective_state(self) -> str:
-        if self.state in {"pending", "declined"} and datetime.now(timezone.utc) >= self.expires_at:
+        if self.state == "pending" and datetime.now(timezone.utc) >= self.expires_at:
             return "expired"
         return self.state
 
@@ -556,7 +556,7 @@ class ProviderHandler(BaseHTTPRequestHandler):
                     self._json(404, {"error": "unknown_bank_order"})
                     return
                 state = order.effective_state()
-                buttons = "" if state not in {"pending", "declined"} else (
+                buttons = "" if state != "pending" else (
                     '<button name="action" value="pay">Оплатить тестовый заказ</button>'
                     '<button name="action" value="decline">Отклонить платёж</button>'
                     '<button name="action" value="cancel">Вернуться без оплаты</button>'
@@ -638,7 +638,7 @@ class ProviderHandler(BaseHTTPRequestHandler):
                     order = self.server.state.find_order(bank_id=self._bank_id())
                     if order is None or action not in {"pay", "decline", "cancel"}:
                         raise InvalidRequest("Invalid payment")
-                    if order.effective_state() not in {"pending", "declined"}:
+                    if order.effective_state() != "pending":
                         self._json(409, {"error": "payment_unavailable"})
                         return
                     if action != "cancel":

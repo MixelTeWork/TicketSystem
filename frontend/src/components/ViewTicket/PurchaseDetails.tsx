@@ -12,7 +12,7 @@ export default function PurchaseDetails({ ticketId }: { ticketId: number })
 		{displayError(purchase)}
 		{purchase.isError && <button type="button" className="button button_small" onClick={() => void purchase.refetch()}>Повторить загрузку покупки</button>}
 		{purchase.data && <dl>
-			<dt>Заказ</dt><dd>{purchase.data.orderRef}</dd>
+			<dt>Заказ</dt><dd>#{purchase.data.orderNumber}</dd>
 			<dt>Email покупателя</dt><dd>{purchase.data.buyerEmail}</dd>
 			<dt>Платёжный идентификатор</dt><dd>{purchase.data.bankOrderId}</dd>
 			<dt>Позиция в заказе</dt><dd>{purchase.data.bankPosition}</dd>

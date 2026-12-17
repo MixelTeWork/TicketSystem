@@ -191,11 +191,13 @@ test("log navigation uses prefetched adjacent pages without requesting negative 
 	const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(response([])));
 	vi.stubGlobal("fetch", fetchMock);
 	const { client, wrapper } = setup();
-	const { rerender } = renderHook(({ page }) => useLog(page), { wrapper, initialProps: { page: 0 } });
+	const { rerender } = renderHook(({ page }) => useLog(page, 3), { wrapper, initialProps: { page: 0 } });
 	await waitFor(() => expect(client.getQueryState(["log", 1])?.status).toBe("success"));
 	expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(expect.arrayContaining(["/api/debug/log?p=0", "/api/debug/log?p=1"]));
 	rerender({ page: 1 });
 	await waitFor(() => expect(client.getQueryState(["log", 2])?.status).toBe("success"));
+	rerender({ page: 2 });
+	expect(fetchMock.mock.calls.some(([url]) => url.endsWith("p=3"))).toBe(false);
 	expect(fetchMock.mock.calls.filter(([url]) => url == "/api/debug/log?p=1")).toHaveLength(1);
 	expect(fetchMock.mock.calls.some(([url]) => url.includes("p=-"))).toBe(false);
 });
@@ -205,7 +207,7 @@ test("clearing and refreshing the log reloads its adjacent page", async () =>
 	const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(response([])));
 	vi.stubGlobal("fetch", fetchMock);
 	const { client, wrapper } = setup();
-	const { result } = renderHook(() => ({ log: useLog(0), clear: useLogCacheClear() }), { wrapper });
+	const { result } = renderHook(() => ({ log: useLog(0, 2), clear: useLogCacheClear() }), { wrapper });
 	await waitFor(() => expect(client.getQueryState(["log", 1])?.status).toBe("success"));
 	await act(async () =>
 	{

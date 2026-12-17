@@ -13,8 +13,10 @@ const code: PromoCodeData = { id: 1, eventId: 7, code: "ЗИМА", kind: "percen
 function setup(rows: PromoCodeData[] = [], permissions = operations)
 {
 	let saved = rows;
-	const fetchMock = vi.fn().mockImplementation(async (_url: string, init: RequestInit) =>
+	const user = { id: 1, name: "Manager", login: "manager", roles: ["manager"], operations: permissions };
+	const fetchMock = vi.fn().mockImplementation(async (url: string, init: RequestInit) =>
 	{
+		if (url == "/api/user") return new Response(JSON.stringify(user));
 		if (init.method == "GET") return new Response(JSON.stringify(saved));
 		const data = JSON.parse(String(init.body)) as PromoCodeInput | PromoCodeUpdate;
 		const updated = { ...code, ...data, enabled: "enabled" in data ? data.enabled : true };
@@ -24,7 +26,7 @@ function setup(rows: PromoCodeData[] = [], permissions = operations)
 	vi.stubGlobal("fetch", fetchMock);
 	const client = createQueryClient({ queries: { retry: false } });
 	clients.push(client);
-	client.setQueryData(["user"], { auth: true, id: 1, name: "Manager", login: "manager", roles: ["manager"], operations: permissions });
+	client.setQueryData(["user"], { auth: true, ...user });
 	render(<QueryClientProvider client={client}><PromoCodes eventId={7} /></QueryClientProvider>);
 	return { client, fetchMock };
 }

@@ -16,7 +16,7 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"fixture-png-content" * 10
 
 
 def part(**changes) -> MailPartData:
-    return MailPartData("order-123", "buyer@example.org", "<delivery-123@example.org>", NOW, 1, 1, **changes)
+    return MailPartData("00000123", "buyer@example.org", "<delivery-123@example.org>", NOW, 1, 1, **changes)
 
 
 def attachments() -> tuple[PngAttachment, ...]:
@@ -44,9 +44,9 @@ def test_mime_is_reproducible_with_stable_headers_refund_instructions_and_every_
     message = BytesParser(policy=SMTP).parsebytes(raw)
     assert str(message["Message-ID"]) == part().message_id
     assert str(message["To"]) == "buyer@example.org" and str(message["Reply-To"]) == mail_config.support_email
-    assert "письмо 1 из 1" in str(message["Subject"])
+    assert str(message["Subject"]) == "Билеты к заказу #00000123"
     content = message.get_body(preferencelist=("plain",)).get_content()
-    assert all(text in content for text in ("order-123", "001-0001", "001-0002", "возврата", "support@example.org"))
+    assert all(text in content for text in ("Заказ #00000123.", "001-0001", "001-0002", "возврата", "support@example.org"))
     files = list(message.iter_attachments())
     assert [file.get_filename() for file in files] == ["Билет 1.png", "Билет 2.png"]
     assert [file.get_payload(decode=True) for file in files] == [PNG, PNG]
@@ -55,10 +55,18 @@ def test_mime_is_reproducible_with_stable_headers_refund_instructions_and_every_
 
 
 def test_additional_batch_and_local_numbering_are_explicit(mail_config: MailConfig):
-    value = replace(part(), batch_number=2, part_number=2, part_count=3)
+    value = replace(part(), repeated=True, part_number=2, part_count=3)
     message = BytesParser(policy=SMTP).parsebytes(build_ticket_message(value, attachments(), config=mail_config))
-    assert "Дополнительная отправка" in str(message["Subject"]) and "письмо 2 из 3" in str(message["Subject"])
-    assert "Дополнительная отправка" in message.get_body(preferencelist=("plain",)).get_content()
+    assert str(message["Subject"]) == "Билеты к заказу #00000123, письмо 2 из 3 (повторно)"
+    content = message.get_body(preferencelist=("plain",)).get_content()
+    assert "Заказ #00000123. Письмо 2 из 3. Отправляем билеты повторно." in content
+
+
+def test_continuation_is_distinct_from_a_resend(mail_config: MailConfig):
+    value = replace(part(), continuation=True, part_count=2)
+    message = BytesParser(policy=SMTP).parsebytes(build_ticket_message(value, attachments(), config=mail_config))
+    assert str(message["Subject"]) == "Билеты к заказу #00000123, письмо 1 из 2 (продолжение)"
+    assert "Оставшиеся билеты во вложениях" in message.get_body(preferencelist=("plain",)).get_content()
 
 
 def test_size_limit_applies_to_final_mime_bytes_not_just_png_sum(mail_config: MailConfig):
@@ -76,16 +84,16 @@ def test_single_ticket_filename_has_no_position(mail_config: MailConfig):
     assert next(BytesParser(policy=SMTP).parsebytes(raw).iter_attachments()).get_filename() == "Билет.png"
 
 
-@pytest.mark.parametrize("batch_number", [1, 2])
-def test_derived_single_png_budget_fits_long_valid_addresses_including_resend(batch_number: int):
+@pytest.mark.parametrize("repeated", [False, True])
+def test_derived_single_png_budget_fits_long_valid_addresses_including_resend(repeated: bool):
     domain = "b" * 63 + "." + "c" * 63 + "." + "d" * 61
     sender, support, buyer = (local * 64 + "@" + domain for local in ("s", "r", "a"))
     assert all(len(address) == 254 for address in (sender, support, buyer))
     config = MailConfig(sender, support, 2 * 1024 * 1024)
     png = b"\x89PNG\r\n\x1a\n" + b"\0" * (config.png_budget - 8)
     value = MailPartData(
-        "12345678-1234-4123-8123-123456789abc", buyer,
-        "<12345678123441238123123456789abc@tickets.invalid>", NOW, 1, 1, batch_number,
+        "2147483647", buyer,
+        "<12345678123441238123123456789abc@tickets.invalid>", NOW, 20, 20, repeated=repeated, continuation=True,
     )
     files = (PngAttachment(2_147_483_647, "023-031224-3-07-4321", png),)
 
@@ -95,11 +103,14 @@ def test_derived_single_png_budget_fits_long_valid_addresses_including_resend(ba
     message = BytesParser(policy=SMTP).parsebytes(raw)
     assert next(message.iter_attachments()).get_payload(decode=True) == png
     assert str(message["To"]) == buyer
+    suffix = " (повторно)" if repeated else ""
+    assert str(message["Subject"]) == f"Билеты к заказу #2147483647, письмо 20 из 20 (продолжение){suffix}"
 
 
 @pytest.mark.parametrize("changes", [
     {"recipient_email": "buyer@example.org\r\nBcc: hidden@example.org"}, {"message_id": "<x>\nprivate"},
-    {"part_number": True}, {"part_count": 0}, {"batch_number": 0}, {"order_ref": "x\ny"},
+    {"part_number": True}, {"part_count": 0}, {"repeated": 0}, {"order_number": "x\ny"},
+    {"order_number": "12345678-1234-4123-8123-123456789abc"},
 ])
 def test_invalid_part_never_builds_headers(mail_config: MailConfig, changes: dict):
     with pytest.raises(MailError) as error:

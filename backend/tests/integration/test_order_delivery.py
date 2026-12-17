@@ -189,6 +189,11 @@ def test_stable_plan_precedes_smtp_and_does_not_issue_tickets_again(db_session: 
     order = Order.get(case.context.order_id, db_sess=db_session)
     assert order.issuedAt == ISSUED_AT and order.deliveryState == DeliveryState.sent
     assert case.mail.recipients == [order.buyerEmail]
+    message = BytesParser(policy=SMTP).parsebytes(case.mail.messages[0])
+    number = order.get_status_data()["orderNumber"]
+    assert str(message["Subject"]) == f"Билеты к заказу #{number}"
+    body = message.get_body(preferencelist=("plain",)).get_content()
+    assert f"Заказ #{number}." in body and order.publicRef not in body
     assert len(renderer.calls) == len(identifiers) and _ticket_ids(db_session, case) == identifiers
     assert not list((case.config.spool.private_dir / "ticket-spool").glob("*.spool"))
 
@@ -235,7 +240,8 @@ def test_smaller_cart_limit_preserves_old_delivery_and_resend(twenty_ticket_case
     assert retry_order_delivery(case.context.order_id, resend_sent=True, now=case.instant)
     case.lease = _claim(case.context.order_id, now=case.instant)
     assert _complete(case).error_code is None
-    for batch in (case.mail.messages[:initial], case.mail.messages[initial:]):
+    for index, batch in enumerate((case.mail.messages[:initial], case.mail.messages[initial:])):
+        assert all(str(BytesParser(policy=SMTP).parsebytes(raw)["Subject"]).endswith("(повторно)") == bool(index) for raw in batch)
         assert sum(len(list(BytesParser(policy=SMTP).parsebytes(raw).iter_attachments())) for raw in batch) == 20
 
 
@@ -443,7 +449,27 @@ def test_growth_repacks_only_unsent_parts_and_preserves_history(db_session: Sess
     assert all(row.batchNumber == 2 for row in rows[1:]) and len(rows) > 2
     db_session.rollback()
     assert _complete(case).error_code is None
-    assert all("Дополнительная отправка" in str(BytesParser(policy=SMTP).parsebytes(raw)["Subject"]) for raw in case.mail.messages)
+    assert all("повторно" not in str(BytesParser(policy=SMTP).parsebytes(raw)["Subject"]) for raw in case.mail.messages)
+
+
+def test_repacking_unsent_tickets_after_partial_success_marks_continuation(db_session: Session, twenty_ticket_case: DeliveryCase):
+    case = twenty_ticket_case
+    case.config = replace(case.config, mail=replace(case.config.mail, max_message_bytes=10500))
+    for _ in range(len(case.context.item_ids) + 2):
+        assert not case.run().done
+        if case.mail.messages:
+            break
+    assert len(case.mail.messages) == 1
+    first = _rows(db_session, case)[0]
+    assert first.state == DeliveryPartState.sent
+    db_session.rollback()
+    # The next delivery no longer fits, but single attachments do.
+    case.config = replace(case.config, mail=replace(case.config.mail, max_message_bytes=5000))
+    assert _complete(case).error_code is None
+    messages = [BytesParser(policy=SMTP).parsebytes(raw) for raw in case.mail.messages]
+    assert len(messages) > 2 and "продолжение" not in messages[0]["Subject"]
+    assert all(str(message["Subject"]).endswith("(продолжение)") for message in messages[1:])
+    assert sum(len(list(message.iter_attachments())) for message in messages) == 20
 
 
 def test_partial_success_is_preserved_when_remaining_png_exceeds_mime_limit(
@@ -674,6 +700,7 @@ def test_job_retry_records_the_operator_through_delivery_delegation(db_session: 
     assert case.run().done
     _finish_job(case)
     job = BackgroundJob.query(db_sess=db_session).filter_by(kind=JobKind.deliver_order, referenceId=case.context.order_id).one()
+    assert not retry_job(job.id, operator="Alice", failed_generation=job.generation + 1)
     assert retry_job(job.id, operator="Alice")
     db_session.rollback()
     logs = Log.query(db_sess=db_session).filter_by(tableName=Order.__tablename__, recordId=case.context.order_id).all()

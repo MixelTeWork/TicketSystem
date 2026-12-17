@@ -216,7 +216,7 @@ def test_guest_secret_and_access_expiry_protect_status_and_replay(sales_context:
     intent = _intent(context, _cart(context))
     result = reserve_order(context.sale_key, intent, config=context.config, now=NOW)
     status = get_order_status(result["orderRef"], intent.accessToken, now=NOW)
-    assert set(status) == {"orderRef", "orderNumber", "expiresAt", "reservationState", "paymentState", "fulfillmentState",
+    assert set(status) == {"orderRef", "orderNumber", "expiresAt", "accessExpiresAt", "reservationState", "paymentState", "fulfillmentState",
                            "deliveryState", "total", "currency", "attentionCode"}
     for token in ("b" * 64, "bad", "", "A" * 64):
         with pytest.raises(PublicError) as error:
@@ -244,6 +244,7 @@ def test_changed_partial_discount_requires_confirmation_without_reserving(db_ses
     assert error.value.status == 409 and error.value.code == "quote_changed"
     new_quote = error.value.details["quote"]
     assert new_quote["discountedCount"] == 1 and new_quote["total"] == 340
+    assert new_quote["promoLimited"] is True
     assert [item["promoApplied"] for item in new_quote["items"]] == [False, True]
     assert Order.query(db_sess=db_session).count() == 1 and OrderItem.query(db_sess=db_session).count() == 1
     accepted = reserve_order(context.sale_key, replace(old_intent, quoteHash=new_quote["quoteHash"]), config=context.config, now=NOW)

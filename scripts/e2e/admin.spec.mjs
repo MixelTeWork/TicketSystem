@@ -18,12 +18,28 @@ test("E1 smoke: sign in, load real event data, sign out with an empty POST", asy
 {
 	const fixture = readFixture();
 	await login(page, fixture, "admin");
+	await expect(page.getByText("Тестовая среда", { exact: true })).toBeHidden();
+	const requests = monitors.get(page).requests;
+	const signedIn = requests.findIndex(request => request.method === "POST" && request.path === "/api/auth");
+	expect(signedIn).toBeGreaterThanOrEqual(0);
+	expect(requests.slice(signedIn).filter(request => request.path === "/api/user")).toHaveLength(0);
+	const beforeFocus = requests.length;
+	await page.evaluate(() =>
+	{
+		window.dispatchEvent(new Event("focus"));
+		document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+	});
 	await openEvent(page, fixture);
+	expect(requests.slice(beforeFocus).filter(request => ["/api/user", "/api/help/notices"].includes(request.path))).toHaveLength(0);
 	for (const type of fixture.types)
 		await expect(page.getByRole("cell", { name: `${type.name} Онлайн-продажа разрешена`, exact: true })).toBeVisible();
 	await page.getByRole("link", { name: "Список билетов", exact: true }).click();
 	await expect(page.getByRole("heading", { name: `Билеты · ${fixture.event.name}`, exact: true })).toBeVisible();
 	await expect(page.locator("thead th").filter({ hasText: /^Посетитель$/ })).toBeVisible();
+	const otherTab = await page.context().newPage();
+	await otherTab.goto(`${fixture.adminUrl}/profile`);
+	await expect(otherTab.getByRole("heading", { name: "Профиль", exact: true })).toBeVisible();
+	await page.bringToFront();
 	await page.locator("header details summary").click();
 	beginLogout(page);
 	const logout = apiResponse(page, "POST", "/api/logout");
@@ -32,6 +48,8 @@ test("E1 smoke: sign in, load real event data, sign out with an empty POST", asy
 	expect(response.status()).toBe(200);
 	expectEmptyRequest(response.request());
 	await expect(page.getByRole("heading", { name: "Вход в систему", exact: true })).toBeVisible();
+	await expect(otherTab.getByRole("heading", { name: "Вход в систему", exact: true })).toBeVisible();
+	await otherTab.close();
 	await page.goto(`${fixture.adminUrl}/events/${fixture.event.id}`);
 	await expect(page).toHaveURL(`${fixture.adminUrl}/auth`);
 	await expect(page.getByRole("heading", { name: "Вход в систему", exact: true })).toBeVisible();
@@ -42,6 +60,76 @@ test("E1 smoke: sign in, load real event data, sign out with an empty POST", asy
 	{
 		expect(request.hasBody, request.path).toBe(false);
 		expect(request.contentType, request.path).toBeNull();
+	}
+});
+
+test("E1: the same admin build identifies the test environment on sign-in and after navigation", async ({ page }) =>
+{
+	const fixture = readFixture();
+	await page.setExtraHTTPHeaders({ "X-E2E-Stage": "1" });
+	await login(page, fixture, "admin");
+	const badge = page.getByText("Тестовая среда", { exact: true });
+	await expect(badge).toBeVisible();
+	await openEvent(page, fixture);
+	await expect(badge).toBeVisible();
+	await page.goto(`${fixture.adminUrl}/profile`);
+	await expect(page.getByRole("heading", { name: "Профиль", exact: true })).toBeVisible();
+	for (const width of [1280, 320])
+	{
+		await page.setViewportSize({ width, height: 720 });
+		await expect(badge).toBeInViewport();
+		expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+	}
+	await page.emulateMedia({ media: "print" });
+	await expect(badge).toBeHidden();
+	await page.emulateMedia({ media: "screen" });
+	await page.locator("header details summary").click();
+	beginLogout(page);
+	await page.getByRole("button", { name: "Выйти", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Вход в систему", exact: true })).toBeVisible();
+	await page.reload();
+	await expect(page.getByRole("heading", { name: "Вход в систему", exact: true })).toBeVisible();
+	await expect(badge).toBeInViewport();
+	await page.setExtraHTTPHeaders({});
+	await page.reload();
+	await expect(page.getByRole("heading", { name: "Вход в систему", exact: true })).toBeVisible();
+	await expect(badge).toBeHidden();
+});
+
+test("E1: session refresh failure keeps the page in place on desktop and mobile", async ({ page }) =>
+{
+	const fixture = readFixture();
+	await login(page, fixture, "admin");
+	await page.goto(`${fixture.adminUrl}/profile`);
+	await expect(page.getByRole("heading", { name: "Профиль", exact: true })).toBeVisible();
+	const retry = page.getByRole("button", { name: "Проверить снова" });
+	const geometry = () => page.locator("main").evaluate(main =>
+	{
+		const { x, width } = main.getBoundingClientRect();
+		return { x, width, overflow: document.documentElement.scrollWidth > window.innerWidth };
+	});
+	for (const width of [1280, 360])
+	{
+		await page.setViewportSize({ width, height: 800 });
+		const before = await geometry();
+		expect(before.overflow).toBe(false);
+		await page.getByRole("link", { name: "Билетная система — на главную" }).click();
+		await expect(page.getByRole("heading", { name: "Мероприятия", exact: true })).toBeVisible();
+		// Navigation after a minute revalidates the session even when returning to the tab does not.
+		await page.clock.setFixedTime(new Date(await page.evaluate(() => Date.now() + 61_000)));
+		// TanStack Query makes a second attempt after a transient server error.
+		for (let attempt = 0; attempt < 2; attempt++)
+			monitors.get(page).expectHttpFailure({ origin: fixture.adminUrl, method: "GET", path: "/api/user", status: 503 });
+		await page.setExtraHTTPHeaders({ "X-E2E-Session-Outage": "1" });
+		await page.locator("header details summary").click();
+		await page.getByRole("link", { name: "Профиль", exact: true }).click();
+		await expect(page.getByRole("heading", { name: "Профиль", exact: true })).toBeVisible();
+		await expect(retry).toBeVisible();
+		expect(await geometry()).toEqual(before);
+		await page.setExtraHTTPHeaders({});
+		await retry.click();
+		await expect(retry).toBeHidden();
+		expect(await geometry()).toEqual(before);
 	}
 });
 
@@ -204,8 +292,10 @@ test("E1: upload and load a real TTF through multipart with the browser CSRF coo
 	expect(font.name).toBe(fontName);
 	expect(font.type).toBe("ttf");
 	await expect(popup).toBeHidden();
-	await expect(page.getByRole("row").filter({ hasText: fontName })).toBeVisible();
-	const family = `${font.id}_${font.name}`;
+	const row = page.getByRole("row").filter({ hasText: fontName });
+	await expect(row).toBeVisible();
+	const family = await row.getByRole("cell").nth(1).evaluate(cell => getComputedStyle(cell).fontFamily.replace(/^"|"$/g, ""));
+	expect(family).toBe(`font_${font.id}`);
 	await expect.poll(() => page.evaluate(expected => [...document.fonts].some(face =>
 		(face.family === expected || face.family === JSON.stringify(expected)) && face.status === "loaded"), family)).toBe(true);
 	const loadedFaces = await page.evaluate(async expected =>

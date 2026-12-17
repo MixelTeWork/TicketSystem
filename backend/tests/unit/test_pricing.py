@@ -38,6 +38,7 @@ def test_discount_is_capped_per_ticket_and_zero_savings_do_not_use_the_promo(pro
     assert [(item.discountAmount, item.finalPrice) for item in result.items] == [(0, 1), (1, 1)]
     assert result.total == 2
     assert result.discountedCount == 1
+    assert not result.promo_limited
     assert result.items[0].appliedPromo is None
     assert result.items[1].appliedPromo == promo
 
@@ -58,6 +59,7 @@ def test_partial_promo_uses_actual_savings_then_cart_order_and_preserves_output_
     assert [item.appliedPromo for item in result.items] == [FIXED, FIXED, None, None, None]
     assert result.discountedCount == 2
     assert result.total == 1352
+    assert result.promo_limited
 
 
 def test_partial_percent_promo_selects_greatest_savings_before_original_order():

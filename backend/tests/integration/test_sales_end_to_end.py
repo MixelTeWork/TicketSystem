@@ -296,11 +296,12 @@ def _assert_mail_history(case: SalesFlowCase, orders: tuple[GuestOrder, ...]) ->
             part = by_message[message_id]
             counts[message_id] += 1
             guest = by_order[part.orderId]
-            assert guest.reference in str(message["Subject"])
-            assert f"{part.partNumber} из {part.partCount}" in str(message["Subject"])
+            number = f"#{guest.order_id:08d}"
+            suffix = f", письмо {part.partNumber} из {part.partCount}" if part.partCount > 1 else ""
+            assert str(message["Subject"]) == f"Билеты к заказу {number}{suffix}"
             body = message.get_body(preferencelist=("plain",))
             assert body is not None and SUPPORT_EMAIL in body.get_content()
-            assert guest.reference in body.get_content()
+            assert number in body.get_content() and guest.reference not in body.get_content()
             attachments = list(message.iter_attachments())
             assert [attachment.get_filename() for attachment in attachments] == [
                 "Билет.png" if order_sizes[part.orderId] == 1 else f"Билет {ticket_positions[identifier]}.png"

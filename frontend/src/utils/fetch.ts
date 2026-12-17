@@ -16,6 +16,9 @@ async function fetchWithJson(method: "GET" | "POST" | "DELETE", input: RequestIn
 		body: bodyContent,
 		signal,
 	});
+	// The Timeweb wrapper identifies the environment even on the first anonymous 401.
+	if (input === "/api/user" && res.headers.get("X-TicketSystem-Stage") === "1")
+		document.documentElement.dataset.ticketStage = "1";
 	if (!res.ok) throw await responseError(res);
 	return res;
 }

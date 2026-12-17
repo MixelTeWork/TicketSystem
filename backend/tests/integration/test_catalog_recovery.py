@@ -134,7 +134,7 @@ def test_publication_and_recovery_need_only_one_database_connection(
 
 @pytest.mark.parametrize("setting,value", [
     ("enabled", False), ("seller_id", 999999), ("public_origin", "https://changed.example.test"),
-    ("max_tickets", 21), ("reservation_seconds", 1300), ("access_seconds", 90000),
+    ("max_tickets", 19), ("reservation_seconds", 1300), ("access_seconds", 90000),
 ])
 def test_config_meaning_gets_one_new_version(
     recovery_context: RecoveryContext, setting: str, value: object,

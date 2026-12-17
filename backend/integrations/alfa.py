@@ -35,6 +35,28 @@ from utils.dates import as_utc_naive
 
 _API_BASES = {"https://alfa.rbsuat.com/payment/rest", "https://payment.alfabank.ru/payment/rest"}
 _EXPIRED_PAYMENT_ACTION = -2007
+
+# Explanations for operators only. Settlement depends on the verified order and monetary facts.
+ACTION_DESCRIPTIONS = {
+    -2014: "Покупатель открыл форму и не завершил оплату",
+    -2013: "Исчерпаны попытки или оплата уже начата в другой вкладке",
+    -2009: "Покупатель не вернулся со страницы подтверждения банка",
+    _EXPIRED_PAYMENT_ACTION: "Время оплаты истекло",
+    -2006: "Не пройдена проверка 3-D Secure",
+    -2005: "Не прошла проверка подписи 3-D Secure",
+    -100: "Банк ожидает первую попытку оплаты",
+    -1: "Процессинг недоступен",
+    0: "Запрос обработан без ошибки",
+    5: "Банк отклонил карту без уточнения причины",
+    121: "Превышен лимит суммы операции по карте",
+    910: "Нет связи с банком, выпустившим карту",
+    999: "Отказ по результатам проверки на мошенничество",
+    1111: "Превышен лимит попыток по карте",
+    1115: "Превышен лимит неудачных оплат заказа",
+    2007: "Заказ уже оплачен",
+    4005: "Заказ отклонён продавцом",
+    71015: "Неверно указаны реквизиты карты",
+}
 _MAX_WIRE_AMOUNT = 999_999_999_999
 _MAX_RESPONSE_BYTES = 1024 * 1024
 
@@ -84,7 +106,10 @@ class AlfaConfig:
             raise ValueError("An Alfa r-API account is required")
         if not is_canonical_https_origin(self.public_origin):
             raise ValueError("Alfa return origin must be canonical HTTPS")
-        if any(_safe_url_origin(value) != self.public_origin for value in (self.return_url, self.fail_url)):
+        if any(
+            _safe_url_origin(value) != self.public_origin or "checkout" in parse_qs(urlsplit(value).query, keep_blank_values=True)
+            for value in (self.return_url, self.fail_url)
+        ):
             raise ValueError("Alfa return URLs must stay on the approved public origin")
         if (
             not isinstance(self.payment_origins, tuple)
@@ -261,8 +286,8 @@ class AlfaGateway:
                 "orderNumber": intent.merchant_order_id,
                 "amount": str(intent.amount_kopecks),
                 "currency": self.config.currency_code,
-                "returnUrl": self.config.return_url,
-                "failUrl": self.config.fail_url,
+                "returnUrl": _checkout_url(self.config.return_url, intent.order_ref),
+                "failUrl": _checkout_url(self.config.fail_url, intent.order_ref),
                 "expirationDate": expiration,
                 "taxSystem": str(receipt.tax_system),
                 "orderBundle": json.dumps(self._basket(intent), ensure_ascii=False, separators=(",", ":")),
@@ -333,10 +358,10 @@ class AlfaGateway:
         state = GatewayState.unknown
         if not chargeback and action == 0 and paid == amount and order_status in (2, 4) and payment_state in ("DEPOSITED", "REFUNDED"):
             state = GatewayState.paid
-        elif not chargeback and (order_status, action, payment_state, paid, refunded) == (6, _EXPIRED_PAYMENT_ACTION, "DECLINED", 0, 0):
-            # Alfa reports this terminal combination after the payment window expires.
+        elif not chargeback and (order_status, payment_state, paid, refunded) == (6, "DECLINED", 0, 0):
+            # A rejected attempt can outlive the payment window with its original action code.
             if _integer(payment.get("approvedAmount", 0)) == 0:
-                state = GatewayState.closed
+                state = GatewayState.closed if action == _EXPIRED_PAYMENT_ACTION else GatewayState.declined
         elif (
             not chargeback
             and paid == 0
@@ -372,6 +397,12 @@ class AlfaGateway:
             provider_action_code=action,
             provider_payment_state=payment_state,
         )
+
+
+def _checkout_url(url: str, order_ref: str) -> str:
+    # Public reference only. The bearer token stays in the buyer's browser.
+    separator = "&" if urlsplit(url).query else "" if url.endswith("?") else "?"
+    return url + separator + urlencode({"checkout": order_ref})
 
 
 def _safe_url_origin(value: object) -> str | None:

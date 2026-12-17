@@ -23,6 +23,23 @@ if TYPE_CHECKING:
     from data.sales.payment import PaymentAttempt
 
 
+def test_return_can_recover_a_bank_error_after_expiry(payment_case: PaymentCase):
+    from services.sales.payments import check_order_payment
+
+    case = payment_case
+    _start(case)
+    case.gateway.status_error = "bank_invalid_response"
+    status = check_order_payment(case.order_ref, case.access_token, gateway=case.gateway, now=NOW)
+    assert status["paymentState"] == "manual_review"
+    case.gateway.status_error = None
+    case.gateway.pay(case.gateway.register_calls[0].merchant_order_id)
+    expired = NOW + timedelta(minutes=21)
+    for _ in range(2):
+        status = check_order_payment(case.order_ref, case.access_token, gateway=case.gateway, now=expired)
+        assert status["paymentState"] == "paid" and "retryAttempt" not in status
+    assert len(case.gateway.register_calls) == 1 and len(case.gateway.status_calls) == 2
+
+
 @dataclass(frozen=True)
 class PaymentCase:
     context: SalesContext
@@ -379,15 +396,284 @@ def test_resume_requires_a_payable_bank_response(db_session: Session, payment_ca
     assert len(case.gateway.register_calls) == len(case.gateway.status_calls) == 1
 
 
-def test_previous_payment_check_never_dispatches_an_unstarted_order(payment_case: PaymentCase):
-    from services.sales.payments import check_previous_payment
+def _decline(case: PaymentCase, action: int = 71015) -> str:
+    _start(case)
+    merchant = case.gateway.register_calls[0].merchant_order_id
+    case.gateway.set_observation(merchant, replace(
+        case.gateway.observation(merchant), state=GatewayState.declined, provider_order_status=6,
+        provider_payment_state="DECLINED", provider_action_code=action,
+    ))
+    return merchant
+
+
+def _resume(case: PaymentCase, attempt: int = 0, seconds: int = 1):
+    from services.sales.payments import start_order_payment
+
+    return start_order_payment(
+        case.order_ref, case.access_token, case.request_id, gateway=case.gateway,
+        now=NOW + timedelta(seconds=seconds), resume=True, retry_attempt=attempt,
+    )
+
+
+@pytest.mark.parametrize("action", [-2014, 71015, -2013, 1115, 65432])
+def test_decline_releases_only_after_a_fresh_post_expiry_check(payment_case: PaymentCase, action: int):
+    from services.sales.payments import ReconcileStatus, reconcile_order_payment
+
+    case = payment_case
+    _decline(case, action)
+    for minutes, expected in [(19, ReconcileStatus.pending), (20, ReconcileStatus.closed), (21, ReconcileStatus.closed)]:
+        result = reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=minutes))
+        assert result.status == expected
+        assert result.reservation_state == ("held" if minutes < 20 else "released")
+    assert len(case.gateway.register_calls) == 1
+
+
+@pytest.mark.parametrize("action", [-2014, 71015, 4005])
+def test_retry_keeps_order_and_expires_at_and_issues_only_once(db_session: Session, payment_case: PaymentCase, action: int):
+    from services.sales.admin import find_orders, inspect_order
+    from services.sales.orders import issue_order
+    from services.sales.payments import ReconcileStatus, reconcile_order_payment
+
+    case = payment_case
+    merchant = _decline(case, action)
+    first = _resume(case)
+    assert first["paymentUrl"] is None and first["retryAttempt"] == 1
+    second = _resume(case, 1)
+    assert second["paymentUrl"] and second["expiresAt"] == first["expiresAt"]
+    assert len(case.gateway.register_calls) == 2
+    original, retry = case.gateway.register_calls
+    assert original == replace(retry, merchant_order_id=merchant)
+    assert original.merchant_order_id != retry.merchant_order_id
+    assert len(case.gateway.status_calls) == 2  # Offer and explicit confirmation.
+    assert all(call.merchant_order_id == merchant for call in case.gateway.status_calls)
+    assert not _resume(case, 1, 8)["paymentUrl"]
+    assert len(case.gateway.register_calls) == 2
+    case.gateway.pay(retry.merchant_order_id)
+    result = reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=2))
+    assert result.status == ReconcileStatus.paid
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=2)).issued
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=3)).issued
+    details = inspect_order(case.order_id)
+    assert details and len(details["tickets"]) == len(original.items)
+    assert [attempt["state"] for attempt in details["payments"]] == ["closed", "paid"]
+    assert find_orders(f"#{case.order_id:08d}")[0]["id"] == case.order_id
+
+
+def test_uncertain_decline_never_opens_another_form(payment_case: PaymentCase):
+    case = payment_case
+    _decline(case)
+    assert _resume(case)["retryAttempt"] == 1
+    case.gateway.status_error = "bank_unavailable"
+    assert _resume(case, 1)["paymentUrl"] is None
+    assert len(case.gateway.register_calls) == 1
+
+
+def test_original_form_reopens_before_customer_confirms_retry(payment_case: PaymentCase):
+    case = payment_case
+    merchant = _decline(case)
+    assert _resume(case)["retryAttempt"] == 1
+    case.gateway.set_observation(merchant, replace(
+        case.gateway.observation(merchant), state=GatewayState.pending, provider_order_status=0,
+        provider_payment_state="CREATED", provider_action_code=-100,
+    ))
+    assert _resume(case, 1)["paymentUrl"]
+    assert len(case.gateway.register_calls) == 1
+
+
+def test_payment_completed_while_user_was_confirming_retry(payment_case: PaymentCase):
+    case = payment_case
+    merchant = _decline(case)
+    assert _resume(case)["retryAttempt"] == 1
+    case.gateway.pay(merchant)
+    result = _resume(case, 1)
+    assert result["paymentState"] == "paid" and result["paymentUrl"] is None
+    assert len(case.gateway.register_calls) == 1
+
+
+def test_callback_during_retry_requires_another_fresh_check(payment_case: PaymentCase):
+    from services.sales.payments import signal_payment
+
+    case = payment_case
+    merchant = _decline(case)
+    assert _resume(case)["retryAttempt"] == 1
+    bank_id = case.gateway.observation(merchant).bank_order_id
+    case.gateway.before_status = lambda _: signal_payment(bank_id, now=NOW + timedelta(seconds=2))
+    assert _resume(case, 1, 2)["paymentUrl"] is None
+    assert len(case.gateway.register_calls) == 1
+
+
+def test_obsolete_retry_never_returns_a_previously_checked_form(payment_case: PaymentCase):
+    from services.sales.payments import reconcile_order_payment
+
+    case = payment_case
+    _decline(case)
+    assert _resume(case)["retryAttempt"] == 1 and _resume(case, 1)["paymentUrl"]
+    merchant = case.gateway.register_calls[-1].merchant_order_id
+    case.gateway.set_observation(merchant, replace(
+        case.gateway.observation(merchant), provider_order_status=0, provider_payment_state="CREATED", provider_action_code=-100,
+    ))
+    reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(seconds=3))
+    case.gateway.pay(merchant)
+    assert _resume(case, 1, 8)["paymentUrl"] is None
+    assert len(case.gateway.register_calls) == 2
+
+
+@pytest.mark.parametrize("interrupt", ["outage", "callback", "in_progress"])
+def test_previous_callback_needs_a_fresh_status_and_recovers(payment_case: PaymentCase, interrupt: str):
+    from services.sales.admin import find_orders, inspect_order
+    from services.sales.gateway import GatewayError
+    from services.sales.orders import IssueStatus, issue_order
+    from services.sales.payments import ReconcileStatus, reconcile_order_payment, signal_payment
+
+    case = payment_case
+    merchant = _decline(case)
+    assert _resume(case)["retryAttempt"] == 1 and _resume(case, 1)["paymentUrl"]
+    old = case.gateway.observation(merchant)
+    case.gateway.pay(case.gateway.register_calls[-1].merchant_order_id)
+    now = NOW + timedelta(minutes=3)
+    assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=now).status == ReconcileStatus.paid
+    assert signal_payment(old.bank_order_id, now=now)
+
+    def interrupt_status(lookup):
+        if lookup.merchant_order_id != merchant:
+            return
+        if interrupt == "callback":
+            assert signal_payment(old.bank_order_id, now=now)
+        elif interrupt == "in_progress":
+            case.gateway.set_observation(merchant, replace(old, state=GatewayState.pending))
+        else:
+            raise GatewayError("bank_unavailable")
+
+    case.gateway.before_status = interrupt_status
+    assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=now).status == ReconcileStatus.pending
+    assert issue_order(case.order_id, now=now).status == IssueStatus.not_ready
+    details = inspect_order(case.order_id)
+    assert details and "reconcile" in details["actions"] and "close-unpaid" not in details["actions"]
+    assert "закрытой попытке" in str(details["guidance"])
+    assert find_orders(case.order_ref, attention_only=True)
+    case.gateway.before_status = None
+    case.gateway.set_observation(merchant, old)
+    assert reconcile_order_payment(case.order_id, gateway=case.gateway, now=now).status == ReconcileStatus.paid
+    assert issue_order(case.order_id, now=now).issued
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_current_money_during_previous_outage_keeps_its_verdict(db_session: Session, payment_case: PaymentCase, confirmed: bool):
+    from services.sales.gateway import GatewayError
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment, signal_payment
+
+    case = payment_case
+    merchant = _decline(case)
+    assert _resume(case)["retryAttempt"] == 1 and _resume(case, 1)["paymentUrl"]
+    new = case.gateway.register_calls[-1].merchant_order_id
+    initial = case.gateway.observation(new)
+    case.gateway.pay(new)
+    if not confirmed:
+        case.gateway.set_observation(new, replace(case.gateway.observation(new), state=GatewayState.unknown))
+    assert signal_payment(case.gateway.observation(merchant).bank_order_id, now=NOW)
+
+    def interrupt_status(lookup):
+        if lookup.merchant_order_id == merchant:
+            raise GatewayError("bank_unavailable")
+
+    case.gateway.before_status = interrupt_status
+    now = NOW + timedelta(minutes=3)
+    reconcile_order_payment(case.order_id, gateway=case.gateway, now=now)
+    assert _order(db_session, case).paymentState.value == ("paid" if confirmed else "manual_review")
+    assert not issue_order(case.order_id, now=now).issued
+    case.gateway.before_status = None
+    case.gateway.set_observation(new, initial)
+    reconcile_order_payment(case.order_id, gateway=case.gateway, now=now)
+    assert issue_order(case.order_id, now=now).issued is confirmed
+
+
+def test_callback_during_resume_never_reuses_a_previously_verified_url(payment_case: PaymentCase):
+    from services.sales.payments import signal_payment
+
+    case = payment_case
+    merchant = _decline(case)
+    old = case.gateway.observation(merchant)
+    case.gateway.set_observation(merchant, replace(
+        old, state=GatewayState.pending, provider_order_status=0, provider_payment_state="CREATED", provider_action_code=-100,
+    ))
+    assert _resume(case)["paymentUrl"]
+    case.gateway.set_observation(merchant, old)
+    case.gateway.before_status = lambda _: signal_payment(old.bank_order_id, now=NOW)
+    result = _resume(case, seconds=8)
+    assert not result["paymentUrl"] and not result.get("retryAttempt")
+
+
+def test_invalid_paid_response_requires_review_even_during_previous_outage(payment_case: PaymentCase):
+    from services.sales.admin import inspect_order
+    from services.sales.gateway import GatewayError
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment, signal_payment
+
+    case = payment_case
+    merchant = _decline(case)
+    assert _resume(case)["retryAttempt"] == 1 and _resume(case, 1)["paymentUrl"]
+    case.gateway.pay(case.gateway.register_calls[-1].merchant_order_id)
+    now = NOW + timedelta(minutes=3)
+    reconcile_order_payment(case.order_id, gateway=case.gateway, now=now)
+    assert signal_payment(case.gateway.observation(merchant).bank_order_id, now=now)
+
+    def interrupt_status(lookup):
+        raise GatewayError("bank_unavailable" if lookup.merchant_order_id == merchant else "bank_invalid_response")
+
+    case.gateway.before_status = interrupt_status
+    reconcile_order_payment(case.order_id, gateway=case.gateway, now=now)
+    details = inspect_order(case.order_id)
+    assert details and details["attentionCode"] == "bank_invalid_response"
+    case.gateway.before_status = None
+    reconcile_order_payment(case.order_id, gateway=case.gateway, now=now)
+    assert not issue_order(case.order_id, now=now).issued
+
+
+def test_late_money_on_previous_registration_blocks_fulfillment(payment_case: PaymentCase):
+    from services.sales.admin import inspect_order
+    from services.sales.orders import issue_order
+    from services.sales.payments import ReconcileStatus, reconcile_order_payment, signal_payment
+
+    case = payment_case
+    merchant = _decline(case)
+    assert _resume(case)["retryAttempt"] == 1 and _resume(case, 1)["paymentUrl"]
+    case.gateway.pay(merchant)
+    case.gateway.pay(case.gateway.register_calls[-1].merchant_order_id)
+    assert signal_payment(case.gateway.observation(merchant).bank_order_id, now=NOW)
+    result = reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=3))
+    assert result.status == ReconcileStatus.manual_review and result.reason == "previous_payment_conflict"
+    assert not issue_order(case.order_id, now=NOW + timedelta(minutes=4)).issued
+    details = inspect_order(case.order_id)
+    assert details and [item["paidKopecks"] for item in details["payments"]] == [case.total_kopecks] * 2
+    assert details["actions"] == ["reconcile"]
+    case.gateway.pay(merchant, refunded_kopecks=case.total_kopecks)
+    reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=5))
+    details = inspect_order(case.order_id)
+    assert details and details["payments"][0]["refundedKopecks"] == case.total_kopecks
+
+
+def test_return_checks_decline_without_dispatching_or_blocking_retry(payment_case: PaymentCase):
+    from services.sales.payments import check_order_payment
+
+    case = payment_case
+    _decline(case)
+    assert case.gateway.register_calls[0].order_ref == case.order_ref
+    status = check_order_payment(case.order_ref, case.access_token, gateway=case.gateway, now=NOW)
+    assert status["retryAttempt"] == 1 and status["reservationState"] == "held"
+    assert len(case.gateway.register_calls) == len(case.gateway.status_calls) == 1
+    assert _resume(case, attempt=1)["paymentUrl"] is not None
+
+
+def test_payment_check_never_dispatches_an_unstarted_order(payment_case: PaymentCase):
+    from services.sales.payments import check_order_payment
 
     case = payment_case
     expired = NOW + timedelta(minutes=21)
     wrong_token = ("b" if case.access_token[0] != "b" else "c") + case.access_token[1:]
     with pytest.raises(PublicError, match="Заказ не найден"):
-        check_previous_payment(case.order_ref, wrong_token, gateway=case.gateway, now=expired)
-    status = check_previous_payment(case.order_ref, case.access_token, gateway=case.gateway, now=expired)
+        check_order_payment(case.order_ref, wrong_token, gateway=case.gateway, now=expired)
+    status = check_order_payment(case.order_ref, case.access_token, gateway=case.gateway, now=expired)
     assert status["paymentState"] == "not_started"
     assert case.gateway.register_calls == case.gateway.status_calls == []
 

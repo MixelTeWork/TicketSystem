@@ -52,8 +52,7 @@ function useHelpQuery<T>(name: string, url: string, enabled = true)
 		queryKey: ["help", version, name],
 		queryFn: ({ signal }) => fetchJsonGet<T>(url, signal),
 		enabled: enabled && user.data?.auth === true,
-		staleTime: 0,
-		refetchOnWindowFocus: false,
+		...(name == "notices" ? { refetchOnWindowFocus: false } : { staleTime: 0 }),
 	});
 	// A failed access recheck must not leave previously authorized text visible.
 	return { ...query, data: query.isSuccess && !query.isFetching ? query.data : undefined };

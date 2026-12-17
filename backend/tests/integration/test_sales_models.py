@@ -64,6 +64,98 @@ def sales_catalog(db_session: Session, admin: User, user_factory: Callable[..., 
     return SalesCatalog(event, variant, seller)
 
 
+def test_sales_management_uses_existing_event_and_keeps_keys_stable(app, sales_catalog: SalesCatalog):
+    from bafser import PublicError
+    from services.sales.admin import configure_sale, list_sales
+
+    event_id = sales_catalog.event.id
+    seller_id = sales_catalog.seller.id
+    with app.app_context():
+        with pytest.raises(PublicError):
+            configure_sale(event_id, seller_id, "close")
+        assert not list_sales()
+        sale = configure_sale(event_id, seller_id, "configure")
+        assert not sale["enabled"]
+        assert configure_sale(event_id, seller_id, "open") == {**sale, "enabled": True}
+        assert configure_sale(event_id, seller_id, "configure") == {**sale, "enabled": True}
+        assert len(list_sales()) == 1
+        assert configure_sale(event_id, seller_id, "close") == sale
+
+
+def test_manage_connects_opens_and_pauses_a_sale_in_one_session(app, sales_catalog: SalesCatalog, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from scripts import sales_console
+    from services.sales.admin import list_sales
+    from services.sales.config import SalesConfig
+
+    event_id = sales_catalog.event.id
+    seller_id = sales_catalog.seller.id
+    monkeypatch.setitem(app.config, "SALES_CONFIG", SalesConfig(seller_id=seller_id))
+    monkeypatch.setattr(sales_console.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(sales_console, "run_worker", lambda: SimpleNamespace(busy=True))
+    answers = iter(("П", "нет", f"#{event_id}", "1", "нет", "1", "да", "О", "1", "да", "+", "да", "1", "да", "", "", ""))
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or next(answers))
+    with app.app_context():
+        assert sales_console.manage_order(None, stage=True) == 0
+        sale, = list_sales()
+    assert sale["sellerId"] == seller_id and sale["eventId"] == event_id and not sale["enabled"]
+    text = capsys.readouterr().out
+    assert "Введите номер мероприятия" in text and "Действие отменено" in text
+    assert "Financial models" in text and "Seller" in text and f"saleKey = {sale['saleKey']}" in text
+    assert "переключатель включён" in text and "TICKETSYSTEM_SALES_ENABLED=1" in text
+    for label in ("Подключить продажу", "Открыть продажу", "Приостановить продажу"):
+        assert any(
+            "[ТЕСТ]" in prompt and label in prompt and f"#{event_id}" in prompt and f"организатор #{seller_id}" in prompt
+            for prompt in prompts
+        )
+
+
+def test_sale_confirmation_rejects_changes_and_allows_shutdown_for_other_config(app, sales_catalog: SalesCatalog, monkeypatch):
+    from bafser import PublicError
+    from scripts.sales_console import _sale_action
+    from services.sales.admin import configure_sale, list_sales
+    from services.sales.config import SalesConfig
+
+    event_id = sales_catalog.event.id
+    seller_id = sales_catalog.seller.id
+    missing = SalesConfig()
+    with app.app_context():
+        monkeypatch.setitem(app.config, "SALES_CONFIG", missing)
+        event, = list_sales(include_unconfigured=True)
+        assert _sale_action(event, missing) is None
+        configure_sale(event_id, seller_id, "open")
+        previous, = list_sales()
+        assert _sale_action(previous, missing) == ("close", "Приостановить продажу")
+        configure_sale(event_id, seller_id, "close", expected=previous)
+        closed, = list_sales()
+        assert _sale_action(closed, SalesConfig(seller_id=seller_id + 1)) is None
+        with pytest.raises(PublicError, match="изменились"):
+            configure_sale(event_id, seller_id, "close", expected=previous)
+        assert not list_sales()[0]["enabled"]
+
+
+def test_sale_can_be_stopped_after_seller_or_event_is_archived(app, db_session: Session, sales_catalog: SalesCatalog):
+    from bafser import PublicError
+    from services.sales.admin import configure_sale, list_sellers
+
+    event_id = sales_catalog.event.id
+    seller_id = sales_catalog.seller.id
+    with app.app_context():
+        assert (seller_id, "Seller") in list_sellers()
+        sale = configure_sale(event_id, seller_id, "open")
+        assert sale["enabled"]
+        sales_catalog.seller.deleted = True
+        db_session.commit()
+        assert (seller_id, "Seller") not in list_sellers()
+        with pytest.raises(PublicError):
+            configure_sale(event_id, seller_id, "open")
+        sales_catalog.event.deleted = True
+        db_session.commit()
+        assert configure_sale(event_id, seller_id, "close") == {**sale, "enabled": False}
+
+
 @pytest.fixture
 def sale(db_session: Session, admin: User, sales_catalog: SalesCatalog) -> Sale:
     from data.event import Event

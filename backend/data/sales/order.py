@@ -34,6 +34,10 @@ if TYPE_CHECKING:
     from services.sales.pricing import DiscountTerms, PricingResult
 
 
+def format_order_number(order_id: int) -> str:
+    return f"{order_id:08d}"
+
+
 class Order(SqlAlchemyBase, IdMixin):
     """A committed guest intent with immutable money/access and separate process states."""
 
@@ -126,8 +130,9 @@ class Order(SqlAlchemyBase, IdMixin):
     def get_status_data(self) -> OrderStatusData:
         return {
             "orderRef": self.publicRef,
-            "orderNumber": str(self.id).zfill(8),
+            "orderNumber": format_order_number(self.id),
             "expiresAt": self.expiresAt.isoformat(timespec="seconds") + "Z",
+            "accessExpiresAt": self.accessExpiresAt.isoformat(timespec="seconds") + "Z",
             "reservationState": self.reservationState.value,
             "paymentState": self.paymentState.value,
             "fulfillmentState": self.fulfillmentState.value,

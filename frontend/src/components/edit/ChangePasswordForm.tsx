@@ -4,14 +4,14 @@ import { Form, FormField } from "../Form";
 import Popup, { type PopupProps } from "../Popup";
 import Spinner from "../Spinner";
 import displayError from "../../utils/displayError";
-import { useMutationChangePassword } from "../../api/user";
+import { useMutationChangePassword } from "../../api/auth";
 
 export default function ChangePasswordForm({ open, close }: PopupProps)
 {
 	const error = useStateObj("");
 	const passwordRef = useRef<HTMLInputElement>(null);
 	const password2Ref = useRef<HTMLInputElement>(null);
-	const mutation = useMutationChangePassword(close);
+	const mutation = useMutationChangePassword();
 
 	useEffect(() =>
 	{

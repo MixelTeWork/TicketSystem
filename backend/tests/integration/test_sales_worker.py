@@ -250,6 +250,34 @@ def test_callback_and_payment_replay_cannot_bypass_per_order_poll_cooldown(
     assert len(case.payment.gateway.status_calls) == 5
 
 
+def test_callback_during_late_poll_interrupts_hourly_backoff(db_session: Session, worker_case: WorkerCase):
+    from services.sales.payments import signal_payment
+
+    case = worker_case
+    _start(case.payment)
+    bank_id = _attempt(db_session, case.payment).bankOrderId
+    db_session.rollback()
+    case.instant = NOW + timedelta(hours=1)
+    case.payment.gateway.before_status = lambda _: signal_payment(bank_id, now=case.instant)
+    case.run(max_jobs=20)
+    assert len(case.payment.gateway.status_calls) == 1
+    assert _job(db_session, case).runAfter == case.instant + timedelta(seconds=30)
+    db_session.rollback()
+    case.payment.gateway.before_status = None
+    case.instant += timedelta(seconds=1)
+    assert signal_payment(bank_id, now=case.instant)
+    case.run()
+    assert len(case.payment.gateway.status_calls) == 1
+    assert _job(db_session, case).runAfter == case.instant + timedelta(seconds=29)
+    db_session.rollback()
+    case.instant += timedelta(seconds=29)
+    case.run()
+    assert len(case.payment.gateway.status_calls) == 2
+    assert _job(db_session, case).runAfter == case.instant + timedelta(hours=1)
+    details = admin.inspect_order(case.payment.order_id)
+    assert details and "40 мин назад" in str(details["guidance"])
+
+
 def test_bank_errors_exhaust_the_failure_budget_even_when_retry_interval_is_shorter_than_poll_cooldown(
     db_session: Session, worker_case: WorkerCase,
 ):
@@ -542,7 +570,10 @@ def test_explicit_cli_retry_requeues_work_without_changing_payment_facts(
     monkeypatch.setitem(sys.modules, "main", runtime)
     capsys.readouterr()
 
+    assert admin.list_jobs(job_id=job_id)[0]["generation"] == generation
+    assert not admin.retry_job(job_id, failed_generation=generation + 1)
     assert main(["retry", str(job_id)]) == 0
+    assert not admin.retry_job(job_id, failed_generation=generation)
     assert json.loads(capsys.readouterr().out) == {"queued": True}
     assert _financial_state(db_session, case.payment) == before
     queued = _job(db_session, case)

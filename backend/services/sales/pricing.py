@@ -42,6 +42,14 @@ class PricingResult:
     discountedCount: int
     quoteHash: str
 
+    @property
+    def promo_limited(self) -> bool:
+        """A partial discount can also result from rounding or the one-ruble minimum."""
+        if not 0 < self.discountedCount < len(self.items):
+            return False
+        promo = next(item.appliedPromo for item in self.items if item.appliedPromo is not None)
+        return any(item.appliedPromo is None and _discount_amount(item.basePrice, promo) > 0 for item in self.items)
+
 
 def summarize_prices(items: tuple[PricedItem, ...]) -> PricingResult:
     """Summarize trusted priced positions, including immutable accepted order snapshots."""

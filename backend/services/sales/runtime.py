@@ -93,7 +93,7 @@ def build_sales_runtime(sales: SalesConfig, env: Mapping[str, str]) -> SalesRunt
             mail=MailConfig(
                 sender_email=env.get(_PREFIX + "MAIL_SENDER_EMAIL", username),
                 support_email=_required(env, "MAIL_SUPPORT_EMAIL"),
-                max_message_bytes=_integer(env, "MAIL_MAX_MESSAGE_BYTES"),
+                max_message_bytes=_integer(env, "MAIL_MAX_MESSAGE_BYTES", default=20_000_000),
             ),
         )
     return SalesRuntime(gateway, mail_transport, delivery)

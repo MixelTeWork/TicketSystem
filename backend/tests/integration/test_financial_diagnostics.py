@@ -155,8 +155,13 @@ def test_console_search_and_history_show_linked_facts_without_guest_secrets(db_s
     attempt = _attempt(db_session, case)
     assert {row["id"] for row in find_orders(attempt.bankOrderId)} == {case.order_id}
     assert {row["id"] for row in find_orders(merchant_id)} == {case.order_id}
+    assert {row["id"] for row in find_orders(group="paid")} == {case.order_id}
+    assert {row["id"] for row in find_orders(group="undelivered")} == {case.order_id}
+    assert not find_orders(group="held")
+    assert not find_orders(group="paid", offset=1)
     report = inspect_order(case.order_id, history=True)
     assert report is not None and report["buyerEmail"] == "buyer@example.test"
+    assert report["eventName"] == find_orders()[0]["eventName"]
     assert len(report["items"]) == len(report["tickets"]) == 3
     assert report["payments"][0]["paidKopecks"] == case.total_kopecks
     assert "history" in report and report["jobs"]

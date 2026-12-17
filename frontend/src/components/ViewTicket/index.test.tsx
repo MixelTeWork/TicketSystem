@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Ticket } from "../../api/tickets";
@@ -83,7 +83,7 @@ test("keeps the designed viewer and switches away from a previous plain ticket",
 
 test.each([false, true])("shows protected purchase details outside the PNG for a designed ticket: %s", async designed =>
 {
-	const details = { orderRef: "ORDER-1", buyerEmail: "buyer@example.org", bankOrderId: "BANK-SECRET", bankPosition: 2, basePrice: 1000, discountAmount: 200, finalPrice: 800, promoCode: "ONLINE-SALE" };
+	const details = { orderNumber: "00000017", buyerEmail: "buyer@example.org", bankOrderId: "BANK-SECRET", bankPosition: 2, basePrice: 1000, discountAmount: 200, finalPrice: 800, promoCode: "ONLINE-SALE" };
 	const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(details)));
 	vi.stubGlobal("fetch", fetchMock);
 	const { client, view, form } = setup(null);
@@ -95,6 +95,7 @@ test.each([false, true])("shows protected purchase details outside the PNG for a
 	view.rerender(form({ ...ticket, onlinePurchase: true }));
 	expect(await screen.findByText(details.buyerEmail)).toBeTruthy();
 	expect(screen.getByText(details.bankOrderId)).toBeTruthy();
+	expect(screen.getByText("#00000017")).toBeTruthy();
 	expect(screen.getByText("Куплен со скидкой")).toBeTruthy();
 	expect(screen.getByText("200 ₽ от 1000 ₽")).toBeTruthy();
 	expect(fetchMock).toHaveBeenCalledWith(`/api/tickets/${ticket.id}/purchase`, expect.objectContaining({ method: "GET" }));
@@ -112,6 +113,22 @@ test.each([false, true])("shows protected purchase details outside the PNG for a
 	await waitFor(() => expect(screen.queryByText(details.buyerEmail)).toBeNull());
 });
 
+test("returning to the tab rechecks purchase access even when the user's role did not change", async () =>
+{
+	const fetchMock = vi.fn()
+		.mockResolvedValueOnce(new Response(JSON.stringify({ buyerEmail: "buyer@example.org", orderNumber: "00000017", finalPrice: 100 })))
+		.mockResolvedValueOnce(new Response(JSON.stringify({ msg: "Доступ запрещён" }), { status: 403 }));
+	vi.stubGlobal("fetch", fetchMock);
+	const { client, view, form } = setup(null);
+	client.setQueryData(["user"], { auth: true, id: 1, roles: ["manager"], operations: ["page_events"] });
+	view.rerender(form({ ...ticket, onlinePurchase: true }));
+	expect(await screen.findByText("buyer@example.org")).toBeTruthy();
+	await act(async () => { focusManager.setFocused(false); focusManager.setFocused(true); });
+	await waitFor(() => expect(screen.queryByText("buyer@example.org")).toBeNull());
+	expect(fetchMock).toHaveBeenCalledTimes(2);
+	focusManager.setFocused(undefined);
+});
+
 test("purchase failure keeps the ticket and its QR usable", async () =>
 {
 	vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ msg: "Сведения о покупке недоступны", code: "purchase_data_unavailable" }), { status: 409 })));
@@ -125,7 +142,7 @@ test("purchase failure keeps the ticket and its QR usable", async () =>
 
 test("a historical promo string alone does not mark an online ticket as discounted", async () =>
 {
-	const details = { orderRef: "ORDER-1", buyerEmail: "buyer@example.org", bankOrderId: "BANK-1", bankPosition: 1, basePrice: 1000, discountAmount: 0, finalPrice: 1000, promoCode: null };
+	const details = { orderNumber: "00000017", buyerEmail: "buyer@example.org", bankOrderId: "BANK-1", bankPosition: 1, basePrice: 1000, discountAmount: 0, finalPrice: 1000, promoCode: null };
 	vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify(details))));
 	const { client, view, form } = setup(null);
 	await act(async () => { client.setQueryData(["user"], { auth: true, operations: ["page_events"] }); });

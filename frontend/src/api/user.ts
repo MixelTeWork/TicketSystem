@@ -37,6 +37,7 @@ export default function useUser()
 {
 	return useQuery({
 		queryKey: queryKey(),
+		refetchOnWindowFocus: false,
 		queryFn: async ({ signal }) =>
 		{
 			const user = await fetchJsonGet<UserData>(url, signal);
@@ -46,8 +47,6 @@ export default function useUser()
 }
 
 export const useUsers = stdQuery<UserFull[]>(queryKeyList(), "/api/users");
-interface ChangePasswordData { password: string; }
-export const useMutationChangePassword = stdMutationNoRes<ChangePasswordData>(`${url}/change_password`);
 interface ChangeNameData { name: string; }
 export const useMutationChangeName = stdMutationNoRes<ChangeNameData>(`${url}/change_name`, (client, data) =>
 {

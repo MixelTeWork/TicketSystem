@@ -46,8 +46,8 @@ export default function EventStatistics({ event, rows, types, canEdit, edit, cla
 		return <tr key={id} className={deleted ? "muted" : ""}><td>{row?.name ?? type?.name}{deleted && " (удалён)"}
 			{!deleted && type?.onlineSaleEnabled && <span className={styles.onlineSale} role="img" aria-label="Онлайн-продажа разрешена" title="Онлайн-продажа разрешена"><Icon icon="check" /></span>}
 		</td><td className={styles.money}>{price == null ? "—" : `${price.toLocaleString("ru")} ₽`}</td>
-		<td className={styles.metric}>{deleted || row?.quantity === undefined ? "—" : row.quantity === null ? "Без лимита" :
-			`${row.remaining?.toLocaleString("ru") ?? "—"} / ${row.quantity.toLocaleString("ru")}`}</td>
+		<td className={styles.metric}>{deleted || row?.quantity === undefined ? "—" : row.quantity === null ? <span title="Без лимита" aria-label="Без лимита">∞</span> :
+			`${row.remaining?.toLocaleString("ru") ?? "—"}/${row.quantity.toLocaleString("ru")}`}</td>
 		<td><Statistic value={row?.count ?? 0} total={sum.count} /></td>
 		{multi ? days.map(day =>
 		{
@@ -60,7 +60,7 @@ export default function EventStatistics({ event, rows, types, canEdit, edit, cla
 		<td><Statistic value={row?.merchIssued ?? 0} total={row?.count ?? 0} /></td>{sum.auth > 0 && <td><Statistic value={row?.authOnPltf ?? 0} total={row?.count ?? 0} /></td>}{canEdit && <td>{!deleted && type && <button className="row-action" onClick={() => edit(id)}>{type.pattern ? "Изменить" : "Создать"}</button>}</td>}
 		</tr>;
 	};
-	return <DataTable className={classNames(styles.table, className)}><thead><tr><th>Вид</th><th>Цена</th><th>Осталось / лимит</th><th>Выдано</th>{multi ? days.map(day => <th key={day.id} title={calendarDate(day.date, true)}>Вход <span className={styles.day}>{calendarDayLabel(day.date)}</span></th>) : <th>Вход</th>}<th>Мерч</th>{sum.auth > 0 && <th>В игре</th>}{canEdit && <th>Макет</th>}</tr></thead>
+	return <DataTable className={classNames(styles.table, className)}><thead><tr><th>Вид</th><th>Цена</th><th title="Осталось / лимит" aria-label="Осталось / лимит">Ост.</th><th>Выдано</th>{multi ? days.map(day => <th key={day.id} title={calendarDate(day.date, true)}>Вход <span className={styles.day}>{calendarDayLabel(day.date)}</span></th>) : <th>Вход</th>}<th>Мерч</th>{sum.auth > 0 && <th>В игре</th>}{canEdit && <th>Макет</th>}</tr></thead>
 		{multi ? [...groups].map(([id, group]) => <tbody key={id}>{group.name !== undefined && <tr className={styles.category}><th colSpan={columns} scope="rowgroup">{group.name}{group.deleted && " (удалена)"}</th></tr>}{group.ids.map(renderVariant)}</tbody>) : <tbody>{ids.map(renderVariant)}</tbody>}
 		{!ids.length && <tbody><tr><td colSpan={columns}><EmptyState>Виды билетов ещё не добавлены. {canEdit ? "Откройте редактор видов билетов, чтобы добавить первый вид." : "После добавления видов здесь появится статистика."}</EmptyState></td></tr></tbody>}
 		<tfoot><tr className={totalClassName}><td><strong>Всего</strong></td><td /><td /><td><Statistic value={sum.count} total={sum.count} /></td>{multi ? days.map(day => <td key={day.id}><Statistic value={rows.reduce((total, row) => total + (row.byDay.find(item => item.eventDayId == day.id)?.checkedIn ?? 0), 0)} total={rows.reduce((total, row) => total + (row.byDay.find(item => item.eventDayId == day.id)?.eligible ?? 0), 0)} /></td>) : <td><Statistic value={sum.scanned} total={sum.count} /></td>}<td><Statistic value={sum.merch} total={sum.count} /></td>{sum.auth > 0 && <td><Statistic value={sum.auth} total={sum.count} /></td>}{canEdit && <td />}</tr></tfoot>

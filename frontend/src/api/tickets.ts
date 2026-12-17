@@ -72,7 +72,7 @@ export function useTicketPurchase(ticketId: ItemId)
 		staleTime: 0,
 		gcTime: 0,
 	});
-	// Recheck access before showing cached purchase details, including after a focus change.
+	// Event access may change without a role change. Hide buyer details until each check succeeds.
 	return { ...query, data: enabled && query.isSuccess && !query.isFetching ? query.data : undefined };
 }
 
@@ -191,7 +191,7 @@ export interface TicketStats
 
 export interface TicketPurchaseData
 {
-	orderRef: string;
+	orderNumber: string;
 	buyerEmail: string;
 	bankOrderId: string;
 	bankPosition: number;

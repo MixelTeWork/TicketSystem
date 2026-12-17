@@ -1,4 +1,4 @@
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
@@ -232,15 +232,24 @@ test.each(["503", "invalid JSON"])("%s - failed background session refresh prese
 	fireEvent.click(screen.getByRole("button", { name: "Изменить" }));
 	fireEvent.change(screen.getByRole("textbox"), { target: { value: "Черновик" } });
 	status = 503;
-	fireEvent.focus(window);
+	await act(() => client.refetchQueries({ queryKey: ["user"] }));
 	const retry = await screen.findByRole("button", { name: "Проверить снова" });
 	expect(screen.getByDisplayValue("Черновик")).toBeTruthy();
 	status = 200;
+	vi.mocked(fetch).mockClear();
+	await act(async () =>
+	{
+		fireEvent.focus(window);
+		focusManager.setFocused(false);
+		focusManager.setFocused(true);
+		focusManager.setFocused(undefined);
+	});
+	expect(fetch).not.toHaveBeenCalledWith("/api/user", expect.anything());
 	fireEvent.click(retry);
 	await waitFor(() => expect(screen.queryByText("Проверить снова")).toBeNull());
 	expect(screen.getByDisplayValue("Черновик")).toBeTruthy();
 	status = 401;
-	fireEvent.focus(window);
+	await act(() => client.refetchQueries({ queryKey: ["user"] }));
 	expect(await screen.findByRole("button", { name: "Войти" })).toBeTruthy();
 	expect(screen.queryByDisplayValue("Черновик")).toBeNull();
 });

@@ -527,7 +527,8 @@ def test_purchase_details_use_historical_payment_after_refund(
     assert response.status_code == 200
     assert response.cache_control.private and response.cache_control.no_store
     assert response.get_json() == {
-        "orderRef": "adfd5d32-3801-4f00-9093-975acdc11340", "buyerEmail": "buyer@example.test",
+        "buyerEmail": "buyer@example.test",
+        "orderNumber": f"{paid_attempt.orderId:08d}",
         "bankOrderId": "bank-private-order", "bankPosition": 1, "basePrice": 100,
         "discountAmount": 0, "finalPrice": 100, "promoCode": None,
     }

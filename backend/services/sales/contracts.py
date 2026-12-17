@@ -7,6 +7,7 @@ from typing import TypedDict
 from uuid import UUID
 
 from bafser import Constants, JsonObj, JsonParseError, PublicError
+from typing_extensions import NotRequired
 
 from data.sales.promo import normalize_promo_code
 
@@ -128,6 +129,7 @@ class QuoteData(TypedDict):
     items: list[QuotedItemData]
     total: int
     discountedCount: int
+    promoLimited: bool
     quoteHash: str
 
 
@@ -135,6 +137,8 @@ class OrderStatusData(TypedDict):
     orderRef: str
     orderNumber: str
     expiresAt: str
+    accessExpiresAt: str
+    retryAttempt: NotRequired[int]
     total: int
     currency: str
     reservationState: str

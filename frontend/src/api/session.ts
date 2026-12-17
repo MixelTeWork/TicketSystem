@@ -1,8 +1,10 @@
 import { notifyManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { type User, queryKey } from "./user";
+import { clearTicketAssets } from "../utils/ticketAssets";
 
 const sessionVersions = new WeakMap<QueryClient, number>();
+const loginChangeKey = "ticketsystem-login-change";
 
 export function getSessionVersion(client: QueryClient)
 {
@@ -11,6 +13,7 @@ export function getSessionVersion(client: QueryClient)
 
 function resetSession(client: QueryClient, cancelUser: boolean)
 {
+	clearTicketAssets();
 	const version = getSessionVersion(client) + 1;
 	sessionVersions.set(client, version);
 	const mutations = client.getMutationCache();
@@ -30,6 +33,20 @@ export async function setSessionUser(client: QueryClient, user: User)
 	const version = getSessionVersion(client);
 	await cancelled;
 	if (version == getSessionVersion(client)) client.setQueryData(queryKey(), user);
+}
+
+function refreshLogin(client: QueryClient)
+{
+	void resetSession(client, true);
+	void client.resetQueries({ queryKey: queryKey(), exact: true });
+}
+
+// A late login response can still change the shared cookie after another tab has switched accounts.
+export function notifyLoginChange(client: QueryClient, version: number)
+{
+	try { localStorage.setItem(loginChangeKey, Math.random().toString()); }
+	catch { /* Storage may be disabled. The local session still works. */ }
+	if (version != getSessionVersion(client)) refreshLogin(client);
 }
 
 function sameAccess(previous: User, user: User)
@@ -68,13 +85,18 @@ export function useRefreshSession(pathname: string)
 	const client = useQueryClient();
 	useEffect(() =>
 	{
-		function refresh()
+		function onLoginChange(event: StorageEvent)
 		{
-			if (client.getQueryData<User>(queryKey())?.auth)
-				void client.refetchQueries({ queryKey: queryKey(), exact: true }, { cancelRefetch: false });
+			if (event.key == loginChangeKey) refreshLogin(client);
 		}
-		window.addEventListener("focus", refresh);
-		refresh();
-		return () => window.removeEventListener("focus", refresh);
+		window.addEventListener("storage", onLoginChange);
+		return () => window.removeEventListener("storage", onLoginChange);
+	}, [client]);
+
+	useEffect(() =>
+	{
+		const user = client.getQueryState<User>(queryKey());
+		if (user?.data?.auth && (user.status == "error" || Date.now() - user.dataUpdatedAt >= 60_000))
+			void client.refetchQueries({ queryKey: queryKey(), exact: true }, { cancelRefetch: false });
 	}, [client, pathname]);
 }

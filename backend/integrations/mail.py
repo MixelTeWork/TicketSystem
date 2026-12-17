@@ -82,13 +82,14 @@ class SMTPConfig:
 
 @dataclass(frozen=True)
 class MailPartData:
-    order_ref: str
+    order_number: str
     recipient_email: str = field(repr=False)
     message_id: str
     created_at: datetime
     part_number: int
     part_count: int
-    batch_number: int = 1
+    repeated: bool = False
+    continuation: bool = False
 
 
 @dataclass(frozen=True)
@@ -111,15 +112,15 @@ def build_ticket_message(part: MailPartData, attachments: tuple[PngAttachment, .
     try:
         recipient = _email_address(part.recipient_email)
         if (
-            not _safe_text(part.order_ref, 128)
+            not isinstance(part.order_number, str) or re.fullmatch(r"[0-9]{8,}", part.order_number) is None
             or not isinstance(part.message_id, str)
             or _MESSAGE_ID.fullmatch(part.message_id) is None
             or not isinstance(part.created_at, datetime)
             or type(part.part_number) is not int
             or type(part.part_count) is not int
             or not 1 <= part.part_number <= part.part_count <= 1000
-            or type(part.batch_number) is not int
-            or part.batch_number < 1
+            or type(part.repeated) is not bool
+            or type(part.continuation) is not bool
             or not isinstance(attachments, tuple)
             or not 1 <= len(attachments) <= 1000
         ):
@@ -148,8 +149,9 @@ def build_ticket_message(part: MailPartData, attachments: tuple[PngAttachment, .
         message["Message-ID"] = part.message_id
         message["Date"] = format_datetime(created_at)
         values = {
-            "repeated": part.batch_number > 1,
-            "order_ref": part.order_ref,
+            "repeated": part.repeated,
+            "continuation": part.continuation,
+            "order_number": part.order_number,
             "part_number": part.part_number,
             "part_count": part.part_count,
             "ticket_codes": ", ".join(attachment.ticket_code for attachment in attachments),

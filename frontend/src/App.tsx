@@ -57,8 +57,11 @@ export default function App()
 		<MessageFromBackend />
 
 		{user.isLoading && <Preloader />}
-		{temporaryFailure ? <div role="alert" className="danger-text">
-			Не удалось обновить данные пользователя. <button type="button" className="button button_small" disabled={user.isFetching} onClick={() => void user.refetch()}>Проверить снова</button>
+		{temporaryFailure ? <div role="alert" className="session-warning danger-text">
+			<span>Не удалось обновить данные пользователя.</span>
+			<button type="button" className="button button_small" disabled={user.isFetching} onClick={() => void user.refetch()}>
+				Проверить снова
+			</button>
 		</div> : displayError(user)}
 		{(user.isSuccess || temporaryFailure) &&
 			<Routes key={`routes:${sessionVersion}`}>

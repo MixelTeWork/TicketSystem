@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 import threading
 from typing import TYPE_CHECKING
@@ -14,6 +14,7 @@ from sqlalchemy import text
 from test_reservation_concurrency import NOW, ConcurrentSale, _intent
 from test_reservation_concurrency import concurrent_sale as concurrent_sale
 
+from services.sales.gateway import GatewayState
 from services.sales.payments import reconcile_order_payment, start_order_payment
 from services.sales.orders import expire_order, reserve_order
 
@@ -91,6 +92,49 @@ def test_inflight_registration_does_not_hold_locks_or_register_twice(
     db_session.rollback()
     attempts = PaymentAttempt.query(db_sess=db_session).filter_by(orderId=purchase.order_id).all()
     assert len(attempts) == 1 and attempts[0].dispatchedAt == NOW
+
+
+def test_two_retry_requests_cannot_create_two_successors(app: Flask, db_session: Session, concurrent_sale: ConcurrentSale):
+    from data.sales.payment import PaymentAttempt
+
+    purchase = _reserve(db_session, concurrent_sale)
+    gateway = FakeGateway()
+    _start(app, purchase, gateway, purchase.request_id)
+    merchant = gateway.register_calls[0].merchant_order_id
+    gateway.set_observation(merchant, replace(
+        gateway.observation(merchant), state=GatewayState.declined,
+        provider_order_status=6, provider_payment_state="DECLINED", provider_action_code=71015,
+    ))
+
+    def resume(seconds: int, attempt: int):
+        with app.app_context():
+            return start_order_payment(
+                purchase.order_ref, purchase.access_token, purchase.request_id, gateway=gateway, resume=True,
+                now=NOW + timedelta(seconds=seconds), retry_attempt=attempt,
+            )
+
+    assert resume(1, 0)["retryAttempt"] == 1
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked_lookup(lookup):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(timeout=30)
+
+    gateway.before_status = blocked_lookup
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        delayed = pool.submit(resume, 2, 1)
+        try:
+            assert entered.wait(timeout=10)
+            assert resume(9, 1)["paymentUrl"]
+        finally:
+            release.set()
+        assert delayed.result(timeout=10)["paymentUrl"] is None
+    assert len(gateway.register_calls) == 2
+    assert len(gateway.status_calls) == 3  # Initial read and one fresh check per competing retry.
+    db_session.rollback()
+    attempts = PaymentAttempt.query(db_sess=db_session).filter_by(orderId=purchase.order_id).order_by(PaymentAttempt.number).all()
+    assert [item.activeSlot for item in attempts] == [None, 1]
 
 
 def test_expiry_cannot_release_a_registration_while_bank_reply_is_inflight(

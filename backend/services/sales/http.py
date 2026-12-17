@@ -24,14 +24,19 @@ class SalesRateLimitError(RateLimitError):
 
 def check_sales_rate_limit(scope: str, maximum: int, *, now: datetime | None = None) -> None:
     """Count in a separate committed transaction before any Event/Order lock is taken."""
-    if scope not in ("quotes", "orders", "status", "payments", "payment_notifications"):
+    if scope not in ("quotes", "orders", "status", "payments", "payment_checks", "payment_notifications"):
         raise ValueError("Unknown sales rate scope")
     _check_rate(scope, request.remote_addr or "unknown", maximum, window_seconds=60, now=now)
 
 
-def check_order_payment_lookup_rate(order_id: int, *, now: datetime | None = None) -> None:
+def check_order_payment_status_rate(order_id: int, *, now: datetime | None = None) -> None:
+    # A return from the bank must not consume the buyer's explicit resume/retry allowance.
+    _check_rate("order_payment_check", str(order_id), 2, window_seconds=5, now=now)
+
+
+def check_order_payment_lookup_rate(order_id: int, *, now: datetime | None = None, retry: bool = False) -> None:
     """Limit explicit bank lookups shared by all browser tabs of an authorized order."""
-    _check_rate("order_payment_lookup", str(order_id), 1, window_seconds=5, now=now)
+    _check_rate("order_payment_retry" if retry else "order_payment_lookup", str(order_id), 1, window_seconds=5, now=now)
 
 
 def _check_rate(scope: str, subject: str, maximum: int, *, window_seconds: int, now: datetime | None) -> None:

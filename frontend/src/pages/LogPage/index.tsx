@@ -15,9 +15,9 @@ export default function LogPage()
 	const clearCache = useLogCacheClear();
 	const page = useStateObj(0);
 	const search = useStateObj("");
-	const log = useLog(page.v);
 	const length = useLogLen();
 	const pages = Math.max(1, length.data?.len ?? 1);
+	const log = useLog(page.v, pages);
 	const filtered = log.data?.filter(item => matchesSearch(`${item.actionCode} ${item.tableName} ${item.recordId} ${item.userName} ${item.userId} ${JSON.stringify(item.changes)}`, search.v));
 	return <Layout backLink="/d" centeredPage>
 		<PageHeading title="Журнал"><button disabled={log.isFetching} className="button button_icon" aria-label="Обновить" title="Обновить журнал" onClick={() => { clearCache(); page.set(0); void log.refetch(); }}><Icon icon="refresh" /></button></PageHeading>

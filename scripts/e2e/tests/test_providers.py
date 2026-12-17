@@ -138,11 +138,15 @@ class BankNetworkTests(unittest.TestCase):
         self.assertEqual(declined["orderStatus"], 6)
         self.assertEqual(declined["paymentAmountInfo"]["paymentState"], "DECLINED")
         self.assertEqual(declined["actionCode"], -2006)
-        self.control({"action": "order", "bankOrderId": bank_id, "state": "expired"})
-        request = Request(self.origin + "/pay?" + urlencode({"mdOrder": bank_id}), data=b"action=pay", method="POST")
-        with self.assertRaises(HTTPError) as rejected:
-            self.opener.open(request, timeout=2)
-        self.assertEqual(rejected.exception.code, 409)
+        for state in ("declined", "expired"):
+            with self.subTest(state=state):
+                if state == "expired":
+                    self.control({"action": "order", "bankOrderId": bank_id, "state": state})
+                request = Request(self.origin + "/pay?" + urlencode({"mdOrder": bank_id}), data=b"action=pay", method="POST")
+                with self.assertRaises(HTTPError) as rejected:
+                    self.opener.open(request, timeout=2)
+                self.assertEqual(rejected.exception.code, 409)
+                self.assertEqual(self.status(bank_id)["paymentAmountInfo"]["depositedAmount"], 0)
         expired = self.status(bank_id)
         self.assertEqual(expired["actionCode"], -2007)
         self.assertEqual(expired["paymentAmountInfo"]["depositedAmount"], 0)
