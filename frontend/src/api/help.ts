@@ -50,7 +50,7 @@ function useHelpQuery<T>(name: string, url: string, enabled = true)
 	const user = useUser();
 	const query = useQuery({
 		queryKey: ["help", version, name],
-		queryFn: ({ signal }) => fetchJsonGet<T>(url, signal),
+		queryFn: ({ signal }) => fetchJsonGet<T>(url, signal, { batch: name == "notices" }),
 		enabled: enabled && user.data?.auth === true,
 		...(name == "notices" ? { refetchOnWindowFocus: false } : { staleTime: 0 }),
 	});

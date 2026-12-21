@@ -68,6 +68,14 @@ if ! mv -f -- "$PUBLIC/index.wsgi.next" "$PUBLIC/index.wsgi"; then
     echo 'WSGI rollback failed; the worker pointer was restored.' >&2
     exit 1
 fi
+if [[ -L "$PUBLIC/build/prod" || -f "$PREVIOUS/scripts/admin_build.py" ]]; then
+    if ! "$PREVIOUS/venv/bin/python" "$BASE/admin_build.py" rollback "$PREVIOUS" "$PUBLIC"; then
+        touch -- "$BASE/storage/.maintenance"
+        echo 'Admin rollback failed. Maintenance enabled. Restore the matching public build.' >&2
+        exit 1
+    fi
+fi
+rm -f -- "$BASE/.activation-pending"
 echo "Code reverted to $PREVIOUS"
 if [[ -f "$PREVIOUS/scripts/sales_worker.py" ]]; then
     echo 'Check /api/health and the active release over HTTP before resuming sales.'

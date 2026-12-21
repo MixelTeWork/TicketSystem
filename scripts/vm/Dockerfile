@@ -5,7 +5,7 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 COPY backend/resources/fonts/PTSans-Regular.ttf /backend/resources/fonts/PTSans-Regular.ttf
 ARG BUILD_COMMIT
-RUN BUILD_COMMIT="$BUILD_COMMIT" npm run build
+RUN BUILD_COMMIT="$BUILD_COMMIT" npm run build -- --base /
 
 FROM python:3.10-slim
 WORKDIR /app

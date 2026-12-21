@@ -121,10 +121,14 @@ test("initializes the type when its response arrives after the form opens", asyn
 	vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => { respond = resolve; })));
 	render(<QueryClientProvider client={client}><CreateTicketForm eventId={7} open setTicket={vi.fn()} /></QueryClientProvider>);
 	fireEvent.change(screen.getByLabelText("Посетитель"), { target: { value: "Draft" } });
+	await waitFor(() => expect(respond).toBeTypeOf("function"));
+	expect((screen.getByLabelText("Цена (в рублях)") as HTMLInputElement).readOnly).toBe(true);
+	expect(screen.getByLabelText("Посетитель").matches(":disabled")).toBe(false);
 	await act(async () => { respond(new Response(JSON.stringify(types))); });
 	await waitFor(() =>
 	{
 		expect((screen.getByLabelText("Тип билета") as HTMLSelectElement).value).toBe("9");
+		expect((screen.getByLabelText("Цена (в рублях)") as HTMLInputElement).readOnly).toBe(false);
 		expect((screen.getByLabelText("Цена (в рублях)") as HTMLInputElement).value).toBe("100");
 	});
 	expect((screen.getByLabelText("Посетитель") as HTMLInputElement).value).toBe("Draft");

@@ -39,7 +39,7 @@ export default function TicketFormFields({ values, ticketTypes, resetPriceOnType
 			{
 				const value = e.target.value.trim();
 				change({ price: /^\d{1,3}(?:[ \u00a0\u202f]\d{3})+$/.test(value) ? value.replace(/\s/g, "") : value });
-			}} type="text" readOnly={financialReadonly} />
+			}} type="text" readOnly={financialReadonly || (resetPriceOnTypeChange && values.v.typeId < 0)} />
 		</FormField>
 	</>;
 }

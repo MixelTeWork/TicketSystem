@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from data.sales.sale import Sale
     from data.ticket_type import TicketType
     from data.user import User
+    from fixture_types import UserFactory
 
 
 NOW = datetime(2026, 11, 19, 12)
@@ -86,6 +87,31 @@ def _held_order(db_session: Session, context: PublicCatalogContext) -> int:
     db_session.add(item)
     db_session.commit()
     return order.id
+
+
+def test_catalog_orders_individual_dates_before_the_pass(db_session: Session, admin: User, user_factory: UserFactory, tmp_path: Path):
+    from data import Roles
+    from data.event import Event
+    from data.sales.sale import Sale
+    from data.ticket_category import TicketCategory
+    from data.ticket_type import TicketType
+
+    seller = user_factory("catalog-seller", "Seller", Roles.owner)
+    event = Event.new(admin, "Two days", date(2026, 11, 30), twoDays=True)
+    Event.get(event.id, for_update=True, db_sess=db_session)
+    category = TicketCategory.add(admin, event, "Standard", NOW)
+    for name, days in (("Both", [0, 1]), ("Second", [1]), ("First", [0])):
+        variant = TicketType.add(admin, event, name, 100, NOW, category, days)
+        variant.onlineSaleEnabled = True
+    sale = Sale.configure(admin, event, seller)
+    sale.enabled = True
+    db_session.commit()
+    config = SalesConfig(
+        enabled=True, seller_id=seller.id, public_origin="https://example.test",
+        catalog_dir=tmp_path / "public" / "catalog", private_dir=tmp_path / "private",
+    )
+    catalog = build_catalog(sale.id, config=config, now=NOW)
+    assert [item["name"] for item in catalog["ticketTypes"]] == ["First", "Second", "Both"]
 
 
 def test_catalog_has_explicit_public_fields_and_all_availability_states(db_session: Session, public_catalog_context: PublicCatalogContext):

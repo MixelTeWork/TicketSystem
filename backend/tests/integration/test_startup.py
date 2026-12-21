@@ -35,7 +35,7 @@ import bafser.data.user as user_module
 
 user_module.generate_password_hash = lambda password: generate_password_hash(password, method="pbkdf2:sha256:1")
 
-if action == "runtime":
+if action in ("runtime", "worker"):
     from sqlalchemy import event
     from sqlalchemy.engine import Engine
     from bafser import Role
@@ -52,7 +52,13 @@ if action == "runtime":
     Role.update_roles_permissions = staticmethod(forbid_setup)
     DBState.is_initialized = staticmethod(forbid_setup)
 
-import main
+if action == "worker":
+    from application import create_application
+    app = create_application(register_routes=False)
+    assert not list(app.url_map.iter_rules())
+    assert not any(name.startswith("blueprints.") for name in sys.modules)
+else:
+    from main import app
 
 from bafser import db_session
 from bafser.data.db_state import DBState
@@ -60,23 +66,24 @@ from data.event import Event
 from data.ticket import Ticket
 from data.user import User
 
-config = main.app.extensions["bafser_config"]
-assert main.bafser_config.dev_mode is dev_mode
+config = app.extensions["bafser_config"]
+assert config.DEV_MODE is dev_mode
 assert config.AUTO_SETUP is dev_mode
 assert config.MULTIPROCESS_LOGGING is not dev_mode
-assert main.app.config["JWT_COOKIE_CSRF_PROTECT"] is True
-assert main.app.config["JWT_COOKIE_SAMESITE"] == "Lax"
-assert main.app.config["JWT_COOKIE_SECURE"] is not dev_mode
+assert app.config["JWT_COOKIE_CSRF_PROTECT"] is True
+assert app.config["JWT_COOKIE_SAMESITE"] == "Lax"
+assert app.config["JWT_COOKIE_SECURE"] is not dev_mode
 assert bafser_config.allow_unsupported_for_update_clause is True
 assert Path(config.FRONTEND_FOLDER) == bafser_config.PROJECT_DIR / "build"
 assert Path(bafser_config.migrations_folder) == bafser_config.PROJECT_DIR / "alembic"
-assert main.app.config["JWT_SECRET_KEY"] == (storage / "secret_key_jwt.txt").read_text(encoding="utf-8")
-assert main.app.config["API_SECRET_KEY"] == (storage / "secret_key_api.txt").read_text(encoding="utf-8")
-assert main.app.config["RATE_LIMIT_SECRET_KEY"] == (storage / "rate_limit_secret_key.txt").read_text(encoding="utf-8")
-assert main.app.config["SALES_CONFIG"].enabled is False
-assert main.app.test_client().get("/api/health").get_json() == {"status": "ok"}
+assert app.config["JWT_SECRET_KEY"] == (storage / "secret_key_jwt.txt").read_text(encoding="utf-8")
+assert app.config["API_SECRET_KEY"] == (storage / "secret_key_api.txt").read_text(encoding="utf-8")
+assert app.config["RATE_LIMIT_SECRET_KEY"] == (storage / "rate_limit_secret_key.txt").read_text(encoding="utf-8")
+assert app.config["SALES_CONFIG"].enabled is False
+if action != "worker":
+    assert app.test_client().get("/api/health").get_json() == {"status": "ok"}
 with db_session.create_session() as session:
-    if action != "runtime":
+    if action not in ("runtime", "worker"):
         assert DBState.is_initialized(session)
     else:
         assert session.query(DBState).count() >= 1
@@ -165,6 +172,7 @@ def test_production_setup_is_idempotent_and_runtime_import_has_no_preparation(is
     assert_started(run_isolated(isolated_backend, str(storage), STARTUP_SCRIPT, "False", "setup"))
     original_keys = {name: (storage / name).read_bytes() for name in ("secret_key_jwt.txt", "secret_key_api.txt", "rate_limit_secret_key.txt")}
     original_counts = database_counts(storage / "production.db")
+    assert_started(run_isolated(isolated_backend, str(storage), STARTUP_SCRIPT, "False", "worker"))
 
     assert_started(run_isolated(isolated_backend, str(storage), STARTUP_SCRIPT, "False", "setup"))
     assert database_counts(storage / "production.db") == original_counts

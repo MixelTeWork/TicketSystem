@@ -19,7 +19,7 @@ export function useEvents(options: { staleTime?: number, enabled?: boolean } = {
 {
 	const query = useQuery({
 		queryKey: queryKeyList(),
-		queryFn: ({ signal }) => fetchJsonGet<EventListData[]>(url, signal),
+		queryFn: ({ signal }) => fetchJsonGet<EventListData[]>(url, signal, { batch: true }),
 		refetchOnWindowFocus: false,
 		refetchOnReconnect: false,
 		...options,
@@ -28,7 +28,7 @@ export function useEvents(options: { staleTime?: number, enabled?: boolean } = {
 	return query;
 }
 export const useEventsFull = stdQuery<EventDataFull[]>(queryKeyFull(), "/api/events_full");
-export const useEvent = itemQuery<EventData>(queryKey, url);
+export const useEvent = itemQuery<EventData>(queryKey, url, { batch: true });
 
 export function useScannerEvent(eventId: ItemId)
 {

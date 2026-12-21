@@ -25,7 +25,7 @@ export default function EventStatistics({ event, rows, types, canEdit, edit, cla
 	const sum = totalStats(rows);
 	const multi = event.dayCount > 1;
 	const days = multi ? event.days : [];
-	const ids = [...new Set([...types.map(type => type.id), ...rows.map(row => row.typeId)])];
+	const ids = [...new Set([...rows.map(row => row.typeId), ...types.map(type => type.id)])];
 	const columns = 6 + (multi ? days.length - 1 : 0) + Number(sum.auth > 0) + Number(canEdit);
 	const groups = new Map<number, { name?: string, deleted: boolean, ids: number[] }>();
 	for (const id of ids)

@@ -28,13 +28,13 @@ export default function EditTicketForm({ ticket, eventId, close, setTicket }: Ed
 		setTicket(ticket);
 		close();
 	});
-	const ticketTypes = useTicketTypes(eventId);
+	const open = !!ticket;
+	const ticketTypes = useTicketTypes(eventId, { enabled: open });
 	const availableTypes = ticketTypes.data && ticket && !ticketTypes.data.some(type => type.id == ticket.typeId)
 		? [{ id: ticket.typeId, name: ticket.type, price: ticket.price, imageId: null, pattern: null, categoryId: -1, dayOffsets: ticket.dayOffsets, validDates: ticket.validDates, quantity: null, onlineSaleEnabled: false }, ...ticketTypes.data]
 		: ticketTypes.data;
 	const hasDeletePermission = useHasPermission("delete_ticket");
 
-	const open = !!ticket;
 	const { reset } = mutation;
 	const quotaError = mutation.error instanceof ApiError && mutation.error.code == "ticket_limit_confirmation_required" ? mutation.error : null;
 	const quota = quotaError !== null;
@@ -60,6 +60,7 @@ export default function EditTicketForm({ ticket, eventId, close, setTicket }: Ed
 	return (
 		<Popup open={open} close={close} title="Редактирование билета">
 			{ticketTypes.isLoading && <Spinner />}
+			{displayError(ticketTypes)}
 			{displayError(mutation)}
 			{quota && <div role="alert"><QuotaDetails details={quotaError?.details} /><div className="actions"><button type="button" className="button button_primary" onClick={() => { if (mutation.variables) mutation.mutate({ ...mutation.variables, data: { ...mutation.variables.data, allowOverLimit: true } }); }}>Перевести сверх лимита</button><button type="button" className="button" onClick={reset}>Отмена</button></div></div>}
 			{mutation.isPending && <Spinner />}

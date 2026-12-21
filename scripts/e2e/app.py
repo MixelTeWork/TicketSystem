@@ -123,7 +123,7 @@ def seed() -> None:
             ("Макет E2E", 100, None, [0]),
         )
         for index, (name, price, quantity, offsets) in enumerate(definitions):
-            category = TicketCategory.add(organizer, event, name, now)
+            category = variants[0].category if index in (1, 2) else TicketCategory.add(organizer, event, name, now)
             variant = TicketType.add(organizer, event, name, price, now, category, offsets, quantity=quantity)
             variant.onlineSaleEnabled = index != 4
             variants.append(variant)

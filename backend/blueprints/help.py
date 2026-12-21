@@ -2,6 +2,7 @@ from typing import TypedDict
 
 from bafser import (
     TJson,
+    batchable,
     create_file_response,
     doc_api,
     get_datetime_utc,
@@ -120,6 +121,7 @@ def help_releases():
 
 
 @bp.get("/api/help/notices")
+@batchable
 @doc_api(res=HelpNoticesData, desc="Неподтверждённые актуальные важные изменения для текущей учётной записи")
 @protected_route()
 def help_notices():

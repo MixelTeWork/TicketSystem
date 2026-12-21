@@ -11,28 +11,29 @@ export function itemUrl(url: ItemUrl, id: ItemId)
 	return typeof url == "function" ? url(id) : `${url}/${id}`;
 }
 
+type ReadOptions = { batch?: boolean };
 type QueryOptions = { staleTime?: number, refetchOnWindowFocus?: boolean, refetchOnReconnect?: boolean };
 type QueryHook<TData> = (options?: QueryOptions) => UseQueryResult<TData, Error>;
 
-export function stdQuery<TData>(key: QueryKey, url: string): QueryHook<TData>;
+export function stdQuery<TData>(key: QueryKey, url: string, options?: ReadOptions): QueryHook<TData>;
 export function stdQuery<TResponse, TData>(key: QueryKey, url: string, select: (data: TResponse) => TData): QueryHook<TData>;
-export function stdQuery<TResponse, TData>(key: QueryKey, url: string, select?: (data: TResponse) => TData)
+export function stdQuery<TResponse, TData>(key: QueryKey, url: string, select?: ((data: TResponse) => TData) | ReadOptions)
 {
 	return function useStdQuery(options: QueryOptions = {})
 	{
 		return useQuery({ ...options, queryKey: key, queryFn: async ({ signal }) =>
 		{
-			const data = await fetchJsonGet<TResponse>(url, signal);
-			return select ? select(data) : data;
+			const data = await fetchJsonGet<TResponse>(url, signal, typeof select == "object" ? select : undefined);
+			return typeof select == "function" ? select(data) : data;
 		} });
 	};
 }
 
 type ItemQuery<TData> = (id: ItemId, options?: { enabled?: boolean }) => UseQueryResult<TData, Error>;
 
-export function itemQuery<TData>(key: (id: ItemId) => QueryKey, url: ItemUrl): ItemQuery<TData>;
+export function itemQuery<TData>(key: (id: ItemId) => QueryKey, url: ItemUrl, options?: ReadOptions): ItemQuery<TData>;
 export function itemQuery<TResponse, TData>(key: (id: ItemId) => QueryKey, url: ItemUrl, select: (data: TResponse) => TData): ItemQuery<TData>;
-export function itemQuery<TResponse, TData>(key: (id: ItemId) => QueryKey, url: ItemUrl, select?: (data: TResponse) => TData)
+export function itemQuery<TResponse, TData>(key: (id: ItemId) => QueryKey, url: ItemUrl, select?: ((data: TResponse) => TData) | ReadOptions)
 {
 	return function useItemQuery(id: ItemId, options: { enabled?: boolean } = {})
 	{
@@ -40,8 +41,8 @@ export function itemQuery<TResponse, TData>(key: (id: ItemId) => QueryKey, url: 
 			queryKey: key(id),
 			queryFn: async ({ signal }) =>
 			{
-				const data = await fetchJsonGet<TResponse>(itemUrl(url, id), signal);
-				return select ? select(data) : data;
+				const data = await fetchJsonGet<TResponse>(itemUrl(url, id), signal, typeof select == "object" ? select : undefined);
+				return typeof select == "function" ? select(data) : data;
 			},
 			enabled: options.enabled !== false && Number.isInteger(Number(id)) && Number(id) > 0,
 		});

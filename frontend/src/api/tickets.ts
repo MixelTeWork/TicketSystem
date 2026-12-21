@@ -87,7 +87,7 @@ export function parseCheckinResponse(checkin: ResponseCheckin): TicketCheckin
 
 const useTickets = itemQuery<ResponseTicket[], Ticket[]>(queryKey, id => `/api/events/${id}/tickets`, tickets => tickets.map(parseTicketResponse));
 export default useTickets;
-export const useTicketStats = itemQuery<TicketStats[]>(queryKeyStats, id => `/api/events/${id}/tickets_stats`);
+export const useTicketStats = itemQuery<TicketStats[]>(queryKeyStats, id => `/api/events/${id}/tickets_stats`, { batch: true });
 
 function refreshEventTickets(client: QueryClient, eventId: ItemId)
 {

@@ -31,7 +31,7 @@ export default function CreateTicketForm({ open, eventId, close, setTicket }: Cr
 	const current = useRef({ key, requestId: "" });
 	if (current.current.key != key) current.current = { key, requestId: "" };
 	const mutation = useMutationNewTicket();
-	const ticketTypes = useTicketTypes(eventId);
+	const ticketTypes = useTicketTypes(eventId, { enabled: formOpen });
 	const initialized = useRef("");
 	const sending = useRef<{ key: string, requestId: string } | null>(null);
 	const mounted = useRef(true);
@@ -110,6 +110,7 @@ export default function CreateTicketForm({ open, eventId, close, setTicket }: Cr
 			{!quotaError && displayError(mutation)}
 			{storageError.v && <p role="alert" className="danger-text">{storageError.v}</p>}
 			{ticketTypes.isLoading && <Spinner />}
+			{displayError(ticketTypes)}
 			{busy && <p role="status">{quota ? "Создаём билет сверх лимита…" : "Создаём билет…"}</p>}
 			{pending.v && (quota || !busy) && <div role={busy ? undefined : "alert"}>
 				{!busy && <p>{quota ? "Лимит разновидности исчерпан. Билет ещё не создан." : "Результат создания неизвестен. Повторите исходное действие, чтобы получить созданный билет без дубля."}</p>}

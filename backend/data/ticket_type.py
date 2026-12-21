@@ -79,6 +79,11 @@ class TicketType(SqlAlchemyBase, ObjMixin):
     category: Mapped[TicketCategory] = orm.relationship("TicketCategory", back_populates="variants", init=False)
     days: Mapped[list[TicketTypeDay]] = orm.relationship("TicketTypeDay", back_populates="type", init=False, default_factory=list)
 
+    @classmethod
+    def display_order(cls):
+        """For the supported daysKey values, show 0, 1, then 0,1 within each category."""
+        return cls.categoryId, cls.daysKey.contains(","), cls.daysKey
+
     @property
     def day_offsets(self) -> list[int]:
         return sorted(link.day.dayOffset for link in self.days)
@@ -166,6 +171,7 @@ class TicketType(SqlAlchemyBase, ObjMixin):
             variant
             for variant in TicketType.query(db_sess=db_sess)
             .filter(TicketType.eventId == eventId)
+            .order_by(*TicketType.display_order())
             .options(
                 orm.joinedload(TicketType.category),
                 orm.joinedload(TicketType.event),

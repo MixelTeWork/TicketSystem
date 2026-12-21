@@ -565,9 +565,14 @@ def test_explicit_cli_retry_requeues_work_without_changing_payment_facts(
     db_session.commit()
     before = _financial_state(db_session, case.payment)
     db_session.rollback()
-    runtime = ModuleType("main")
-    runtime.app = app
-    monkeypatch.setitem(sys.modules, "main", runtime)
+    runtime = ModuleType("application")
+
+    def create_application(*, register_routes):
+        assert not register_routes
+        return app
+
+    runtime.create_application = create_application
+    monkeypatch.setitem(sys.modules, "application", runtime)
     capsys.readouterr()
 
     assert admin.list_jobs(job_id=job_id)[0]["generation"] == generation

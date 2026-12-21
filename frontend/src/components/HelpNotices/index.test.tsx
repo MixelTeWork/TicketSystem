@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { createQueryClient } from "../../api/queryClient";
+import { getSessionVersion } from "../../api/session";
 import HelpNotices from ".";
 import Popup from "../Popup";
 
@@ -20,7 +21,12 @@ function setup(path = "/", popup = false)
 		return <QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}><Popup open={open} title="Рабочая форма"><input aria-label="Ввод данных" /></Popup><HelpNotices /></MemoryRouter></QueryClientProvider>;
 	}
 	const view = render(tree(popup));
-	return { ...view, closeForm: () => view.rerender(tree(false)) };
+	async function waitForNotices()
+	{
+		await waitFor(() => expect(client.getQueryData(["help", getSessionVersion(client), "notices"])).toBeDefined());
+		view.rerender(tree(popup));
+	}
+	return { ...view, waitForNotices, closeForm: () => view.rerender(tree(false)) };
 }
 
 afterEach(() =>
@@ -36,8 +42,8 @@ test("defers a notice while a work popup is open", async () =>
 	const fetch = vi.fn().mockImplementation(() => Promise.resolve(response()));
 	vi.stubGlobal("fetch", fetch);
 	const view = setup("/", true);
-	await act(async () => {});
-	expect(fetch).not.toHaveBeenCalled();
+	await view.waitForNotices();
+	expect(fetch).toHaveBeenCalledOnce();
 	expect(screen.queryByRole("dialog", { name: "Важные изменения" })).toBeNull();
 	view.closeForm();
 	expect(await screen.findByRole("dialog", { name: "Важные изменения" })).toBeTruthy();
@@ -77,7 +83,7 @@ test("Escape defers until the next login without acknowledging", async () =>
 	expect(fetch.mock.calls.some(([url]) => url.includes("acknowledge"))).toBe(false);
 	view.unmount();
 	const sameSession = setup();
-	await act(async () => {});
+	await sameSession.waitForNotices();
 	expect(screen.queryByRole("dialog", { name: "Важные изменения" })).toBeNull();
 	sameSession.unmount();
 	fetch.mockImplementation(() => Promise.resolve(response("session-two")));

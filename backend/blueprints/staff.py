@@ -1,6 +1,7 @@
 from typing import Literal
 
 from bafser import (
+    batchable,
     JsonObj,
     Log,
     PublicError,
@@ -30,6 +31,7 @@ class NewStaffJson(JsonObj):
 
 
 @bp.route("/api/staff")
+@batchable
 @doc_api(res=list[StaffData], desc="Сотрудники")
 @protected_route(perms=Operations.page_staff)
 def staff():
@@ -100,6 +102,7 @@ def reset_password(staffId: int):
 
 
 @bp.route("/api/events/<int:eventId>/staff")
+@batchable
 @doc_api(res=list[UserData], desc="Сотрудники события")
 @protected_route(perms=Operations.get_staff_event)
 @access_required_by_eventId

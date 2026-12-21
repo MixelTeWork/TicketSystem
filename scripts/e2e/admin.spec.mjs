@@ -29,7 +29,17 @@ test("E1 smoke: sign in, load real event data, sign out with an empty POST", asy
 		window.dispatchEvent(new Event("focus"));
 		document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
 	});
+	const loaded = apiResponse(page, "POST", "/api/batch");
 	await openEvent(page, fixture);
+	const batch = await loaded;
+	expectJsonRequest(batch.request());
+	const paths = batch.request().postDataJSON().requests;
+	expect(paths).toEqual(expect.arrayContaining([
+		`/api/events/${fixture.event.id}/ticket_types`,
+		`/api/events/${fixture.event.id}/tickets_stats`,
+	]));
+	expect((await batch.json()).responses.map(item => item.status)).toEqual(paths.map(() => 200));
+	expect(paths).not.toContain("/api/help/notices");
 	expect(requests.slice(beforeFocus).filter(request => ["/api/user", "/api/help/notices"].includes(request.path))).toHaveLength(0);
 	for (const type of fixture.types)
 		await expect(page.getByRole("cell", { name: `${type.name} Онлайн-продажа разрешена`, exact: true })).toBeVisible();
@@ -54,13 +64,35 @@ test("E1 smoke: sign in, load real event data, sign out with an empty POST", asy
 	await expect(page).toHaveURL(`${fixture.adminUrl}/auth`);
 	await expect(page.getByRole("heading", { name: "Вход в систему", exact: true })).toBeVisible();
 	const gets = monitors.get(page).requests.filter(request => request.method === "GET" && request.path.startsWith("/api/"));
-	expect(gets.some(request => request.path === "/api/events")).toBe(true);
 	expect(gets.some(request => request.path === "/api/user")).toBe(true);
 	for (const request of gets)
 	{
 		expect(request.hasBody, request.path).toBe(false);
 		expect(request.contentType, request.path).toBeNull();
 	}
+});
+
+test("E1: direct event entry batches notices, keeps promo codes visible and waits for editors", async ({ page }) =>
+{
+	const fixture = readFixture();
+	await login(page, fixture);
+	const requests = monitors.get(page).requests;
+	const start = requests.length;
+	const base = `/api/events/${fixture.event.id}`;
+	const first = apiResponse(page, "POST", "/api/batch");
+	const promos = apiResponse(page, "GET", base + "/promo_codes");
+	await page.goto(`${fixture.adminUrl}/events/${fixture.event.id}`);
+	const batch = await first;
+	const paths = batch.request().postDataJSON().requests;
+	expect(paths.sort()).toEqual([base, base + "/staff", base + "/ticket_types", base + "/tickets_stats", "/api/help/notices"].sort());
+	expect((await batch.json()).responses.map(item => item.status)).toEqual(paths.map(() => 200));
+	expect((await promos).status()).toBe(200);
+	await expect(page.getByRole("button", { name: "Обновить промокоды" })).toBeVisible();
+	const reads = requests.slice(start).map(request => request.path).filter(path => path.startsWith("/api/"));
+	expect(reads).toEqual(["/api/user", "/api/batch", base + "/promo_codes"]);
+	const catalog = apiResponse(page, "GET", base + "/ticket_categories");
+	await page.getByRole("button", { name: "Редактировать", exact: true }).last().click();
+	expect((await catalog).status()).toBe(200);
 });
 
 test("E1: the same admin build identifies the test environment on sign-in and after navigation", async ({ page }) =>

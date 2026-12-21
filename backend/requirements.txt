@@ -1,4 +1,4 @@
-bafser==2.19.0
+bafser==2.20.0
 fonttools==4.65.0
 Pillow==12.3.0
 qrcode==8.2

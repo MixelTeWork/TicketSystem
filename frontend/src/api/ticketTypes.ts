@@ -13,10 +13,10 @@ export const queryKeyCatalog = (id: ItemId) => ["ticket_catalog", `${id}`];
 
 export interface TicketPreview { image: string | null; warnings: string[]; }
 export const getTicketPreview = (typeId: number, signal?: AbortSignal) => fetchJsonGet<TicketPreview>(`${url}/${typeId}/preview`, signal);
-const useTypes = itemQuery<TicketType[]>(queryKeyList, id => `/api/events/${id}/ticket_types`);
-export function useTicketTypes(eventId: ItemId)
+const useTypes = itemQuery<TicketType[]>(queryKeyList, id => `/api/events/${id}/ticket_types`, { batch: true });
+export function useTicketTypes(eventId: ItemId, options?: { enabled?: boolean })
 {
-	const query = useTypes(eventId);
+	const query = useTypes(eventId, options);
 	useQueryListItems(query.data, query.dataUpdatedAt, queryKey);
 	return query;
 }

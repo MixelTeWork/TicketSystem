@@ -2,6 +2,7 @@ import base64
 from typing import Literal, TypedDict
 
 from bafser import (
+    batchable,
     Constants,
     JsonObj,
     JsonOpt,
@@ -90,6 +91,7 @@ class CatalogChangesJson(JsonObj):
 
 
 @bp.route("/api/events/<int:eventId>/ticket_types")
+@batchable
 @doc_api(res=list[TicketTypeData], desc="Типы билетов события")
 @protected_route(perms=Operations.page_events)
 @access_required_by_eventId

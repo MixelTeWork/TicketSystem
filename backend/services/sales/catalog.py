@@ -240,7 +240,7 @@ def _read_snapshot(sale_id: int, config: SalesConfig, now: datetime, *, session:
             orm.joinedload(TicketType.event),
             orm.selectinload(TicketType.days).joinedload(TicketTypeDay.day),
         )
-        .order_by(TicketType.number, TicketType.id)
+        .order_by(*TicketType.display_order())
         .all()
     )
     variants = [

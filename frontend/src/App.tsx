@@ -53,6 +53,10 @@ export default function App()
 	}
 
 	return <div className="root">
+		<div className="stage-banner" role="status">
+			<strong>Тестовая среда</strong>
+			<span>Изменения не затронут рабочую базу</span>
+		</div>
 		<ScrollToTop />
 		<MessageFromBackend />
 

@@ -8,6 +8,7 @@ from services.sales.config import get_sales_config
 from services.sales.contracts import CartJson, OrderData, OrderJson, OrderStatusData, QuoteData
 from services.sales.http import check_sales_rate_limit, get_order_bearer, parse_sales_json
 from services.sales.payments import PaymentData, check_order_payment, get_sales_gateway, start_order_payment
+from services.sales.ticket_files import with_ticket_files
 
 bp = Blueprint("public_sales", __name__)
 _PREFIX = "/api/public/sales/v1"
@@ -68,7 +69,7 @@ def create_order(sale_key: str):
 def order_status(order_ref: str):
     config = get_sales_config()
     check_sales_rate_limit("status", config.status_rate)
-    return jsonify(sales_commands.get_order_status(order_ref, get_order_bearer()))
+    return jsonify(with_ticket_files(sales_commands.get_order_status(order_ref, get_order_bearer()), config))
 
 
 @bp.post(_PREFIX + "/orders/<order_ref>/payment-check")
@@ -76,7 +77,8 @@ def order_status(order_ref: str):
 def verify_payment(order_ref: str):
     config = get_sales_config()
     check_sales_rate_limit("payment_checks", config.payment_rate)
-    return jsonify(check_order_payment(order_ref, get_order_bearer(), gateway=get_sales_gateway()))
+    status = check_order_payment(order_ref, get_order_bearer(), gateway=get_sales_gateway())
+    return jsonify(with_ticket_files(status, config))
 
 
 @bp.post(_PREFIX + "/orders/<order_ref>/payment")

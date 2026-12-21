@@ -104,6 +104,25 @@ def prepare_deploy_activation(base: Path, release: Path) -> str:
     return script
 
 
+def test_retry_preserves_the_last_verified_wsgi_and_release(tmp_path: Path):
+    base, old, new = release_tree(tmp_path)
+    public = base.parent / "public_html"
+    source = (Path(__file__).resolve().parents[3] / "deploy.sh").read_text(encoding="utf-8")
+    backup = source[source.index('if [[ ! -e "$BASE/.activation-pending"'):source.index('cp -- "$ADMIN_BUILD"')]
+    (base / "backup.sh").write_text(
+        f"set -euo pipefail\nBASE={shlex.quote(str(base))}\nPUBLIC={shlex.quote(str(public))}\n" + backup, encoding="utf-8",
+    )
+    marker = base / ".activation-pending"
+    marker.touch()
+    assert run_script(base, "backup.sh").returncode == 0
+    assert (base / "current.previous").resolve() == old
+    assert str(old) in (base / "index.wsgi.previous").read_text(encoding="utf-8")
+    marker.unlink()
+    assert run_script(base, "backup.sh").returncode == 0
+    assert (base / "current.previous").resolve() == new
+    assert str(new) in (base / "index.wsgi.previous").read_text(encoding="utf-8")
+
+
 def test_worker_selects_venv_cwd_storage_and_preserves_arguments(tmp_path: Path):
     base, _, new = release_tree(tmp_path)
     result = run_script(base, "worker.sh", "order", "17", "--history")
@@ -139,6 +158,30 @@ def test_rollback_switches_wsgi_and_worker_without_touching_storage(tmp_path: Pa
     assert run_script(base, "worker.sh", "list").stdout.splitlines()[0] == str(old)
     assert marker.read_bytes() == b"unchanged data"
     assert not (base / ".deploy-lock").exists()
+
+
+def test_rollback_restores_public_build_and_keeps_stage(tmp_path: Path):
+    from scripts import admin_build
+
+    base, old, new = release_tree(tmp_path)
+    public = base.parent / "public_html"
+    shutil.copyfile(admin_build.__file__, base / "admin_build.py")
+    versions = ["a" * 16, "b" * 16]
+    for release, version in zip((old, new), versions):
+        (release / "scripts" / "admin_build.py").touch()
+        (release / "build" / "static").mkdir(parents=True)
+        (release / "build" / "index.html").write_text(f'<script src="/build/{version}/static/script.js"></script>', encoding="utf-8")
+        (release / "build" / "static" / "script.js").write_text(version, encoding="utf-8")
+        assert admin_build.prepare(release, public) == version
+    python = old / "venv" / "bin" / "python"
+    python.unlink()
+    python.symlink_to(sys.executable)
+    admin_build.activate(public, "prod", versions[1])
+    admin_build.activate(public, "stage", versions[1])
+    result = run_script(base, "rollback.sh", "--schema-compatible")
+    assert result.returncode == 0, result.stderr
+    assert (public / "build" / "prod").resolve().name == versions[0]
+    assert (public / "build" / "stage").resolve().name == versions[1]
 
 
 def test_legacy_rollback_requires_no_sales_and_does_not_run_a_missing_module(tmp_path: Path):

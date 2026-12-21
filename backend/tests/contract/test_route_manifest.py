@@ -10,6 +10,7 @@ if TYPE_CHECKING:
 
 EXPECTED_API_ROUTES = {
     ("GET", "/api/health"),
+    ("POST", "/api/batch"),
     ("POST", "/api/public/sales/v1/<sale_key>/quotes"),
     ("POST", "/api/public/sales/v1/<sale_key>/orders"),
     ("GET", "/api/public/sales/v1/orders/<order_ref>"),
@@ -96,3 +97,25 @@ def test_registered_api_surface_matches_manifest(app: Flask):
     }
 
     assert actual == EXPECTED_API_ROUTES
+
+
+@pytest.mark.contract
+def test_batch_preserves_individual_access_checks(logged_in_admin):
+    client = logged_in_admin
+    reads = [
+        "/api/events", "/api/events/1", "/api/events/1/staff", "/api/events/1/tickets_stats",
+        "/api/events/1/ticket_types", "/api/staff", "/api/help/notices",
+    ]
+    unavailable = ["/api/check_ticket", "/api/help", "/api/batch", "/api/public/sales/v1/payment-notifications"]
+
+    def batch(paths):
+        response = client.post("/api/batch", json={"requests": paths})
+        assert response.status_code == 200
+        return response.json["responses"]
+
+    items = batch(reads)
+    assert len(items) == len(reads)
+    for path, item in zip(reads, items):
+        direct = client.get(path)
+        assert item == {"status": direct.status_code, "data": direct.json}
+    assert [item["status"] for item in batch(unavailable)] == [404] * len(unavailable)

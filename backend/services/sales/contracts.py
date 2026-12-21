@@ -133,7 +133,21 @@ class QuoteData(TypedDict):
     quoteHash: str
 
 
+class PurchasedTicketData(TypedDict):
+    file: str
+    position: int
+    personName: str
+    typeName: str
+
+
+class PurchasedTicketsData(TypedDict):
+    expiresAt: str
+    total: int
+    tickets: list[PurchasedTicketData]
+
+
 class OrderStatusData(TypedDict):
+    ticketFiles: NotRequired[PurchasedTicketsData]
     orderRef: str
     orderNumber: str
     expiresAt: str

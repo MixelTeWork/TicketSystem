@@ -154,7 +154,11 @@ export async function login(page, fixture, actor = "organizer")
 	await page.getByLabel("Логин", { exact: true }).fill(fixture.users[actor].login);
 	await page.getByLabel("Пароль", { exact: true }).fill(fixture.users[actor].password);
 	const authenticated = apiResponse(page, "POST", "/api/auth");
-	const notices = apiResponse(page, "GET", "/api/help/notices");
+	const notices = page.waitForResponse(response =>
+	{
+		const path = new URL(response.url()).pathname;
+		return path === "/api/help/notices" || (path === "/api/batch" && response.request().postDataJSON().requests.includes("/api/help/notices"));
+	});
 	await page.getByRole("button", { name: "Войти", exact: true }).click();
 	const response = await authenticated;
 	expect(response.status()).toBe(200);
@@ -162,7 +166,10 @@ export async function login(page, fixture, actor = "organizer")
 	await expect(page.getByRole("heading", { name: "Мероприятия", exact: true })).toBeVisible();
 	const noticeResponse = await notices;
 	expect(noticeResponse.status()).toBe(200);
-	const noticeData = await noticeResponse.json();
+	const data = await noticeResponse.json();
+	const noticeData = data.responses
+		? data.responses[noticeResponse.request().postDataJSON().requests.indexOf("/api/help/notices")].data
+		: data;
 	if (noticeData.items.length)
 	{
 		const popup = page.getByRole("dialog", { name: "Важные изменения", exact: true });

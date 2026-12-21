@@ -69,9 +69,22 @@ test("returns to the scanner after logging in through a direct link", async () =
 	expect(fetchMock.mock.calls.some(([url]) => url == "/api/scanner_events/7")).toBe(true);
 });
 
+function homeBatch()
+{
+	const fetchMock = vi.fn().mockImplementation(async (url: string, init: RequestInit) =>
+	{
+		expect(url).toBe("/api/batch");
+		const paths: string[] = JSON.parse(String(init.body)).requests;
+		expect(paths.toSorted()).toEqual(["/api/events", "/api/help/notices"]);
+		return response({ responses: paths.map(path => ({ status: 200, data: path == "/api/events" ? [event] : { sessionId: "one", items: [] } })) });
+	});
+	vi.stubGlobal("fetch", fetchMock);
+	return fetchMock;
+}
+
 test("usher home exposes the scanner without management navigation", async () =>
 {
-	vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string) => Promise.resolve(response(url == "/api/user" ? usher : [event]))));
+	homeBatch();
 	renderApp("/");
 	expect((await screen.findByRole("link", { name: "Сканер" })).getAttribute("href")).toBe("/scanner/7");
 	expect(screen.queryByRole("link", { name: "Мероприятия" })).toBeNull();
@@ -91,12 +104,11 @@ test.each(["/events", "/events/7", "/events/7/tickets", "/staff", "/scanner/7", 
 
 test("lists assigned scanner events with direct scanner links", async () =>
 {
-	const fetchMock = vi.fn().mockImplementation((url: string) => Promise.resolve(response(url == "/api/user" ? usher : [event])));
-	vi.stubGlobal("fetch", fetchMock);
+	const fetchMock = homeBatch();
 	renderApp("/scanner");
 	const link = await screen.findByRole("link", { name: "Сканер" });
 	expect(link.getAttribute("href")).toBe("/scanner/7");
-	expect(fetchMock).toHaveBeenCalledWith("/api/events", expect.objectContaining({ method: "GET" }));
+	expect(fetchMock).toHaveBeenCalledOnce();
 	expect(screen.queryByRole("button", { name: "Добавить" })).toBeNull();
 });
 

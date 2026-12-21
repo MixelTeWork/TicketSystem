@@ -3,6 +3,7 @@ import json
 from uuid import UUID
 
 from bafser import (
+    batchable,
     UD,
     Constants,
     JsonObj,
@@ -364,6 +365,7 @@ def _scan_ticket(operation: str):
 
 
 @bp.route("/api/events/<int:eventId>/tickets_stats")
+@batchable
 @doc_api(res=list[TicketStatsData], desc="Статистика билетов")
 @protected_route(perms=Operations.page_events)
 @access_required_by_eventId

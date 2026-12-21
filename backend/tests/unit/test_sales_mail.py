@@ -46,7 +46,9 @@ def test_mime_is_reproducible_with_stable_headers_refund_instructions_and_every_
     assert str(message["To"]) == "buyer@example.org" and str(message["Reply-To"]) == mail_config.support_email
     assert str(message["Subject"]) == "Билеты к заказу #00000123"
     content = message.get_body(preferencelist=("plain",)).get_content()
-    assert all(text in content for text in ("Заказ #00000123.", "001-0001", "001-0002", "возврата", "support@example.org"))
+    assert content.startswith("Благодарим за покупку билета на наше мероприятие!")
+    assert all(text in content for text in ("Заказ #00000123.", "Билеты во вложении.", "001-0001", "001-0002", "support@example.org"))
+    assert "Для оформления возврата или по любым другим вопросам пишите на нашу почту" in content
     files = list(message.iter_attachments())
     assert [file.get_filename() for file in files] == ["Билет 1.png", "Билет 2.png"]
     assert [file.get_payload(decode=True) for file in files] == [PNG, PNG]
@@ -66,7 +68,7 @@ def test_continuation_is_distinct_from_a_resend(mail_config: MailConfig):
     value = replace(part(), continuation=True, part_count=2)
     message = BytesParser(policy=SMTP).parsebytes(build_ticket_message(value, attachments(), config=mail_config))
     assert str(message["Subject"]) == "Билеты к заказу #00000123, письмо 1 из 2 (продолжение)"
-    assert "Оставшиеся билеты во вложениях" in message.get_body(preferencelist=("plain",)).get_content()
+    assert "Оставшиеся билеты во вложении" in message.get_body(preferencelist=("plain",)).get_content()
 
 
 def test_size_limit_applies_to_final_mime_bytes_not_just_png_sum(mail_config: MailConfig):

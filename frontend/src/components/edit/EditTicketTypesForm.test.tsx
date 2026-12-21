@@ -13,6 +13,61 @@ afterEach(() =>
 	vi.unstubAllGlobals();
 });
 
+const event: EventData = { onlineSalesConfigured: true, id: 7, name: "Два", date: "2026-10-31", active: true, endDate: "2026-11-01", dayCount: 2, days: [{ id: 1, dayOffset: 0, date: "2026-10-31" }, { id: 2, dayOffset: 1, date: "2026-11-01" }] };
+
+test.each(["Стандарт", "Я".repeat(56), "Я".repeat(57), "Я".repeat(64)])("names the new full festival variant after %s", name =>
+{
+	const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+	clients.push(client);
+	client.setQueryData(["ticket_catalog", "7"], { eventId: 7, categories: [{ id: 4, name, variants: [] }] });
+	render(<QueryClientProvider client={client}><EditTicketTypesForm eventId={7} event={event} open /></QueryClientProvider>);
+	fireEvent.click(screen.getByLabelText("Все дни"));
+	expect(screen.getByDisplayValue(`${name.slice(0, 56)} Все дни`)).toBeTruthy();
+});
+
+test("orders new variants by day across a month boundary regardless of selection order", () =>
+{
+	const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+	clients.push(client);
+	client.setQueryData(["ticket_catalog", "7"], { eventId: 7, categories: [{ id: 4, name: "Вход", variants: [] }] });
+	render(<QueryClientProvider client={client}><EditTicketTypesForm eventId={7} event={event} open /></QueryClientProvider>);
+	const [first, second, both] = screen.getAllByRole("checkbox");
+	fireEvent.click(both);
+	fireEvent.change(screen.getByLabelText("Цена вида билета 1"), { target: { value: "500" } });
+	fireEvent.click(second);
+	fireEvent.click(first);
+	expect(screen.getAllByLabelText(/Название вида билета/).map(field => (field as HTMLInputElement).value))
+		.toEqual(["Вход 31", "Вход 01", "Вход Все дни"]);
+	expect(screen.getByDisplayValue("500")).toBe(screen.getByLabelText("Цена вида билета 3"));
+});
+
+test("waits for the invalidated catalog and only submits edits made to the original draft", async () =>
+{
+	const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+	clients.push(client);
+	const catalog = (price: number) => ({
+		eventId: 7, categories: [{ id: 4, name: "Стандарт", variants: [{
+			id: 9, categoryId: 4, name: "Стандарт", price, quantity: null, dayOffsets: [0], deleted: false, onlineSaleEnabled: false,
+		}] }],
+	});
+	const key = ["ticket_catalog", "7"];
+	client.setQueryData(key, catalog(100));
+	await client.invalidateQueries({ queryKey: key });
+	let finish!: (response: Response) => void;
+	const fetchMock = vi.fn().mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; })).mockResolvedValue(new Response(JSON.stringify(catalog(200))));
+	vi.stubGlobal("fetch", fetchMock);
+	const view = render(<QueryClientProvider client={client}><EditTicketTypesForm eventId={7} event={event} open /></QueryClientProvider>);
+	expect(screen.queryByDisplayValue("100")).toBeNull();
+	finish(new Response(JSON.stringify(catalog(150))));
+	expect(await screen.findByDisplayValue("150")).toBeTruthy();
+	fireEvent.change(screen.getByLabelText("Название вида билета 1"), { target: { value: "Вход" } });
+	client.setQueryData(key, catalog(200));
+	view.rerender(<QueryClientProvider client={client}><EditTicketTypesForm eventId={7} event={event} open /></QueryClientProvider>);
+	fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+	await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+	expect(JSON.parse(fetchMock.mock.calls[1][1].body).typeChanges).toEqual([{ action: "update", id: 9, name: "Вход" }]);
+});
+
 test("restores the original deleted days variant without changing its saved settings", async () =>
 {
 	const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
@@ -23,9 +78,8 @@ test("restores the original deleted days variant without changing its saved sett
 	client.setQueryData(["ticket_types", "7"], []);
 	const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...catalog, categories: [{ ...catalog.categories[0], variants: [{ ...variant, deleted: false, available: true }] }] })));
 	vi.stubGlobal("fetch", fetchMock);
-	const event: EventData = { onlineSalesConfigured: true, id: 7, name: "Два", date: "2026-10-31", active: true, endDate: "2026-11-01", dayCount: 2, days: [{ id: 1, dayOffset: 0, date: "2026-10-31" }, { id: 2, dayOffset: 1, date: "2026-11-01" }] };
 	render(<QueryClientProvider client={client}><EditTicketTypesForm eventId={7} event={event} open /></QueryClientProvider>);
-	fireEvent.click(screen.getByLabelText("Оба дня"));
+	fireEvent.click(screen.getByLabelText("Все дни"));
 	expect((screen.getByLabelText("Название вида билета 1") as HTMLInputElement).value).toBe("Ручное имя");
 	expect((screen.getByLabelText("Цена вида билета 1") as HTMLInputElement).value).toBe("0");
 	expect((screen.getByLabelText("Количество вида билета 1") as HTMLInputElement).value).toBe("25");

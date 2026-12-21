@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useMutationUpdateCatalog, useTicketCatalog, type CatalogChanges, type CatalogVariant, type TicketCategory } from "../../api/ticketTypes";
+import { useMutationUpdateCatalog, useTicketCatalog, type CatalogChanges, type CatalogVariant, type TicketCatalog, type TicketCategory } from "../../api/ticketTypes";
 import type { EventData } from "../../api/events";
 import displayError from "../../utils/displayError";
 import useStateObj from "../../utils/useStateObj";
@@ -56,25 +56,25 @@ export default function EditTicketTypesForm({ eventId, event, open, close }: Edi
 {
 	const catalog = useTicketCatalog(eventId);
 	const draft = useStateObj<CategoryDraft[]>([]);
-	const initialized = useRef<string | null>(null);
+	const original = useRef<TicketCatalog | null>(null);
 	const mutation = useMutationUpdateCatalog(eventId, close);
 	const multiday = event.dayCount > 1;
 	const dayChoices = multiday ? [
 		...event.days.map(day => ({ offsets: [day.dayOffset], label: calendarDayLabel(day.date), suffix: day.date.slice(-2) })),
-		{ offsets: event.days.map(day => day.dayOffset), label: "Оба дня", suffix: "оба" },
+		{ offsets: event.days.map(day => day.dayOffset), label: "Все дни", suffix: "Все дни" },
 	] : [];
 	const { reset } = mutation;
 	useEffect(() =>
 	{
 		const setDraft = draft.set;
-		if (!open) { initialized.current = null; reset(); }
-		else if (catalog.data && initialized.current != String(eventId))
+		if (!open) { original.current = null; reset(); }
+		else if (catalog.isSuccess && !catalog.isFetching && !catalog.isStale && original.current?.eventId != Number(eventId))
 		{
+			original.current = catalog.data;
 			setDraft(catalog.data.categories.map(categoryDraft));
-			initialized.current = String(eventId);
 		}
-	}, [open, eventId, catalog.data, draft.set, reset]);
-	const busy = mutation.isPending || !catalog.isSuccess;
+	}, [open, eventId, catalog.data, catalog.isSuccess, catalog.isFetching, catalog.isStale, draft.set, reset]);
+	const busy = mutation.isPending || !catalog.isSuccess || catalog.isFetching || catalog.isStale;
 	function patchCategory(key: string, patch: Partial<CategoryDraft>)
 	{
 		draft.set(previous => previous.map(category => category.key == key ? { ...category, ...patch } : category));
@@ -88,7 +88,12 @@ export default function EditTicketTypesForm({ eventId, event, open, close }: Edi
 		const index = category.variants.findIndex(variant => variant.dayOffsets.join(",") == offsets.join(","));
 		if (index >= 0) patchVariant(category.key, index, { selected: !category.variants[index].selected });
 		else
-			patchCategory(category.key, { variants: [...category.variants, { name: `${category.name} ${suffix}`.trim(), price: null, quantity: null, dayOffsets: offsets, selected: true, onlineSaleEnabled: false }] });
+		{
+			const prefix = Array.from(category.name.trim()).slice(0, 64 - suffix.length - 1).join("").trimEnd();
+			const variants = [...category.variants, { name: `${prefix} ${suffix}`.trim(), price: null, quantity: null, dayOffsets: offsets, selected: true, onlineSaleEnabled: false }];
+			variants.sort((a, b) => a.dayOffsets.length - b.dayOffsets.length || a.dayOffsets[0] - b.dayOffsets[0]);
+			patchCategory(category.key, { variants });
+		}
 	}
 	function add()
 	{
@@ -97,8 +102,11 @@ export default function EditTicketTypesForm({ eventId, event, open, close }: Edi
 	let rowNumber = 0;
 	return <Popup open={open} close={close} title="Изменение видов билетов">
 		{displayError(catalog)}{displayError(mutation)}
-		{(catalog.isLoading || mutation.isPending) && <Spinner />}
-		<Form className={`${styles.typesForm} ${!multiday ? styles.singleDay : ""}`} disabled={busy} onSubmit={() => mutation.mutate(catalogChanges(draft.v, catalog.data?.categories ?? [], multiday))}>
+		{(catalog.isFetching || mutation.isPending) && <Spinner />}
+		<Form className={`${styles.typesForm} ${!multiday ? styles.singleDay : ""}`} disabled={busy} onSubmit={() =>
+		{
+			if (original.current && !busy) mutation.mutate(catalogChanges(draft.v, original.current.categories, multiday));
+		}}>
 			{!draft.v.some(category => !category.removed) && <p className="muted">{multiday ? "Добавьте категорию, затем выберите варианты по дням и укажите их цены и лимиты." : "Добавьте вид билета, укажите его название, цену и лимит. Пустой лимит — без ограничений."}</p>}
 			{!multiday && draft.v.some(category => !category.removed) && <div className={styles.typeLabels} aria-hidden="true"><span>Название</span><span>Цена, ₽</span><span>Лимит</span><span /></div>}
 			{draft.v.filter(category => !category.removed).map(category => <div key={category.key} className={`${styles.category} ${multiday ? styles.categoryGroup : ""}`}>
@@ -118,7 +126,7 @@ export default function EditTicketTypesForm({ eventId, event, open, close }: Edi
 				{
 					if (!variant.selected || (!multiday && variant.dayOffsets.some(offset => offset > 0))) return null;
 					const number = ++rowNumber;
-					return <div key={variant.id ?? `new-${index}`} className={styles.variant}>
+					return <div key={variant.id ?? `new-${variant.dayOffsets.join(",")}`} className={styles.variant}>
 						<div className={styles.typeRow}>
 							<label className={`${styles.typeField} ${styles.variantName}`}><span>Название</span><input aria-label={`Название вида билета ${number}`} placeholder="Название" type="text" required value={variant.name} disabled={busy} onChange={e => patchVariant(category.key, index, { name: e.target.value })} /></label>
 							<label className={styles.typeField}><span>Цена, ₽</span><input aria-label={`Цена вида билета ${number}`} type="number" min={0} step={1} placeholder="не указана" value={variant.price ?? ""} disabled={busy} onChange={e => patchVariant(category.key, index, { price: e.target.value == "" ? null : Number(e.target.value) })} /></label>

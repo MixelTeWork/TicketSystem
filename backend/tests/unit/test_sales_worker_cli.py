@@ -161,7 +161,7 @@ def test_help_exits_before_importing_application_or_reading_secrets(monkeypatch,
     original_import = builtins.__import__
 
     def guarded_import(name, *args, **kwargs):
-        assert name != "main", "CLI help must not import the configured application"
+        assert name not in ("main", "application"), "CLI help must not import the configured application"
         return original_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", guarded_import)
@@ -388,7 +388,7 @@ def test_cli_has_no_command_or_retry_option_to_declare_payment_paid(monkeypatch,
     original_import = builtins.__import__
 
     def guarded_import(name, *args, **kwargs):
-        assert name != "main", "Invalid commands must fail before opening the application"
+        assert name not in ("main", "application"), "Invalid commands must fail before opening the application"
         return original_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", guarded_import)
@@ -507,9 +507,14 @@ def test_cli_dispatches_inside_the_runtime_context_without_running_setup(
         calls.append(("delivery", identifier, resend_sent))
         return True
 
-    runtime = ModuleType("main")
-    runtime.app = Application()
-    monkeypatch.setitem(sys.modules, "main", runtime)
+    runtime = ModuleType("application")
+
+    def create_application(*, register_routes):
+        assert not register_routes
+        return Application()
+
+    runtime.create_application = create_application
+    monkeypatch.setitem(sys.modules, "application", runtime)
     monkeypatch.setattr(worker, "run_worker", run)
     monkeypatch.setattr(admin, "list_jobs", list_jobs)
     monkeypatch.setattr(admin, "retry_job", retry_job)

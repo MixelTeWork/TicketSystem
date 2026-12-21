@@ -1,4 +1,5 @@
 from bafser import (
+    batchable,
     JsonOpt,
     TJson,
     doc_api,
@@ -20,6 +21,7 @@ bp = Blueprint("events", __name__)
 
 
 @bp.route("/api/events")
+@batchable
 @doc_api(res=list[EventListData | EventData], desc="Доступные события")
 @protected_route(perms_any=[Operations.page_events, Operations.scan_tickets])
 def events():
@@ -61,6 +63,7 @@ def add_event():
 
 
 @bp.route("/api/events/<int:eventId>")
+@batchable
 @doc_api(res=EventData, desc="Получить событие")
 @protected_route(perms=Operations.page_events)
 @access_required_by_eventId

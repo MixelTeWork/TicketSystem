@@ -62,11 +62,12 @@ jobs:
     permissions:
       contents: read
     env:
-      E2E_WORK_DIR: ${{ runner.temp }}/ticketsystem-e2e
       E2E_LOCAL_BAFSER: "0"
       E2E_NODE_BASE: node:22-bookworm-slim
     steps:
     - uses: actions/checkout@v4
+    - name: Set the browser workspace
+      run: echo "E2E_WORK_DIR=$RUNNER_TEMP/ticketsystem-e2e" >> "$GITHUB_ENV"
     - name: Run real browser, HTTP and MySQL smoke
       run: bash scripts/e2e/run.sh admin --smoke
     - name: Package the tested admin build

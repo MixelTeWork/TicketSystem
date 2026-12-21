@@ -21,6 +21,16 @@ test("uses eligible visits as denominator and counts used tickets separately", (
 	expect(within(total).getByText("(70%)")).toBeTruthy();
 	expect(within(total).getByText("(66%)")).toBeTruthy();
 });
+test("keeps a deleted first day in its position among the active variants", () =>
+{
+	const stats = rows.map(row => ({ ...row, categoryId: 10, categoryName: rows[0].categoryName, deleted: row.typeId == 1 }));
+	const types = stats.slice(1).map(row => ({
+		id: row.typeId, categoryId: row.categoryId, name: row.name, price: 100, imageId: null, pattern: null,
+		quantity: null, dayOffsets: row.dayOffsets, validDates: row.validDates, onlineSaleEnabled: false,
+	}));
+	render(<EventStatistics event={event} rows={stats} types={types} canEdit={false} edit={vi.fn()} />);
+	expect(screen.getAllByText(/^(Первый \(удалён\)|Второй|Оба)$/).map(node => node.textContent)).toEqual(["Первый (удалён)", "Второй", "Оба"]);
+});
 test("shows historical visits with no current eligibility and hides the deleted design action", () =>
 {
 	const deleted = { ...rows[0], deleted: true, count: 1, byDay: [{ eventDayId: 1, dayOffset: 0, date: "2026-10-20", checkedIn: 2, eligible: 1 }, { eventDayId: 2, dayOffset: 1, date: "2026-10-21", checkedIn: 1, eligible: 0 }] };

@@ -26,7 +26,7 @@ export default function HelpNotices()
 	const user = useUser();
 	const safeScreen = /^\/(?:events(?:\/\d+)?|staff|fonts|managers)?$/.test(location.pathname);
 	const [available, setAvailable] = useState(false);
-	const notices = useHelpNotices(safeScreen && available);
+	const notices = useHelpNotices(safeScreen);
 	const [deferred, setDeferred] = useState<DeferredNotices | null>(null);
 	const storageKey = `help-notice-deferred:${user.data?.id}`;
 	const sessionId = notices.data?.sessionId;

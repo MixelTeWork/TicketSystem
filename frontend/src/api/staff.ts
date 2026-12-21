@@ -7,8 +7,8 @@ const url = "/api/staff";
 export const queryKey = () => ["staff"];
 export const queryKeyEvent = (id: ItemId) => [...queryKey(), `${id}`];
 
-export const useStaff = stdQuery<StaffMember[]>(queryKey(), url);
-export const useStaffEvent = itemQuery<UserData[]>(queryKeyEvent, id => `/api/events/${id}/staff`);
+export const useStaff = stdQuery<StaffMember[]>(queryKey(), url, { batch: true });
+export const useStaffEvent = itemQuery<UserData[]>(queryKeyEvent, id => `/api/events/${id}/staff`, { batch: true });
 export function useMutationUpdateStaff(eventId: ItemId, onSuccess?: () => void)
 {
 	const useUpdate = stdMutation<number[], UserData[]>(`/api/events/${eventId}/staff`, (client, data) =>

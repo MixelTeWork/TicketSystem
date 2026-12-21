@@ -60,15 +60,16 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Invalid search text or offset")
 
     # Import after argument parsing: --help works without application secrets.
-    # The production main config keeps AUTO_SETUP=False for ordinary imports.
+    # Production workers use the same configuration as WSGI, without HTTP routes.
     from bafser import PublicError
 
-    from main import app
+    from application import create_application
     from services.sales.admin import configure_sale, find_orders, inspect_order, list_jobs, list_sales, retry_job
     from services.sales.delivery import retry_order_delivery
     from services.sales.payments import confirm_unpaid_closure, get_sales_gateway, reconcile_order_payment, resolve_payment_review
     from services.sales.worker import WorkerConfig, run_worker
 
+    app = create_application(register_routes=False)
     try:
         with app.app_context():
             if args.command == "run":
@@ -129,4 +130,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    import sys
+
+    arguments = sys.argv[1:]
+    sys.argv[1:] = []
+    raise SystemExit(main(arguments))

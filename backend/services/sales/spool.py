@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import struct
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -122,8 +123,7 @@ def cleanup_spooled_png(*, now: datetime, config: SpoolConfig, limit: int = 100)
         directory = _directory(config)
         if not directory.exists():
             return 0
-        names = _cleanup_names(directory, _read_cleanup_cursor(directory), limit)
-        for name in names:
+        for name in cleanup_batch(directory, directory / _CLEANUP_CURSOR, limit, _cleanup_name):
             path = directory / name
             try:
                 if _TEMP_BASENAME.fullmatch(name):
@@ -138,8 +138,6 @@ def cleanup_spooled_png(*, now: datetime, config: SpoolConfig, limit: int = 100)
                     removed += 1
             except FileNotFoundError:
                 continue
-        if names:
-            _write_cleanup_cursor(directory, names[-1])
         return removed
     except OSError:
         raise SpoolError("spool_unavailable") from None
@@ -231,32 +229,32 @@ def _cleanup_name(name: str) -> bool:
     return len(name) <= _CURSOR_LIMIT and (_BASENAME.fullmatch(name) is not None or _TEMP_BASENAME.fullmatch(name) is not None)
 
 
-def _read_cleanup_cursor(directory: Path) -> str:
+def _read_cleanup_cursor(path: Path, matches: Callable[[str], bool]) -> str:
     limit = _CURSOR_LIMIT + 1
-    stored = _read_regular(directory / _CLEANUP_CURSOR, limit, read_size=limit)
+    stored = _read_regular(path, limit, read_size=limit)
     if stored is None:
         return ""
     raw, _ = stored
     try:
         name = raw.decode("ascii").removesuffix("\n")
-        return name if _cleanup_name(name) else ""
+        return name if matches(name) else ""
     except UnicodeError:
         return ""
 
 
-def _write_cleanup_cursor(directory: Path, name: str) -> None:
-    atomic_write(directory / _CLEANUP_CURSOR, name.encode("ascii") + b"\n", temp_prefix=".ticket-")
-
-
-def _cleanup_names(directory: Path, cursor: str, limit: int) -> list[str]:
+def cleanup_batch(directory: Path, cursor_path: Path, limit: int, matches: Callable[[str], bool]) -> Iterator[str]:
+    """Visit up to limit matching files per pass, keeping progress in a private directory."""
+    cursor = _read_cleanup_cursor(cursor_path, matches)
     # scandir has no portable persistent resume cookie. Enumerate names only;
     # nsmallest bounds memory and the following stat/header work to this budget.
     with os.scandir(directory) as entries:
-        names = heapq.nsmallest(limit, (entry.name for entry in entries if _cleanup_name(entry.name) and entry.name > cursor))
+        names = heapq.nsmallest(limit, (entry.name for entry in entries if matches(entry.name) and entry.name > cursor))
     if cursor and len(names) < limit:
         with os.scandir(directory) as entries:
-            names.extend(heapq.nsmallest(limit - len(names), (entry.name for entry in entries if _cleanup_name(entry.name) and entry.name <= cursor)))
-    return names
+            names.extend(heapq.nsmallest(limit - len(names), (entry.name for entry in entries if matches(entry.name) and entry.name <= cursor)))
+    yield from names
+    if names:
+        atomic_write(cursor_path, names[-1].encode("ascii") + b"\n", temp_prefix=".ticket-")
 
 
 def _cleanup_header(path: Path, *, config: SpoolConfig) -> tuple[float, float] | None:

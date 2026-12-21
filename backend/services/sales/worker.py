@@ -24,6 +24,7 @@ from services.sales.delivery import DeliveryConfig, deliver_order, exhaust_order
 from services.sales.orders import IssueStatus, expire_order, issue_order, retry_sales_transaction, unchecked_closed_payment
 from services.sales.payments import ReconcileStatus, get_sales_gateway, reconcile_order_payment
 from services.sales.spool import SpoolError, cleanup_spooled_png
+from services.sales.ticket_files import cleanup_ticket_files
 from utils.dates import as_utc_naive
 from utils.file_lock import try_file_lock
 
@@ -125,6 +126,11 @@ def run_worker(*, config: WorkerConfig | None = None, sales_config: SalesConfig 
                 cleaned = cleanup_spooled_png(now=_now(), config=delivery.spool, limit=config.cleanup_limit)
             except (OSError, SpoolError):
                 logging.exception("sales_spool_cleanup_failed")
+        if monotonic() < deadline:
+            try:
+                cleanup_ticket_files(sales, now=_now(), limit=config.cleanup_limit)
+            except OSError:
+                logging.error("ticket_file_cleanup_failed")
         counts = dict(completed=0, deferred=0, failed=0, lost_leases=0)
         processed = 0
         while processed < config.max_jobs and monotonic() < deadline:

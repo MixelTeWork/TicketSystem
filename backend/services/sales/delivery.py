@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -19,9 +20,10 @@ from data.sales.order import Order, format_order_number
 from data.sales.states import DeliveryState, FulfillmentState
 from data.ticket_type import TicketType
 from integrations.mail import MailConfig, MailError, MailPartData, MailTransport, PngAttachment, build_ticket_message
-from services.sales.config import MAX_ORDER_ITEMS
+from services.sales.config import MAX_ORDER_ITEMS, get_sales_config
 from services.sales.orders import complete_ticket_links, lock_order, lock_order_items, lock_order_tickets, retry_sales_transaction
 from services.sales.spool import SpoolConfig, SpoolError, delete_spooled_png, get_spooled_png_size, load_spooled_png, store_spooled_png
+from services.sales.ticket_files import publish_ticket_files
 from utils.dates import as_utc_naive
 from utils.ticket_rendering import RenderError, RenderLimits, TicketRenderBatch, TicketRenderData, TicketRenderResources, ticket_pattern_font_ids
 
@@ -118,7 +120,8 @@ def deliver_order(
         if selected is None:
             created_at = _now(now)
             groups = _pack(snapshot, identifiers, fingerprints, config, batch=1, created_at=created_at, now=now)
-            _persist_plan(snapshot, groups, config=config, lease=lease, source="initial", created_at=created_at, now=now)
+            if _persist_plan(snapshot, groups, config=config, lease=lease, source="initial", created_at=created_at, now=now):
+                _publish_initial_tickets(snapshot, fingerprints, config, now)
             return DeliveryOutcome(False, 1)
         message = _build_part_message(snapshot, selected, identifiers, fingerprints, config, now)
         if message is None:
@@ -321,6 +324,8 @@ class _Part:
 @dataclass(frozen=True)
 class _Snapshot:
     order_id: int
+    order_ref: str
+    files_expire_at: datetime
     buyer_email: str = field(repr=False)
     tickets: tuple[_TicketInput, ...]
     parts: tuple[_Part, ...]
@@ -497,6 +502,8 @@ def _snapshot(session: Session, order_id: int, config: DeliveryConfig, *, lease:
         raise _DeliveryError("delivery_lease_lost", retryable=True)
     return _Snapshot(
         order.id,
+        order.publicRef,
+        min(order.accessExpiresAt, order.createdAt + timedelta(days=1)),
         order.buyerEmail,
         tuple(inputs),
         tuple(
@@ -579,6 +586,23 @@ def _attachment(entry: _TicketInput, fingerprints: dict[int, str], config: Deliv
     if png is None:
         raise _DeliveryError("delivery_cache_changed", retryable=True)
     return PngAttachment(entry.position, entry.data.code, png)
+
+
+def _publish_initial_tickets(snapshot: _Snapshot, fingerprints: dict[int, str], config: DeliveryConfig, now: datetime | None) -> None:
+    # Only the initial plan publishes a copy. Corrections, retries and refunds do not rewrite it.
+    def images():
+        for entry in snapshot.tickets:
+            if not entry.deleted:
+                attachment = _attachment(entry, fingerprints, config, now)
+                yield entry.position or 1, entry.data.person_name or "", entry.data.type_name, attachment.png
+
+    try:
+        publish_ticket_files(
+            get_sales_config(), snapshot.order_ref, snapshot.files_expire_at, len(snapshot.tickets), images(), now=_now(now),
+        )
+    except (OSError, SpoolError, _DeliveryError):
+        # A failed web copy must not interrupt delivery or expose private filenames in the logs.
+        logging.error("ticket_publication_failed order_id=%s", snapshot.order_id)
 
 
 def _build_part_message(

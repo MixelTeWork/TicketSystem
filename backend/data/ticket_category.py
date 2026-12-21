@@ -8,12 +8,11 @@ from sqlalchemy import ForeignKey, Integer, orm, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from data import Tables
-from data.ticket_type import CatalogVariantData
+from data.ticket_type import CatalogVariantData, TicketType
 from data.user import User
 
 if TYPE_CHECKING:
     from data.event import Event
-    from data.ticket_type import TicketType
 
 
 class TicketCategoryData(TypedDict):
@@ -36,7 +35,9 @@ class TicketCategory(SqlAlchemyBase, ObjMixin):
     name: Mapped[str] = mapped_column(TruncateString(64), nullable=False)
 
     event: Mapped[Event] = orm.relationship("Event", back_populates="categories", init=False)
-    variants: Mapped[list[TicketType]] = orm.relationship("TicketType", back_populates="category", init=False, default_factory=list)
+    variants: Mapped[list[TicketType]] = orm.relationship(
+        "TicketType", back_populates="category", order_by=TicketType.display_order, init=False, default_factory=list,
+    )
 
     @staticmethod
     def add(actor: User, event: Event, name: str, now: datetime) -> TicketCategory:
@@ -65,7 +66,6 @@ class TicketCategory(SqlAlchemyBase, ObjMixin):
         from sqlalchemy.orm.attributes import set_committed_value
 
         from data.event import Event
-        from data.ticket_type import TicketType
         from services.sales.catalog import queue_catalog_update
 
         event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
@@ -97,13 +97,12 @@ class TicketCategory(SqlAlchemyBase, ObjMixin):
         return {
             "id": self.id,
             "name": self.name,
-            "variants": [variant.get_catalog_dict() for variant in sorted(self.variants, key=lambda item: item.number)],
+            "variants": [variant.get_catalog_dict() for variant in self.variants],
         }
 
     @staticmethod
     def catalog_for_event(eventId: int, *, db_sess: Session | None = None) -> TicketCatalogData:
         session = db_sess if db_sess is not None else get_db_session()
-        from data.ticket_type import TicketType
         from data.ticket_type_day import TicketTypeDay
 
         categories = (

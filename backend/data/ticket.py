@@ -339,7 +339,10 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         total = base.count()
         has_auth = base.with_entities(Ticket.id).filter(Ticket.authOnPltf.is_(True)).first() is not None
         types = (
-            session.query(TicketType.id, TicketType.name, TicketType.deleted).filter(TicketType.eventId == eventId).order_by(TicketType.number).all()
+            session.query(TicketType.id, TicketType.name, TicketType.deleted)
+            .filter(TicketType.eventId == eventId)
+            .order_by(*TicketType.display_order())
+            .all()
         )
         promos = [
             row[0]
@@ -416,7 +419,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
                 orm.joinedload(TicketType.event).selectinload(Event.all_days),
                 orm.selectinload(TicketType.days).joinedload(TicketTypeDay.day),
             )
-            .order_by(TicketType.number)
+            .order_by(*TicketType.display_order())
             .all()
         )
         checkins_per_ticket = (

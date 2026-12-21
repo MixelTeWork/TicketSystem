@@ -67,6 +67,9 @@ NEXT_WRITTEN=0
 cleanup() {
     local status=$?
     trap - EXIT
+    if [[ "$ACTIVATED" == 1 && -f "$BASE/.activation-pending" && ! -e "$PUBLIC/index.wsgi.next" ]]; then
+        touch -- "$BASE/storage/.maintenance"
+    fi
     if [[ "$NEXT_WRITTEN" == 1 ]]; then
         rm -f -- "$PUBLIC/index.wsgi.next" || true
     fi
@@ -262,17 +265,30 @@ print("WSGI preflight OK")
 PY
 )
 
-# Копия активного WSGI для ручного отката.
-if [[ -f "$PUBLIC/index.wsgi" ]]; then
-    cp -p -- "$PUBLIC/index.wsgi" "$BASE/index.wsgi.previous"
-fi
+# Publish the immutable resources first. The SPA keeps using the previous release until verification.
+ADMIN_BUILD="$RELEASE/scripts/admin_build.py"
+"$PYTHON_BIN" "$ADMIN_BUILD" prepare "$RELEASE" "$PUBLIC"
+activate_admin() {
+    if ! "$PYTHON_BIN" "$ADMIN_BUILD" activate "$RELEASE" "$PUBLIC"; then
+        touch -- "$BASE/storage/.maintenance"
+        fail "Admin activation failed after WSGI switch. Maintenance enabled. Repair or rollback before reopening."
+    fi
+    rm -f -- "$BASE/.activation-pending"
+}
 
-# Bootstrap the previous pointer from an older generated WSGI when necessary.
-PREVIOUS=""
-if [[ -L "$BASE/current" ]]; then
-    PREVIOUS="$(readlink -f -- "$BASE/current")"
-elif [[ -f "$BASE/index.wsgi.previous" ]]; then
-    PREVIOUS="$("$PYTHON_BIN" - "$BASE/index.wsgi.previous" <<'PY'
+# Копия активного WSGI для ручного отката.
+# A retry must retain the last verified rollback pair until both switches succeed.
+if [[ ! -e "$BASE/.activation-pending" ]]; then
+    if [[ -f "$PUBLIC/index.wsgi" ]]; then
+        cp -p -- "$PUBLIC/index.wsgi" "$BASE/index.wsgi.previous"
+    fi
+
+    # Bootstrap the previous pointer from an older generated WSGI when necessary.
+    PREVIOUS=""
+    if [[ -L "$BASE/current" ]]; then
+        PREVIOUS="$(readlink -f -- "$BASE/current")"
+    elif [[ -f "$BASE/index.wsgi.previous" ]]; then
+        PREVIOUS="$("$PYTHON_BIN" - "$BASE/index.wsgi.previous" <<'PY'
 import ast
 import sys
 with open(sys.argv[1], encoding="utf-8") as stream:
@@ -283,14 +299,17 @@ for statement in tree.body:
             print(statement.value.value)
             break
 PY
-)"
+    )"
+    fi
+    if [[ -n "$PREVIOUS" ]]; then
+        case "$PREVIOUS" in "$BASE/releases/"*) ;; *) fail "Previous release is outside releases/" ;; esac
+        [[ -d "$PREVIOUS" ]] || fail "Previous release is missing"
+        ln -s -- "$PREVIOUS" "$BASE/current.next"
+        mv -Tf -- "$BASE/current.next" "$BASE/current.previous"
+    fi
 fi
-if [[ -n "$PREVIOUS" ]]; then
-    case "$PREVIOUS" in "$BASE/releases/"*) ;; *) fail "Previous release is outside releases/" ;; esac
-    [[ -d "$PREVIOUS" ]] || fail "Previous release is missing"
-    ln -s -- "$PREVIOUS" "$BASE/current.next"
-    mv -Tf -- "$BASE/current.next" "$BASE/current.previous"
-fi
+cp -- "$ADMIN_BUILD" "$BASE/admin_build.py.next"
+mv -f -- "$BASE/admin_build.py.next" "$BASE/admin_build.py"
 cp -- "$RELEASE/worker.sh" "$BASE/worker.sh.next"
 cp -- "$RELEASE/rollback.sh" "$BASE/rollback.sh.next"
 chmod 700 -- "$BASE/worker.sh.next" "$BASE/rollback.sh.next"
@@ -301,6 +320,7 @@ cp -- "$TMP/index.wsgi" "$PUBLIC/index.wsgi.next"
 NEXT_WRITTEN=1
 chmod 755 -- "$PUBLIC/index.wsgi.next"
 
+touch -- "$BASE/.activation-pending"
 echo "Activating $VERSION"
 # При аварии между mv и установкой флага нельзя удалять уже активный релиз.
 ACTIVATED=1
@@ -341,6 +361,7 @@ if [[ -n "$DEPLOY_HEALTH_URL" ]]; then
             consecutive=$((consecutive + 1))
             echo "HTTP check $attempt: matching commit ($consecutive consecutive)"
             if [[ "$consecutive" -ge 3 ]]; then
+                activate_admin
                 echo "Deployment verified: $VERSION"
                 exit 0
             fi
@@ -351,7 +372,8 @@ if [[ -n "$DEPLOY_HEALTH_URL" ]]; then
         sleep 2
     done
 
-    echo "ERROR: new release was NOT verified over HTTP." >&2
+    touch -- "$BASE/storage/.maintenance"
+    echo "ERROR: new release was NOT verified over HTTP. Admin entry point unchanged. Maintenance enabled." >&2
     echo "WSGI was already switched to $RELEASE; no automatic rollback was made." >&2
     echo "Check mod_wsgi reload mode, Apache logs, and the HTTP URL." >&2
     exit 1
@@ -360,4 +382,5 @@ else
     echo "Configure it in $BASE/.deploy.conf to check the active commit." >&2
 fi
 
+activate_admin
 echo "Deployed: $VERSION"

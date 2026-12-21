@@ -60,6 +60,27 @@ def clock(monkeypatch: pytest.MonkeyPatch, value: str):
     monkeypatch.setattr("blueprints.tickets.get_datetime_utc", lambda: datetime.fromisoformat(value))
 
 
+def test_variant_display_order_is_shared_across_event_views(logged_in_admin: FlaskClient):
+    client = logged_in_admin
+    event = client.post("/api/events", json={"name": "Order", "date": "2026-10-31T15:00:00Z", "twoDays": True}).get_json()
+    url = f"/api/events/{event['id']}"
+    response = client.post(url + "/ticket_types", json={
+        "categoryChanges": [{"action": "add", "clientId": key, "name": key} for key in ("B", "A")],
+        "typeChanges": [
+            {"action": "add", "categoryRef": {"clientId": key}, "dayOffsets": days,
+             "name": key + name, "price": 100, "quantity": None}
+            for name, days in (("Both", [0, 1]), ("Second", [1]), ("First", [0])) for key in ("B", "A")
+        ],
+    })
+    assert response.status_code == 200
+    expected = ["BFirst", "BSecond", "BBoth", "AFirst", "ASecond", "ABoth"]
+    for catalog in (response.get_json(), client.get(url + "/ticket_categories").get_json()):
+        assert [v["name"] for category in catalog["categories"] for v in category["variants"]] == expected
+    for route in ("/ticket_types", "/tickets_stats"):
+        assert [row["name"] for row in client.get(url + route).get_json()] == expected
+    assert [row["name"] for row in client.post(url + "/tickets/page", json={}).get_json()["types"]] == expected
+
+
 def test_period_validation_preserves_duration_and_dates(multiday: MultidayContext):
     client, event, _, variants = multiday
     assert event["dayCount"] == 2

@@ -72,7 +72,7 @@ async function openShop(page, fixture)
 
 function ticketCard(page, type)
 {
-	return page.getByTestId("sale-ticket-type").filter({ has: page.getByRole("heading", { name: type.name, exact: true }) });
+	return page.locator(`[data-testid="sale-ticket-type"][data-type-id="${type.id}"]`);
 }
 
 async function prepareCart(page, fixture, typeIndexes, promoCode = "")
@@ -82,7 +82,7 @@ async function prepareCart(page, fixture, typeIndexes, promoCode = "")
 	const email = `e2e-${suffix}@buyer.test`;
 	const names = typeIndexes.map((_, index) => `Лёша Ёлкин ${suffix} ${index + 1}`);
 	for (const index of typeIndexes)
-		await ticketCard(page, fixture.types[index]).getByRole("button", { name: "Добавить билет", exact: true }).click();
+		await ticketCard(page, fixture.types[index]).getByRole("button", { name: /^(Купить|Добавить) билет$/ }).click();
 	await page.getByLabel("Email покупателя", { exact: true }).fill(email);
 	await page.getByLabel("Повторите email", { exact: true }).fill(email);
 	for (let index = 0; index < names.length; index++)
@@ -244,7 +244,7 @@ async function advanceOrder(request, orderRef, phase = "delivered")
 async function refreshResult(page, orderRef)
 {
 	const refreshed = apiResponse(page, "GET", `${prefix}/orders/${orderRef}`);
-	await page.getByRole("button", { name: "Обновить заказ", exact: true }).click();
+	await page.getByRole("button", { name: "Обновить статус", exact: true }).click();
 	expect((await refreshed).status()).toBe(200);
 }
 
@@ -301,6 +301,107 @@ async function assertDelivery(page, request, cart, tickets)
 	return messages;
 }
 
+async function saveDisplayedTicket(page, position, personName, filename)
+{
+	const viewer = page.getByRole("region", { name: "Билеты заказа" });
+	const image = viewer.getByRole("img", { name: `Билет ${position} с QR-кодом для ${personName}` });
+	await expect(image).toBeVisible();
+	await image.evaluate(element => element.decode());
+	const link = viewer.getByRole("link", { name: "Скачать билет (PNG)" });
+	const src = await image.getAttribute("src");
+	expect(src).toMatch(/^blob:/);
+	await expect(link).toHaveAttribute("href", src);
+	const download = page.waitForEvent("download");
+	await link.click();
+	const file = await download;
+	expect(file.suggestedFilename()).toBe(filename);
+	const stream = await file.createReadStream();
+	const chunks = [];
+	for await (const chunk of stream) chunks.push(chunk);
+	const bytes = Buffer.concat(chunks);
+	expect(bytes.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+	return bytes.toString("base64");
+}
+
+test("E2: dates share a card and quantities follow edits without dropping visitor names", async ({ page }) =>
+{
+	const fixture = readFixture();
+	await page.setViewportSize({ width: 360, height: 800 });
+	await page.addInitScript(() => localStorage.setItem("theme", "dark"));
+	await openShop(page, fixture);
+	const [standard, both, second] = fixture.types.map(type => ticketCard(page, type));
+	const group = page.getByTestId("sale-ticket-category").filter({ has: standard });
+	await expect(group.getByTestId("sale-ticket-type")).toHaveCount(3);
+	const expectedOrder = [fixture.types[0], fixture.types[2], fixture.types[1]];
+	for (const [index, type] of expectedOrder.entries())
+		await expect(group.getByTestId("sale-ticket-type").nth(index)).toHaveAttribute("data-type-id", String(type.id));
+	await expect(both).toContainText("Все дни");
+	await expect(both).not.toContainText(fixture.types[1].name);
+	await expect(page.getByTestId("sale-ticket-category")).toHaveCount(2);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+	await expect(page.getByRole("main").getByRole("link", { name: "event.determination@gmail.com", exact: true })).toHaveAttribute("href", "mailto:event.determination@gmail.com");
+	await expect(page.getByRole("main")).toContainText("Укажите номер заказа, если он уже оформлен.");
+	const buy = standard.getByRole("button", { name: "Купить билет" });
+	const add = standard.getByRole("button", { name: "Добавить билет" });
+	await buy.press("Enter");
+	await expect(add).toBeFocused();
+	await standard.getByRole("button", { name: "Убрать билет" }).press("Space");
+	await expect(buy).toBeFocused();
+	await buy.click();
+	await add.click();
+	const visitors = page.getByTestId("cart-item");
+	await expect(visitors).toHaveCount(2);
+	await visitors.last().getByLabel("Имя посетителя").fill("Лёша Ёлкин");
+	await standard.getByRole("button", { name: "Убрать билет" }).click();
+	await expect(visitors).toHaveCount(1);
+	await expect(visitors.getByLabel("Имя посетителя")).toHaveValue("Лёша Ёлкин");
+	const select = visitors.getByRole("combobox");
+	await expect(select).toHaveCSS("color-scheme", "dark");
+	const choices = select.getByRole("option");
+	await expect(choices).toHaveCount(3);
+	await expect(choices.first()).toHaveCSS("background-color", await select.evaluate(node => getComputedStyle(node).backgroundColor));
+	for (const [index, type] of expectedOrder.entries())
+		await expect(choices.nth(index)).toHaveAttribute("value", String(type.id));
+	await expect(choices.last()).toHaveText("Standard E2E, Все дни");
+	await select.selectOption(String(fixture.types[1].id));
+	await expect(standard.getByRole("button", { name: "Купить билет" })).toBeVisible();
+	await expect(both.getByRole("button", { name: "Убрать билет" })).toBeVisible();
+	await second.getByRole("button", { name: "Купить билет" }).click();
+	await expect(visitors).toHaveCount(2);
+	const summary = page.locator("summary").filter({ hasText: "Ваш заказ" });
+	await expect(summary).toContainText("Билетов: 2 из 20");
+	await summary.click();
+	await expect(page.getByText("Standard E2E, Все дни × 1", { exact: true })).toBeVisible();
+	page.once("dialog", dialog => dialog.dismiss());
+	await page.getByRole("button", { name: "Очистить", exact: true }).click();
+	await expect(visitors).toHaveCount(2);
+	await summary.click();
+	const remove = both.getByRole("button", { name: "Убрать билет" });
+	page.once("dialog", dialog => dialog.dismiss());
+	await remove.click();
+	await expect(visitors).toHaveCount(2);
+	page.once("dialog", dialog => dialog.accept());
+	await remove.click();
+	await expect(visitors).toHaveCount(1);
+	await expect(visitors.getByLabel("Имя посетителя")).toHaveValue("");
+	await visitors.getByRole("button", { name: "Удалить билет 1" }).click();
+	await expect(second.getByRole("button", { name: "Купить билет" })).toBeVisible();
+	await expect(visitors).toHaveCount(0);
+	await expect(summary).toHaveCount(0);
+	await buy.click();
+	const fields = ["Email покупателя", "Повторите email", "Промокод (необязательно)"].map(name => page.getByLabel(name, { exact: true }));
+	await fields[0].fill("first@buyer.test");
+	await fields[1].fill("first@buyer.test");
+	await fields[2].fill("PROMO");
+	await summary.click();
+	page.once("dialog", dialog => dialog.accept());
+	await page.getByRole("button", { name: "Очистить", exact: true }).click();
+	await expect(visitors).toHaveCount(0);
+	await expect(summary).toHaveCount(0);
+	await buy.click();
+	for (const field of fields) await expect(field).toHaveValue("");
+});
+
 test("E2: sold-out catalog, buyer email and purchase consent use the actual static shop", async ({ page }) =>
 {
 	const fixture = readFixture();
@@ -313,8 +414,8 @@ test("E2: sold-out catalog, buyer email and purchase consent use the actual stat
 	await expect(page.locator('script[src*="mc.yandex.ru"], img[src*="mc.yandex.ru"]')).toHaveCount(0);
 	const sold = ticketCard(page, fixture.types[3]);
 	await expect(sold).toContainText("Распродано");
-	await expect(sold.getByRole("button", { name: "Добавить билет", exact: true })).toBeDisabled();
-	await ticketCard(page, fixture.types[0]).getByRole("button", { name: "Добавить билет", exact: true }).click();
+	await expect(sold.getByRole("button")).toHaveCount(0);
+	await ticketCard(page, fixture.types[0]).getByRole("button", { name: "Купить билет", exact: true }).click();
 	await page.getByLabel("Email покупателя", { exact: true }).fill("buyer-one@example.test");
 	await page.getByLabel("Повторите email", { exact: true }).fill("buyer-two@example.test");
 	await page.getByRole("button", { name: "Рассчитать стоимость", exact: true }).click();
@@ -369,15 +470,22 @@ test("E2: mixed partial promo purchase survives repeated payment navigation and 
 	const before = await facts(request);
 	const beforeProviders = await providerSnapshot(request);
 	const cart = await prepareCart(page, fixture, [0, 1, 0], fixture.promos.partial);
+	const summary = page.locator("summary").filter({ hasText: "Ваш заказ" });
+	await expect(summary.locator("strong")).toHaveText("500 ₽");
 	const quote = await calculate(page, fixture);
 	expect(quote.total).toBe(420);
+	await expect(summary.locator("strong")).toHaveText("420 ₽");
+	await summary.click();
+	await expect(page.getByText("Standard E2E, Все дни × 1", { exact: true }).locator("..")).toContainText("240 ₽");
+	await expect(page.getByText(/Standard E2E, .* × 2/).locator("..")).toContainText("180 ₽");
+	await summary.click();
 	expect(quote.discountedCount).toBe(2);
 	expect(quote.items.map(item => item.discountAmount)).toEqual([20, 60, 0]);
 	await expect(page.getByTestId("order-quote")).toContainText(
 		"Оставшихся использований промокода не хватило на все билеты, он был применён к 2 из 3 билетов, с максимально возможной выгодой.",
 	);
-	await expect(page.getByTestId("order-quote").locator("li").nth(0)).toContainText(`${fixture.types[0].name} · ${cart.names[0]} — 80 ₽`);
-	await expect(page.getByTestId("order-quote").locator("li").nth(1)).toContainText(`${fixture.types[1].name} · ${cart.names[1]} — 240 ₽`);
+	await expect(page.getByTestId("order-quote").locator("li").nth(0)).toContainText(`· ${cart.names[0]} — 80 ₽`);
+	await expect(page.getByTestId("order-quote").locator("li").nth(1)).toContainText(`Standard E2E, Все дни · ${cart.names[1]} — 240 ₽`);
 	await expect(page.getByTestId("order-quote").locator("li").nth(2)).not.toContainText("Скидка");
 	const order = await reserve(page, fixture);
 	const ledger = await assertPrivateLedger(page);
@@ -395,6 +503,7 @@ test("E2: mixed partial promo purchase survives repeated payment navigation and 
 	const checked = apiResponse(page, "POST", `${prefix}/orders/${order.orderRef}/payment-check`);
 	await bankAction(page);
 	expect(await (await checked).json()).toMatchObject({ paymentState: "paid" });
+	await expect(page.getByRole("timer")).toHaveCount(0);
 	await expect(page.getByTestId("order-status")).toContainText("Оплата подтверждена");
 	await expect(page.getByRole("button", { name: /оплат[уе]/i })).toHaveCount(0);
 	expect((await providerSnapshot(request)).registrationCalls).toBe(registered.registrationCalls);
@@ -411,12 +520,40 @@ test("E2: mixed partial promo purchase survives repeated payment navigation and 
 	expect(tickets.map(ticket => ticket.price).sort((a, b) => a - b)).toEqual([80, 100, 240]);
 	await refreshResult(page, order.orderRef);
 	await expect(page.getByTestId("order-status")).toContainText("Билеты отправлены на вашу почту");
-	await assertDelivery(page, request, cart, tickets);
+	await expect(page.getByRole("main").getByRole("link", { name: "event.determination@gmail.com", exact: true })).toHaveAttribute("href", "mailto:event.determination@gmail.com");
+	await expect(page.getByRole("main")).toContainText("Укажите номер заказа, если он уже оформлен.");
+	const messages = await assertDelivery(page, request, cart, tickets);
+	const fileRequests = [];
+	const observe = req =>
+	{
+		const url = new URL(req.url());
+		if (url.pathname.startsWith("/ticketshop/catalog/tickets/") || url.pathname.startsWith(prefix))
+			fileRequests.push({ direct: /^\/ticketshop\/catalog\/tickets\/[a-f0-9]{64}\.png$/.test(url.pathname), auth: !!req.headers().authorization });
+	};
+	page.on("request", observe);
+	await page.setViewportSize({ width: 360, height: 800 });
+	await page.getByRole("button", { name: "Показать билеты" }).click();
+	const select = page.getByRole("combobox", { name: "Выберите билет" });
+	await expect(select.getByRole("option")).toHaveCount(3);
+	const attachments = messages.flatMap(message => message.attachments);
+	for (const position of [1, 3])
+	{
+		if (position !== 1) await select.selectOption(String(position));
+		const file = await saveDisplayedTicket(page, position, cart.names[position - 1], `Билет ${position}.png`);
+		expect(file === attachments[position - 1].base64, "The saved PNG must match the email attachment").toBe(true);
+	}
+	expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+	await assertPrivateLedger(page, order.orderRef);
+	page.off("request", observe);
+	expect(fileRequests).toEqual([{ direct: true, auth: false }, { direct: true, auth: false }]);
+	expect(await page.evaluate(() => JSON.stringify(localStorage).includes(".png"))).toBe(false);
+	await page.getByRole("button", { name: "Скрыть билеты" }).click();
+	await expect(page.getByRole("link", { name: "Скачать билет (PNG)" })).toHaveCount(0);
 	await page.reload();
 	await expect(page.getByTestId("order-status")).toContainText("Билеты отправлены на вашу почту");
 	await expect(page.getByRole("button", { name: "Перейти к оплате", exact: true })).toHaveCount(0);
 	await page.getByRole("link", { name: "К билетам", exact: true }).click();
-	await expect(ticketCard(page, fixture.types[0]).getByRole("button", { name: "Добавить билет", exact: true })).toBeEnabled();
+	await expect(ticketCard(page, fixture.types[0]).getByRole("button", { name: "Купить билет", exact: true })).toBeEnabled();
 	await worker(request);
 	const after = await facts(request);
 	expect(after.orders.length).toBe(settled.orders.length);
@@ -429,11 +566,23 @@ test("E2: fixed discount keeps a one-ruble minimum on each ticket without Web Lo
 	await page.addInitScript(() => Object.defineProperty(navigator, "locks", { value: undefined }));
 	const fixture = readFixture();
 	const cart = await prepareCart(page, fixture, [0, 1], fixture.promos.fixed);
+	const visitor = page.getByTestId("cart-item").last().getByRole("combobox");
+	await calculate(page, fixture);
+	await purchaseConsent(page).check();
+	await visitor.selectOption(String(fixture.types[2].id));
+	await expect(page.getByTestId("order-quote")).toHaveCount(0);
+	await expect(page.locator("summary.bar strong")).toHaveText("250 ₽");
+	await visitor.selectOption(String(fixture.types[1].id));
 	const quote = await calculate(page, fixture);
 	expect(quote.items.map(item => item.finalPrice)).toEqual([1, 200]);
 	expect(quote.items.map(item => item.discountAmount)).toEqual([99, 100]);
 	expect(quote.total).toBe(201);
+	await expect(purchaseConsent(page)).not.toBeChecked();
 	const order = await reserve(page, fixture);
+	const other = await page.context().newPage();
+	await other.goto(fixture.shopUrl + "/tickets/result");
+	await expect(other.getByRole("button", { name: "Перейти к оплате" })).toBeEnabled();
+	await expect(other.getByRole("timer")).toBeVisible();
 	const bankId = await goToBank(page, order);
 	const bank = await privateJson(request, `http://providers:8081/__control/orders/${bankId}`);
 	expect(bank.amount).toBe(20_100);
@@ -441,6 +590,10 @@ test("E2: fixed discount keeps a one-ruble minimum on each ticket without Web Lo
 	await bankAction(page);
 	await expect(page.getByTestId("order-status")).toContainText("Оплата подтверждена");
 	expect(await page.evaluate(() => navigator.locks === undefined)).toBe(true);
+	await expect(other.getByTestId("order-status")).toContainText("Оплата подтверждена");
+	await expect(other.getByRole("timer")).toHaveCount(0);
+	await expect(other.getByRole("button", { name: /к оплате|Продолжить оплату/ })).toHaveCount(0);
+	await other.close();
 	const snapshot = await advanceOrder(request, order.orderRef);
 	const tickets = snapshot.tickets.filter(ticket => cart.names.includes(ticket.personName));
 	expect(tickets).toHaveLength(2);
@@ -465,6 +618,7 @@ test("E2: an unstarted reservation expires in real time and restores the last pl
 		expect(expires).toBeLessThanOrEqual(beforeReserve + 10_000);
 		await expect.poll(() => Date.now(), { timeout: 15_000, intervals: [100] }).toBeGreaterThan(expires + 1_000);
 		await expect(page.getByTestId("order-status")).toContainText("Срок оплаты истёк");
+		await expect(page.getByRole("timer")).toHaveCount(0);
 		await expect(page.getByRole("button", { name: "Перейти к оплате", exact: true })).toHaveCount(0);
 		await worker(request);
 		const recorded = orderFact(await facts(request), order.orderRef);
@@ -476,8 +630,7 @@ test("E2: an unstarted reservation expires in real time and restores the last pl
 		other = await page.context().newPage();
 		await openShop(other, fixture);
 		const available = ticketCard(other, fixture.types[2]);
-		await expect(available).toContainText("В продаже");
-		await expect(available.getByRole("button", { name: "Добавить билет", exact: true })).toBeEnabled();
+		await expect(available.getByRole("button", { name: "Купить билет", exact: true })).toBeEnabled();
 	}
 	finally
 	{
@@ -504,7 +657,7 @@ test("E2: a new basket after expiry can verify the old payment without losing ei
 		await expect(page.getByTestId("order-status")).toContainText("Срок оплаты истёк", { timeout: 15_000 });
 		const originalTab = await page.context().newPage();
 		await originalTab.goto(fixture.shopUrl + "/tickets/result");
-		await expect(originalTab.getByRole("button", { name: "Обновить заказ" })).toBeEnabled();
+		await expect(originalTab.getByRole("button", { name: "Обновить статус" })).toBeEnabled();
 		await privateJson(request, "http://control:8001/reservation", { seconds: 1200 });
 		await prepareCart(page, fixture, [0]);
 		await calculate(page, fixture);
@@ -512,7 +665,7 @@ test("E2: a new basket after expiry can verify the old payment without losing ei
 		const ledger = await assertPrivateLedger(page, next.orderRef);
 		await originalTab.reload();
 		await expect(originalTab.getByRole("heading", { name: `Заказ #${old.orderNumber}`, exact: true })).toBeVisible();
-		await expect(originalTab.getByRole("button", { name: "Обновить заказ" })).toBeEnabled();
+		await expect(originalTab.getByRole("button", { name: "Обновить статус" })).toBeEnabled();
 		await originalTab.close();
 		await expect(page.getByRole("button", { name: "Оплатить новый заказ", exact: true })).toHaveCount(0);
 		const verified = apiResponse(page, "POST", `${prefix}/orders/${old.orderRef}/payment-check`);
@@ -532,7 +685,7 @@ test("E2: a new basket after expiry can verify the old payment without losing ei
 		await page.goto(fixture.shopUrl + "/tickets/result");
 		await expect(page.getByRole("heading", { name: `Заказ #${next.orderNumber}`, exact: true })).toBeVisible();
 		expect(await assertPrivateLedger(page, next.orderRef)).toEqual(ledger);
-		await expect(page.getByRole("button", { name: "Обновить заказ" })).toBeEnabled();
+		await expect(page.getByRole("button", { name: "Обновить статус" })).toBeEnabled();
 		const before = await providerSnapshot(request);
 		await page.goto(fixture.shopUrl + "/tickets");
 		const latest = page.locator(".saved-order");
@@ -540,7 +693,7 @@ test("E2: a new basket after expiry can verify the old payment without losing ei
 		await expect(latest.locator("strong")).toHaveText(new Intl.NumberFormat("ru-RU", {
 			style: "currency", currency: "RUB", maximumFractionDigits: 0,
 		}).format(next.total));
-		await expect(latest).toContainText("Забронирован · оплатить до");
+		await expect(latest).toContainText("Забронирован · Время на оплату —");
 		await page.getByText("Предыдущие заказы (1)", { exact: true }).click();
 		await expect(page.getByRole("link", { name: `Заказ #${old.orderNumber}`, exact: true })).toBeVisible();
 		await expect(page.locator(".history li")).toContainText("Оплачен");
@@ -641,6 +794,10 @@ test("E2: staff sees paid purchase facts and can change only the visitor details
 	await expect(staff.getByRole("heading", { name: `Билеты · ${fixture.event.name}`, exact: true })).toBeVisible();
 	await expect(staff.getByRole("row").filter({ has: staff.getByRole("cell", { name: correctedName, exact: true }) })).toBeVisible();
 	await staff.close();
+	await refreshResult(page, order.orderRef);
+	await page.getByRole("button", { name: "Показать билеты" }).click();
+	const png = await saveDisplayedTicket(page, 1, cart.names[0], "Билет.png");
+	expect((await decodePng(page, png)).code).toBe(ticket.code);
 });
 
 test("E2: killing a worker during leased bank IO recovers after the real lease deadline", async ({ page, request }) =>
@@ -715,14 +872,24 @@ test("E2: a manual status check recovers an error without polling or replacing t
 		&& new URL(response.url()).pathname.startsWith(`${prefix}/orders/`));
 	const order = await reserve(page, fixture);
 	expect((await initialStatus).status()).toBe(200);
-	const check = page.getByRole("button", { name: "Обновить заказ", exact: true });
+	const check = page.getByRole("button", { name: "Обновить статус", exact: true });
 	await expect(check).toBeEnabled();
 	const identity = await assertPrivateLedger(page);
 	const fingerprint = await intentFingerprint(page);
 	const before = await facts(request);
 	const providersBefore = await providerSnapshot(request);
 	const path = `${prefix}/orders/${order.orderRef}`;
+	const timer = page.getByRole("timer");
+	await expect(timer).toHaveText(/^Время на оплату — \d{2}:\d{2}$/);
+	async function remainingSeconds()
+	{
+		const [minutes, seconds] = (await timer.innerText()).slice(-5).split(":").map(Number);
+		return minutes * 60 + seconds;
+	}
+	const initialTime = await remainingSeconds();
+	expect(Math.abs(initialTime - (Date.parse(order.expiresAt) - Date.now()) / 1000)).toBeLessThan(2);
 	await page.waitForTimeout(5_500);
+	expect(await remainingSeconds()).toBeLessThan(initialTime);
 	expect((await providerSnapshot(request)).appStatusGets).toBe(providersBefore.appStatusGets);
 	audits.get(page.context()).entries[0].expectHttpFailure({ origin: fixture.shopUrl, method: "GET", path, status: 502 });
 	const failed = page.waitForResponse(response => response.request().method() === "GET"
@@ -802,7 +969,7 @@ test("E2: reserving the last place disables it in the catalog for another tab", 
 	await openShop(other, fixture);
 	const reserved = ticketCard(other, fixture.types[2]);
 	await expect(reserved).toContainText("Все места временно забронированы");
-	await expect(reserved.getByRole("button", { name: "Добавить билет", exact: true })).toBeDisabled();
+	await expect(reserved.getByRole("button")).toHaveCount(0);
 	const snapshot = await facts(request);
 	expect(orderFact(snapshot, order.orderRef)).toMatchObject({ reservationState: "held", paymentState: "not_started", fulfillmentState: "pending" });
 	await other.close();
@@ -852,11 +1019,11 @@ test("E2: a failed status check on retry keeps the original reservation without 
 		const unavailable = apiResponse(page, "POST", path);
 		await retry.click();
 		expect((await unavailable).status()).toBe(202);
-		await expect(page.getByText(/Форму оплаты открыть не удалось. Нажмите «Обновить заказ»/)).toBeVisible();
+		await expect(page.getByText(/Форму оплаты открыть не удалось. Нажмите «Обновить статус»/)).toBeVisible();
 		await refreshResult(page, order.orderRef);
 		await page.reload();
 		await expect(page.getByText(/Форму оплаты открыть не удалось/)).toBeVisible();
-		await expect(page.getByRole("button", { name: "Обновить заказ" })).toBeEnabled();
+		await expect(page.getByRole("button", { name: "Обновить статус" })).toBeEnabled();
 		await expect(resume).toHaveCount(0);
 		await expect(retry).toHaveCount(0);
 		const after = await providerSnapshot(request);
@@ -981,7 +1148,7 @@ test("E2: a twenty-ticket basket is capped and delivered as numbered MIME parts 
 	const cart = await prepareCart(page, fixture, Array.from({ length: 20 }, () => 0));
 	await expect(page.getByTestId("cart-item")).toHaveCount(20);
 	for (const type of fixture.types.slice(0, 2))
-		await expect(ticketCard(page, type).getByRole("button", { name: "Добавить билет", exact: true })).toBeDisabled();
+		await expect(ticketCard(page, type).getByRole("button", { name: /^(Купить|Добавить) билет$/ })).toBeDisabled();
 	const quote = await calculate(page, fixture);
 	expect(quote.items).toHaveLength(20);
 	expect(quote.total).toBe(2_000);
