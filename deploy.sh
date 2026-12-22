@@ -13,7 +13,7 @@ set -euo pipefail
 #   chmod +x deploy.sh
 #
 # Запуск: bash ~/ticketsystem/deploy.sh
-# Необязательный файл ~/ticketsystem/.deploy.conf:
+# В ~/ticketsystem/.deploy.conf задайте адрес админки для проверки версии:
 #   PYTHON_BIN="python3.10"
 #   DEPLOY_HEALTH_URL="https://example.com/"
 #
@@ -45,6 +45,8 @@ DEPLOY_WORKER_WAIT_SECONDS="${DEPLOY_WORKER_WAIT_SECONDS:-180}"
 export TICKETSYSTEM_STORAGE_DIR="$BASE/storage"
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
+
+[[ "$DEPLOY_HEALTH_URL" =~ ^https://[^/?#@[:space:]]+/?$ ]] || fail "Set DEPLOY_HEALTH_URL to the admin HTTPS origin in $BASE/.deploy.conf"
 
 # Требуется та же минорная версия Python, с которой собран mod_wsgi.
 PYTHON_VERSION="$("$PYTHON_BIN" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
@@ -320,13 +322,16 @@ cp -- "$TMP/index.wsgi" "$PUBLIC/index.wsgi.next"
 NEXT_WRITTEN=1
 chmod 755 -- "$PUBLIC/index.wsgi.next"
 
-touch -- "$BASE/.activation-pending"
 echo "Activating $VERSION"
 # При аварии между mv и установкой флага нельзя удалять уже активный релиз.
 ACTIVATED=1
 ln -s -- "$RELEASE" "$BASE/current.next"
 CURRENT_BEFORE=""
 if [[ -L "$BASE/current" ]]; then CURRENT_BEFORE="$(readlink -f -- "$BASE/current")"; fi
+# A retry must preserve the marker if the previous switch was interrupted.
+PENDING_BEFORE=0
+if [[ -e "$BASE/.activation-pending" ]]; then PENDING_BEFORE=1; fi
+touch -- "$BASE/.activation-pending"
 mv -Tf -- "$BASE/current.next" "$BASE/current"
 if ! mv -f -- "$PUBLIC/index.wsgi.next" "$PUBLIC/index.wsgi"; then
     # A handled rename failure must not admit workers from a different release.
@@ -339,6 +344,7 @@ if ! mv -f -- "$PUBLIC/index.wsgi.next" "$PUBLIC/index.wsgi"; then
         touch -- "$BASE/storage/.maintenance"
         fail "WSGI activation and worker restoration failed; maintenance is enabled"
     fi
+    if [[ "$PENDING_BEFORE" == 0 ]]; then rm -f -- "$BASE/.activation-pending"; fi
     fail "WSGI activation failed; the worker pointer was restored"
 fi
 NEXT_WRITTEN=0
@@ -346,41 +352,30 @@ NEXT_WRITTEN=0
 echo "WSGI updated: $VERSION"
 echo "Commit: $SHA"
 
-if [[ -n "$DEPLOY_HEALTH_URL" ]]; then
-    SEP='?'
-    [[ "$DEPLOY_HEALTH_URL" == *'?'* ]] && SEP='&'
-    PROBE_URL="${DEPLOY_HEALTH_URL}${SEP}__deploy_check=${SHA}"
-
-    echo "Checking HTTP delivery of commit $SHA"
-    consecutive=0
-    for attempt in {1..12}; do
-        response=""
-        if response="$(curl -fsS --connect-timeout 5 --max-time 12 \
-            -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
-            "${PROBE_URL}&_probe=${attempt}")" && [[ "$response" == "$SHA" ]]; then
-            consecutive=$((consecutive + 1))
-            echo "HTTP check $attempt: matching commit ($consecutive consecutive)"
-            if [[ "$consecutive" -ge 3 ]]; then
-                activate_admin
-                echo "Deployment verified: $VERSION"
-                exit 0
-            fi
-        else
-            consecutive=0
-            echo "HTTP check $attempt: new commit not confirmed" >&2
+PROBE_URL="${DEPLOY_HEALTH_URL%/}/?__deploy_check=${SHA}"
+echo "Checking HTTP delivery of commit $SHA"
+consecutive=0
+for attempt in {1..12}; do
+    response=""
+    if response="$(curl -fsS --connect-timeout 5 --max-time 12 \
+        -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' \
+        "${PROBE_URL}&_probe=${attempt}")" && [[ "$response" == "$SHA" ]]; then
+        consecutive=$((consecutive + 1))
+        echo "HTTP check $attempt: matching commit ($consecutive consecutive)"
+        if [[ "$consecutive" -ge 3 ]]; then
+            activate_admin
+            echo "Deployment verified: $VERSION"
+            exit 0
         fi
-        sleep 2
-    done
+    else
+        consecutive=0
+        echo "HTTP check $attempt: new commit not confirmed" >&2
+    fi
+    sleep 2
+done
 
-    touch -- "$BASE/storage/.maintenance"
-    echo "ERROR: new release was NOT verified over HTTP. Admin entry point unchanged. Maintenance enabled." >&2
-    echo "WSGI was already switched to $RELEASE; no automatic rollback was made." >&2
-    echo "Check mod_wsgi reload mode, Apache logs, and the HTTP URL." >&2
-    exit 1
-else
-    echo "WARNING: DEPLOY_HEALTH_URL is not configured; HTTP release verification skipped." >&2
-    echo "Configure it in $BASE/.deploy.conf to check the active commit." >&2
-fi
-
-activate_admin
-echo "Deployed: $VERSION"
+touch -- "$BASE/storage/.maintenance"
+echo "ERROR: new release was NOT verified over HTTP. Admin entry point unchanged. Maintenance enabled." >&2
+echo "WSGI was already switched to $RELEASE; no automatic rollback was made." >&2
+echo "Check mod_wsgi reload mode, Apache logs, and the HTTP URL." >&2
+exit 1

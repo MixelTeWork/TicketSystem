@@ -20,9 +20,9 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 	const fonts = useFonts();
 	const refCanvas = useRef<HTMLCanvasElement>(null);
 	const imageSelection = useStateBool(false);
-	const isNewImage = useStateBool(false);
+	const imageSize = useStateObjNull<number>();
 	const noImage = ttype.data?.imageId == null;
-	const needsImage = ttype.isSuccess && noImage && !isNewImage.v;
+	const needsImage = ttype.isSuccess && noImage && imageSize.v == null;
 	const saving = useStateBool(false);
 	const saveError = useStateObjNull<unknown>();
 	const preview = useStateObjNull<TicketPreview>();
@@ -110,7 +110,7 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 	useEffect(() =>
 	{
 		const setImageSelection = imageSelection.set;
-		const setIsNewImage = isNewImage.set;
+		const clearImageSize = imageSize.setNull;
 		const clearSaveError = saveError.setNull;
 		if (!open)
 		{
@@ -119,7 +119,7 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 			reset();
 			clearSaveError();
 			setImageSelection(false);
-			setIsNewImage(false);
+			clearImageSize();
 			editor.reset();
 		}
 		else if (ttype.data && initializedFor.current != typeId)
@@ -127,11 +127,11 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 			closePreview();
 			editor.setData(ttype.data.imageId, structuredClone(ttype.data.pattern));
 			setImageSelection(ttype.data.imageId == null);
-			setIsNewImage(false);
+			clearImageSize();
 			clearSaveError();
 			initializedFor.current = typeId;
 		}
-	}, [open, typeId, ttype.data, editor, reset, imageSelection.set, isNewImage.set, saveError.setNull, closePreview]);
+	}, [open, typeId, ttype.data, editor, reset, imageSelection.set, imageSize.setNull, saveError.setNull, closePreview]);
 
 	useEffect(() =>
 	{
@@ -147,7 +147,7 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 			{
 				editor.setNewImage(e.target.files[0]);
 				imageSelection.setF();
-				isNewImage.setT();
+				imageSize.set(e.target.files[0].size);
 			}
 		}} accept="image/png, image/jpeg, image/gif" />
 	</label>;
@@ -182,6 +182,7 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 						<button className="button button_icon" aria-label="Вписать макет в окно" onClick={() => editor.fitZoom()}><Icon icon="fit_screen" /></button>
 						<button className="button" title="Масштаб 100%" onClick={() => editor.resetZoom()}>1:1</button>
 					</div>
+					{imageSize.v != null && <ImageSizeHint bytes={imageSize.v} />}
 					<div className={styles.footer}>
 						<div>
 							{!needsImage && (imageSelection.v ? <>
@@ -189,9 +190,9 @@ export default function TicketTypeEditor({ typeId, eventId, open, close }: EditT
 								{imagePicker}
 							</> : <>
 								<button className="button" onClick={imageSelection.setT}>Изменить картинку</button>
-								{isNewImage.v && !noImage && <button className="button" onClick={() =>
+								{imageSize.v != null && !noImage && <button className="button" onClick={() =>
 								{
-									isNewImage.set(false);
+									imageSize.setNull();
 									editor.setImage(ttype.data?.imageId ?? null);
 								}}>Отменить изменение картинки</button>}
 							</>)}
@@ -262,4 +263,16 @@ interface EditTicketTypeFormProps extends PopupProps
 {
 	eventId: number,
 	typeId: number,
+}
+
+function ImageSizeHint({ bytes }: { bytes: number })
+{
+	if (bytes < 1_500_000) return null;
+	const size = (bytes / 1_000_000).toLocaleString("ru-RU", { maximumFractionDigits: 1 });
+	if (bytes < 4_000_000)
+		return <small className="muted" role="status">Фон — {size} МБ. Картинка поменьше загрузится быстрее.</small>;
+
+	return <div className={styles.warnings} role="alert">
+		<strong>Большой файл — {size} МБ.</strong> Рекомендуем выбрать картинку поменьше.
+	</div>;
 }

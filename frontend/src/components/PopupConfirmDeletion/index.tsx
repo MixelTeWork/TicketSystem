@@ -5,7 +5,7 @@ import { Form } from "../Form";
 import Popup, { type PopupProps } from "../Popup";
 import Spinner from "../Spinner";
 
-export default function PopupConfirmDeletion<T, K>({ title, mutationFn, mutationParams, itemId, onSuccess, open, close }: PopupConfirmDeletionProps<T, K>)
+export default function PopupConfirmDeletion<T, K>({ title, warning, mutationFn, mutationParams, itemId, onSuccess, open, close }: PopupConfirmDeletionProps<T, K>)
 {
 	const mutation = mutationFn(itemId, (item: T) =>
 	{
@@ -29,6 +29,7 @@ export default function PopupConfirmDeletion<T, K>({ title, mutationFn, mutation
 				mutation.mutate(mutationParams);
 			}}>
 				<h1>Вы уверены?</h1>
+				{warning && <p role="alert"><strong>{warning}</strong></p>}
 				<button type="submit" className="button button_small" disabled={mutation.isPending}>Подтвердить</button>
 			</Form>
 		</Popup>
@@ -41,5 +42,6 @@ interface PopupConfirmDeletionProps<T, K> extends PopupProps
 	mutationParams: K,
 	itemId: number | string,
 	title: string,
+	warning?: string,
 	onSuccess?: (item: T) => void,
 }

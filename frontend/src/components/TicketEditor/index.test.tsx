@@ -201,3 +201,31 @@ test("StrictMode restores editor resources after effect cleanup", async () =>
 	expect((await editor.getData("draft", 7)).pattern.objects).toHaveLength(5);
 	expect(TicketEditor.renderQRCode).toHaveBeenCalledTimes(2);
 });
+
+test("selected background size gives a hint at 1.5 MB and a warning at 4 MB without blocking save", () =>
+{
+	vi.stubGlobal("URL", { createObjectURL: vi.fn(() => "blob:background"), revokeObjectURL: vi.fn() });
+	const { view, form } = setup();
+	const choose = (bytes: number) =>
+	{
+		const change = screen.queryByRole("button", { name: "Изменить картинку" });
+		if (change) fireEvent.click(change);
+		const file = new File([], "background.png", { type: "image/png" });
+		Object.defineProperty(file, "size", { value: bytes });
+		fireEvent.change(screen.getByLabelText("Изображение макета"), { target: { files: [file] } });
+	};
+	choose(1_500_000);
+	expect(screen.getByRole("status").textContent).toContain("1,5 МБ");
+	expect(screen.queryByRole("alert")).toBeNull();
+	choose(4_000_000);
+	expect(screen.getByRole("alert").textContent).toContain("4 МБ");
+	expect((screen.getByRole("button", { name: "Сохранить" }) as HTMLButtonElement).disabled).toBe(false);
+	choose(1_499_999);
+	expect(screen.queryByRole("status")).toBeNull();
+	expect(screen.queryByRole("alert")).toBeNull();
+	choose(10_500_000);
+	expect(screen.getByRole("alert").textContent).toContain("10,5 МБ");
+	view.rerender(form(false));
+	view.rerender(form());
+	expect(screen.queryByRole("alert")).toBeNull();
+});

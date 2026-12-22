@@ -161,3 +161,15 @@ test("an online ticket locks its financial fields and saves only visitor correct
 	await waitFor(() => expect(close).toHaveBeenCalledOnce());
 	expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ personName: "Исправленное имя", personLink: "https://example.org/guest" });
 });
+
+test.each([true, false])("deleting an online ticket warns about manual refunds: %s", onlinePurchase =>
+{
+	const client = createClient();
+	client.setQueryData(["user"], { auth: true, operations: ["delete_ticket"] });
+	const fetchMock = mockSave();
+	render(<QueryClientProvider client={client}><EditTicketForm eventId={7} ticket={{ ...ticket, onlinePurchase }} close={vi.fn()} setTicket={vi.fn()} /></QueryClientProvider>);
+	fireEvent.click(screen.getByRole("button", { name: "Удалить билет" }));
+	expect(screen.getByText("Вы уверены?")).toBeTruthy();
+	expect(!!screen.queryByText(/Удаление билета не возвращает деньги покупателю/)).toBe(onlinePurchase);
+	expect(fetchMock).not.toHaveBeenCalled();
+});

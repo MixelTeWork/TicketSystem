@@ -10,6 +10,11 @@ if ! flock -sn 9 || [[ -d "$BASE/.deploy-lock" ]]; then
     exit 75
 fi
 
+if [[ -e "$BASE/.activation-pending" ]]; then
+    echo 'Release activation is incomplete. Finish deployment or rollback before starting the worker.' >&2
+    exit 75
+fi
+
 RELEASE="$(readlink -f -- "$BASE/current")"
 case "$RELEASE" in
     "$BASE/releases/"*) ;;

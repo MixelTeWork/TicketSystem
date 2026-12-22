@@ -80,7 +80,11 @@ export default function EditTicketForm({ ticket, eventId, close, setTicket }: Ed
 					<button type="submit" className="button button_small" disabled={mutation.isPending || !availableTypes?.length}>Подтвердить</button>
 				</div>
 			</Form>
-			<PopupConfirmDeletion itemId={eventId} mutationParams={ticket?.id || 0} title="Удаление билета" onSuccess={close} mutationFn={useMutationDeleteTicket} open={deletionOpen.v} close={deletionOpen.setF} />
+			<PopupConfirmDeletion
+				itemId={eventId} mutationParams={ticket?.id || 0} title="Удаление билета"
+				warning={ticket?.onlinePurchase ? "Удаление билета не возвращает деньги покупателю. Сначала подтвердите возврат в банке." : undefined}
+				onSuccess={close} mutationFn={useMutationDeleteTicket} open={deletionOpen.v} close={deletionOpen.setF}
+			/>
 		</Popup>
 	);
 }

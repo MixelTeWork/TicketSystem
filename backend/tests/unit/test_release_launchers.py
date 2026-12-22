@@ -123,6 +123,15 @@ def test_retry_preserves_the_last_verified_wsgi_and_release(tmp_path: Path):
     assert str(new) in (base / "index.wsgi.previous").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("url", ["", "http://admin.example.org/", "https://admin.example.org/events"])
+def test_deploy_requires_admin_url_before_any_release_changes(tmp_path: Path, url: str):
+    base, _, _ = release_tree(tmp_path)
+    shutil.copyfile(Path(__file__).resolve().parents[3] / "deploy.sh", base / "deploy.sh")
+    result = run_script(base, "deploy.sh", env={**os.environ, "DEPLOY_HEALTH_URL": url})
+    assert result.returncode == 1 and "DEPLOY_HEALTH_URL" in result.stderr
+    assert not (base / ".deploy-lock").exists()
+
+
 def test_worker_selects_venv_cwd_storage_and_preserves_arguments(tmp_path: Path):
     base, _, new = release_tree(tmp_path)
     result = run_script(base, "worker.sh", "order", "17", "--history")
@@ -214,14 +223,25 @@ def test_interrupted_deployment_blocks_worker_until_entrypoints_are_checked(tmp_
     manual = run_script(base, "worker.sh", "order", "17")
     assert cron.returncode == 0 and not cron.stdout
     assert manual.returncode == 75 and not manual.stdout
+    marker = base / ".activation-pending"
+    marker.touch()
     (base / ".deploy-lock").rmdir()
+    for command in ("run", "manage"):
+        blocked = run_script(base, "worker.sh", command)
+        assert blocked.returncode == 75 and not blocked.stdout and "activation is incomplete" in blocked.stderr
+    assert run_script(base, "rollback.sh", "--schema-compatible").returncode == 0
+    assert not marker.exists()
     assert run_script(base, "worker.sh", "order", "17").returncode == 0
 
 
 @pytest.mark.parametrize("operation", ["deploy", "rollback"])
 @pytest.mark.parametrize("fail_restoration", [False, True])
-def test_wsgi_rename_failure_restores_worker_or_stops_it(tmp_path: Path, operation: str, fail_restoration: bool):
+@pytest.mark.parametrize("pending_before", [False, True])
+def test_wsgi_rename_failure_restores_worker_or_stops_it(tmp_path: Path, operation: str, fail_restoration: bool, pending_before: bool):
     base, old, new = release_tree(tmp_path)
+    marker = base / ".activation-pending"
+    if pending_before:
+        marker.touch()
     public = base.parent / "public_html"
     if operation == "deploy":
         initial, target = old, new
@@ -244,6 +264,7 @@ def test_wsgi_rename_failure_restores_worker_or_stops_it(tmp_path: Path, operati
     assert state.read_text(encoding="utf-8").splitlines() == (["wsgi", "restoration"] if fail_restoration else ["wsgi"])
     assert (public / "index.wsgi").read_bytes() == original_wsgi
     assert not (base / ".deploy-lock").exists()
+    assert marker.exists() == (pending_before or fail_restoration)
     if fail_restoration:
         assert (base / "current").resolve() == target
         assert (base / "storage" / ".maintenance").is_file()
@@ -254,8 +275,11 @@ def test_wsgi_rename_failure_restores_worker_or_stops_it(tmp_path: Path, operati
         assert (base / "current").resolve() == initial
         assert not (base / "storage" / ".maintenance").exists()
         worker = run_script(base, "worker.sh", "list")
-        assert worker.returncode == 0, worker.stderr
-        assert worker.stdout.splitlines()[0] == str(initial)
+        if pending_before:
+            assert worker.returncode == 75 and not worker.stdout
+        else:
+            assert worker.returncode == 0, worker.stderr
+            assert worker.stdout.splitlines()[0] == str(initial)
 
 
 def test_rollback_rejects_a_wsgi_backup_for_another_release(tmp_path: Path):
