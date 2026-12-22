@@ -1,0 +1,40 @@
+Options +ExecCGI -Indexes -MultiViews
+AddHandler wsgi-script .wsgi
+
+LimitRequestBody 16777216
+
+<Files "index.wsgi">
+    WSGIPassAuthorization On
+</Files>
+
+RewriteEngine On
+
+RewriteCond %{HTTP:X-HTTPS} !1
+RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+RewriteRule (^|/)\.(?!well-known(?:/|$)) - [F,L]
+RewriteRule ^\.well-known(?:/|$) - [END]
+
+# Only versioned public assets can be requested directly from build/.
+RewriteRule ^build/[0-9a-f]{16}/.+\.(?:ico|json|txt|js|css|ttf|woff2?|png|jpe?g|svg|webp|mp3|wav|wasm)$ - [END]
+RewriteRule ^build(?:/|$) - [R=404,L]
+
+# TicketSystem stage routes
+
+RewriteRule ^stage-[0-9a-f]{20}\.wsgi(?:/|$) - [R=404,L,NC]
+RewriteRule ^index\.wsgi(?:/|$) - [L]
+
+# Preserve files such as domain verification tokens.
+RewriteCond %{REQUEST_FILENAME} -f
+RewriteRule ^ - [END]
+
+RewriteCond %{QUERY_STRING} (^|&)__deploy_check= [OR]
+RewriteCond %{DOCUMENT_ROOT}/build/prod/index.html !-f [OR]
+RewriteCond %{DOCUMENT_ROOT}/../ticketsystem/storage/.maintenance -f [OR]
+RewriteCond %{REQUEST_METHOD} !^(GET|HEAD)$ [OR]
+RewriteCond %{REQUEST_URI} ^/api(?:/|$)
+RewriteRule ^(.*)$ /index.wsgi/$1 [QSA,PT,L]
+
+RewriteRule ^robots\.txt$ build/prod/robots.txt [END]
+RewriteRule (^|/)[^/]*\.[^/]+$ - [R=404,L]
+RewriteRule ^ build/prod/index.html [END]

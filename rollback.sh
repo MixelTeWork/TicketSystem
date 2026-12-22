@@ -28,7 +28,7 @@ esac
     exit 1
 }
 if [[ ! -f "$PREVIOUS/scripts/sales_worker.py" && "${2:-}" != --no-sales ]]; then
-    echo 'The previous release has no sales worker. Use --no-sales only before the first live payment (including a test purchase), with sales cron stopped and no outstanding orders.' >&2
+    echo 'The previous release has no sales worker. Use --no-sales only with the sales cron stopped, no outstanding orders and no live payment history.' >&2
     exit 2
 fi
 

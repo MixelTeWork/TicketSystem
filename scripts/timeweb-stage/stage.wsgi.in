@@ -1,0 +1,48 @@
+from pathlib import Path
+from threading import Lock
+import site
+import sys
+
+BASE = Path(@BASE@)
+HOST = @HOST@
+SCRIPT = @SCRIPT@
+ENV_REVISION = @ENV_REVISION@
+_app = None
+_lock = Lock()
+
+
+def _reply(start_response, status, message):
+    start_response(status, [("Content-Type", "text/plain"), ("Cache-Control", "no-store")])
+    return [message]
+
+
+def application(environ, start_response):
+    global _app
+    if environ.get("HTTP_HOST", "").lower() not in {HOST, HOST + ":443"}:
+        return _reply(start_response, "404 Not Found", b"Not found")
+    group = environ.get("mod_wsgi.application_group", "")
+    if sys.version_info[:2] != (3, 10) or not group.endswith("|" + SCRIPT):
+        return _reply(start_response, "503 Service Unavailable", b"Stage needs Python 3.10 and its own WSGI application group")
+    try:
+        stat = (BASE / "stage.env").stat()
+    except OSError:
+        return _reply(start_response, "503 Service Unavailable", b"The stage environment is unavailable")
+    if (stat.st_ino, stat.st_mtime_ns, stat.st_size) != ENV_REVISION:
+        return _reply(start_response, "503 Service Unavailable", b"Stage settings changed. Publish the stage and apply its .htaccess block.")
+    if _app is None:
+        with _lock:
+            if _app is None:
+                # Set paths only in this interpreter. Avoid activate_this.py and chdir.
+                package_dir = str(BASE / "venv/lib/python3.10/site-packages")
+                site.addsitedir(package_dir)
+                sys.path.insert(0, package_dir)
+                sys.path.insert(0, str(BASE))
+                from stage import serve
+
+                _app = serve(HOST)
+    environ["SCRIPT_NAME"] = ""
+
+    def stage_response(status, headers, exc_info=None):
+        return start_response(status, [*headers, ("X-TicketSystem-Stage", "1")], exc_info)
+
+    return _app(environ, stage_response)

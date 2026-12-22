@@ -96,14 +96,7 @@ def reserve_order(sale_key: str, intent: OrderIntent, *, config: SalesConfig | N
     return reserve_order_result(sale_key, intent, config=config, now=now).order
 
 
-def reserve_order_result(
-    sale_key: str,
-    intent: OrderIntent,
-    *,
-    config: SalesConfig | None = None,
-    now: datetime | None = None,
-    required_buyer_email: str | None = None,
-) -> ReservationResult:
+def reserve_order_result(sale_key: str, intent: OrderIntent, *, config: SalesConfig | None = None, now: datetime | None = None) -> ReservationResult:
     """Keep creation metadata internal so HTTP can distinguish 201 from a replay."""
     config = config or get_sales_config()
     intent = validate_intent(intent, max_items=None)
@@ -121,7 +114,6 @@ def reserve_order_result(
         previous = Order.query(for_update=True, db_sess=session).filter_by(saleId=sale.id, requestId=intent.requestId).first()
         if previous is not None:
             return replay(previous)
-        validate_sale_buyer(intent.cart, required_buyer_email)
         pricing, variants, instant = _price_cart(sale, event, intent.cart, config, now)
         if not hmac.compare_digest(pricing.quoteHash, intent.quoteHash):
             raise PublicError(
@@ -192,11 +184,6 @@ def reserve_order_result(
                 continue
             raise PublicError("Результат запроса не подтверждён. Повторите тот же заказ", status=503, code="order_retry_required") from error
     raise RuntimeError("Unreachable reservation acknowledgement recovery")
-
-
-def validate_sale_buyer(cart: CartJson, required_email: str | None) -> None:
-    if required_email is not None and cart.buyerEmail != required_email:
-        raise PublicError("Введите согласованный тестовый email", code="stage_buyer_email_required", status=400)
 
 
 def get_order_status(order_ref: str, access_token: str, *, now: datetime | None = None) -> OrderStatusData:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from bafser import CorsPolicy, JsonObj, PublicError, RequestPolicy, doc_api, request_policy
-from flask import Blueprint, current_app, jsonify
+from flask import Blueprint, jsonify
 
 from services.sales import orders as sales_commands
 from services.sales.config import get_sales_config
@@ -46,7 +46,6 @@ def quote(sale_key: str):
     config = get_sales_config()
     check_sales_rate_limit("quotes", config.quote_rate)
     data = parse_sales_json(CartJson)
-    sales_commands.validate_sale_buyer(data, current_app.config.get("STAGE_BUYER_EMAIL"))
     return jsonify(sales_commands.quote_cart(sale_key, data, config=config))
 
 
@@ -57,9 +56,7 @@ def create_order(sale_key: str):
     check_sales_rate_limit("orders", config.order_rate)
     data = parse_sales_json(OrderJson)
     # A historical immutable intent must survive a later reduction of the cart limit.
-    result = sales_commands.reserve_order_result(
-        sale_key, data.to_intent(None), config=config, required_buyer_email=current_app.config.get("STAGE_BUYER_EMAIL"),
-    )
+    result = sales_commands.reserve_order_result(sale_key, data.to_intent(None), config=config)
     return jsonify(result.order), 201 if result.created else 200
 
 

@@ -6,7 +6,6 @@ import bafser_config
 
 from bafser import AppConfig, ImageProcessingConfig, TrustedClientIP, create_app
 
-from services.sales.contracts import normalize_buyer_email
 from services.sales.runtime import build_sales_runtime, load_sales_config
 from services.sales.worker import WorkerConfig
 
@@ -44,10 +43,6 @@ def create_application(*, register_routes: bool, run_server: bool = False):
     config.add("SALES_CONFIG", sales_config)
     config.add("SALES_DELIVERY_CONFIG", sales_runtime.delivery)
     config.add("SALES_WORKER_CONFIG", WorkerConfig())
-    if bafser_config.stage_mode and sales_config.enabled:
-        stage_email = bafser_config.deployment_env["STAGE_BUYER_EMAIL"].strip()
-        if stage_email != "*":
-            config.add("STAGE_BUYER_EMAIL", normalize_buyer_email(stage_email))
     if sales_config.configured:
         config.add_data_folder("SALES_PRIVATE_DIR", str(sales_config.private_dir), mode=0o700)
         config.add_data_folder("SALES_CATALOG_DIR", str(sales_config.catalog_dir), mode=0o755)
