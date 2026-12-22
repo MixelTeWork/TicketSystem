@@ -23,7 +23,5 @@ COPY shop/ ./
 ARG PUBLIC_SALES_KEY
 ARG PUBLIC_SALES_EVENT_ID
 ENV PUBLIC_BASE_URL=https://shop.test
-RUN --network=none printf '%s\n' '# E2E public offer' > src/lib/content/legal/offer.md \
-    && printf '%s\n' '# E2E event rules' > src/lib/content/legal/event-rules.md \
-    && npm run check && npm run build -- --mode e2e
+RUN --network=none npm run check && npm run build -- --mode e2e
 CMD ["sh", "-c", "cp -R /work/shop/build/. /output/"]

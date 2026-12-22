@@ -119,7 +119,7 @@ async function reserve(page, fixture)
 
 function purchaseConsent(page)
 {
-	return page.getByRole("checkbox", { name: /^Соглашаюсь с публичной офертой и правилами мероприятия/ });
+	return page.getByRole("checkbox", { name: /^Я соглашаюсь с правилами мероприятия, условиями публичной оферты и политикой обработки персональных данных/ });
 }
 
 async function confirmReservation(page)
@@ -416,6 +416,8 @@ test("E2: sold-out catalog, buyer email and purchase consent use the actual stat
 	await expect(sold).toContainText("Распродано");
 	await expect(sold.getByRole("button")).toHaveCount(0);
 	await ticketCard(page, fixture.types[0]).getByRole("button", { name: "Купить билет", exact: true }).click();
+	for (const name of ["Email покупателя", "Повторите email", "Имя посетителя", "Промокод (необязательно)"])
+		await expect(page.getByLabel(name, { exact: true })).toHaveClass(/\bym-disable-keys\b/);
 	await page.getByLabel("Email покупателя", { exact: true }).fill("buyer-one@example.test");
 	await page.getByLabel("Повторите email", { exact: true }).fill("buyer-two@example.test");
 	await page.getByRole("button", { name: "Рассчитать стоимость", exact: true }).click();
@@ -433,28 +435,25 @@ test("E2: sold-out catalog, buyer email and purchase consent use the actual stat
 	await page.getByLabel("Промокод (необязательно)", { exact: true }).fill("   ");
 	await calculate(page, fixture);
 	await expect(page.getByTestId("order-quote")).not.toContainText("промокод", { ignoreCase: true });
+	await expect(page.getByTestId("order-quote").locator(".ym-hide-content")).toHaveText("Лёша Ёлкин");
 	const consent = purchaseConsent(page);
 	const confirm = page.getByRole("button", { name: /^Подтвердить заказ на / });
 	await expect(consent).not.toBeChecked();
 	await expect(confirm).toBeDisabled();
 	for (const [label, path, heading] of [
-		["публичной офертой", "/offer", "E2E public offer"],
-		["правилами мероприятия", "/event-rules", "E2E event rules"],
+		["условиями публичной оферты", "/offer", /публичной оферты/i],
+		["правилами мероприятия", "/event-rules", /правила мероприятия/i],
+		["политикой обработки персональных данных", "/privacy-policy", /обработки персональных данных/i],
 	])
 	{
 		const opened = page.waitForEvent("popup");
-		await page.getByRole("link", { name: label, exact: true }).click();
+		await page.getByTestId("order-quote").getByRole("link", { name: label, exact: true }).click();
 		const documentPage = await opened;
 		await expect(documentPage).toHaveURL(fixture.shopUrl + path);
-		await expect(documentPage.getByRole("heading", { level: 1, name: heading, exact: true })).toBeVisible();
+		await expect(documentPage.getByRole("heading", { level: 1, name: heading })).toBeVisible();
 		await documentPage.close();
 		await expect(consent).not.toBeChecked();
 	}
-	const privacyPopup = page.waitForEvent("popup");
-	await page.getByTestId("order-quote").getByRole("link", { name: "Политика обработки персональных данных", exact: true }).click();
-	const privacyPage = await privacyPopup;
-	await expect(privacyPage).toHaveURL(fixture.shopUrl + "/privacy-policy");
-	await privacyPage.close();
 	await consent.check();
 	await expect(confirm).toBeEnabled();
 	await page.getByLabel("Имя посетителя", { exact: true }).fill("Алексей Ёлкин");
@@ -492,6 +491,9 @@ test("E2: mixed partial promo purchase survives repeated payment navigation and 
 	const bankId = await goToBank(page, order);
 	await page.goBack();
 	await expect(page.getByTestId("order-status")).toBeVisible();
+	await expect(page.locator(".ym-hide-content").getByTestId("order-status")).toBeVisible();
+	const refund = page.getByRole("link", { name: "Условия возврата" });
+	await expect(refund).toHaveCount(0);
 	expect(await assertPrivateLedger(page)).toEqual(ledger);
 	expect(await goToBank(page, order, "Продолжить оплату")).toBe(bankId);
 	const registered = await providerSnapshot(request);
@@ -505,6 +507,9 @@ test("E2: mixed partial promo purchase survives repeated payment navigation and 
 	expect(await (await checked).json()).toMatchObject({ paymentState: "paid" });
 	await expect(page.getByRole("timer")).toHaveCount(0);
 	await expect(page.getByTestId("order-status")).toContainText("Оплата подтверждена");
+	await expect(refund).toHaveAttribute("href", "/offer#refund");
+	await expect(page.getByText(/Для полного возврата отправьте заявку до .+ включительно/)).toBeVisible();
+	await expect(page.locator("main a[href^='mailto:']")).toBeVisible();
 	await expect(page.getByRole("button", { name: /оплат[уе]/i })).toHaveCount(0);
 	expect((await providerSnapshot(request)).registrationCalls).toBe(registered.registrationCalls);
 	await expect(page).toHaveURL(/^https:\/\/shop\.test\/tickets\/result\/?$/);
@@ -521,7 +526,7 @@ test("E2: mixed partial promo purchase survives repeated payment navigation and 
 	await refreshResult(page, order.orderRef);
 	await expect(page.getByTestId("order-status")).toContainText("Билеты отправлены на вашу почту");
 	await expect(page.getByRole("main").getByRole("link", { name: "event.determination@gmail.com", exact: true })).toHaveAttribute("href", "mailto:event.determination@gmail.com");
-	await expect(page.getByRole("main")).toContainText("Укажите номер заказа, если он уже оформлен.");
+	await expect(page.getByRole("main")).toContainText("Укажите номер заказа и имена на возвращаемых билетах.");
 	const messages = await assertDelivery(page, request, cart, tickets);
 	const fileRequests = [];
 	const observe = req =>

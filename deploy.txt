@@ -60,10 +60,11 @@ TicketSystem на Timeweb
    онлайн-покупку». После прохода cron проверьте на домене витрины
    /ticketshop/catalog/<saleKey>.json.
 3. В indiecon/src/lib/content/festival.ts заполните sales и описания билетов.
-   Сверьте salesApiUrl в src/lib/config.ts с адресом API админки. Опубликуйте ветку
-   build вместе с .htaccess в корне витрины. При обновлениях сохраняйте ticketshop/.
+   В переменной сборки PUBLIC_SALES_API_URL укажите полный адрес API админки
+   с /api/public/sales/v1. Опубликуйте ветку build вместе с .htaccess в корне
+   витрины. При обновлениях сохраняйте ticketshop/.
    Прямые ссылки на PNG работают до удаления файлов через cron.
-4. Проверьте /offer, /event-rules, /tickets и возврат на /tickets/result.
+4. Проверьте /offer, /event-rules, /privacy-policy, /tickets и возврат на /tickets/result.
    Адрес витрины должен совпадать с TICKETSYSTEM_SALES_PUBLIC_ORIGIN. Уведомления
    банка направьте на /api/public/sales/v1/payment-notifications домена админки.
 5. В меню П откройте продажу мероприятия. Проверьте покупку, чек, письмо,

@@ -29,8 +29,8 @@ jobs:
       TEST_MYSQL_DBPATH: ticketsystem:ticketsystem@127.0.0.1:3306/ticketsystem_test
       TICKETSYSTEM_STORAGE_DIR: ${{ github.workspace }}/.tmp/ticketsystem-test-storage
     steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-python@v5
+    - uses: actions/checkout@v7
+    - uses: actions/setup-python@v7
       with:
         python-version: '3.10'
         cache: pip
@@ -65,7 +65,7 @@ jobs:
       E2E_LOCAL_BAFSER: "0"
       E2E_NODE_BASE: node:22-bookworm-slim
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Set the browser workspace
       run: echo "E2E_WORK_DIR=$RUNNER_TEMP/ticketsystem-e2e" >> "$GITHUB_ENV"
     - name: Run real browser, HTTP and MySQL smoke
@@ -80,7 +80,7 @@ jobs:
         tar -C "$admin" -cf "$RUNNER_TEMP/admin-build.tar" .
     - name: Preserve the tested admin build
       if: github.event_name == 'push'
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: admin-build
         path: ${{ runner.temp }}/admin-build.tar
@@ -88,7 +88,7 @@ jobs:
         retention-days: 7
     - name: Preserve browser and stand diagnostics
       if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: browser-e1-smoke
         path: ${{ runner.temp }}/ticketsystem-e2e/**/results/**
@@ -99,9 +99,9 @@ jobs:
     needs: [test, e2e]
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Use Node.js
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version: '22.x'
         cache: npm
@@ -114,7 +114,7 @@ jobs:
         npm test
     - name: Get the tested admin build
       if: github.event_name == 'push'
-      uses: actions/download-artifact@v4
+      uses: actions/download-artifact@v8
       with:
         name: admin-build
         path: ${{ runner.temp }}
