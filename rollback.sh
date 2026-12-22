@@ -52,6 +52,10 @@ cp -p -- "$BASE/index.wsgi.previous" "$PUBLIC/index.wsgi.next"
 ln -s -- "$PREVIOUS" "$BASE/current.next"
 CURRENT_BEFORE=""
 if [[ -L "$BASE/current" ]]; then CURRENT_BEFORE="$(readlink -f -- "$BASE/current")"; fi
+# A retry must preserve the marker if the previous switch was interrupted.
+PENDING_BEFORE=0
+if [[ -e "$BASE/.activation-pending" ]]; then PENDING_BEFORE=1; fi
+touch -- "$BASE/.activation-pending"
 mv -Tf -- "$BASE/current.next" "$BASE/current"
 if ! mv -f -- "$PUBLIC/index.wsgi.next" "$PUBLIC/index.wsgi"; then
     if [[ -n "$CURRENT_BEFORE" ]]; then
@@ -65,6 +69,7 @@ if ! mv -f -- "$PUBLIC/index.wsgi.next" "$PUBLIC/index.wsgi"; then
         echo 'WSGI rollback and worker restoration failed; maintenance is enabled.' >&2
         exit 1
     fi
+    if [[ "$PENDING_BEFORE" == 0 ]]; then rm -f -- "$BASE/.activation-pending"; fi
     echo 'WSGI rollback failed; the worker pointer was restored.' >&2
     exit 1
 fi
