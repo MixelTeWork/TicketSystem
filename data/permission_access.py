@@ -2,7 +2,7 @@ from bafser import Log, SqlAlchemyBase, UserBase
 from sqlalchemy import ForeignKey, Integer
 from sqlalchemy.orm import Mapped, mapped_column
 
-from data._tables import Tables
+from data import Tables
 
 
 class PermissionAccess(SqlAlchemyBase):

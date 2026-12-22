@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 import base64
 from datetime import datetime
+from io import BytesIO
 from uuid import uuid4
 
 import pytest
@@ -57,6 +58,27 @@ def scan(client: FlaskClient, event: EventData, ticket: TicketData, operation: s
 
 def clock(monkeypatch: pytest.MonkeyPatch, value: str):
     monkeypatch.setattr("blueprints.tickets.get_datetime_utc", lambda: datetime.fromisoformat(value))
+
+
+def test_variant_display_order_is_shared_across_event_views(logged_in_admin: FlaskClient):
+    client = logged_in_admin
+    event = client.post("/api/events", json={"name": "Order", "date": "2026-10-31T15:00:00Z", "twoDays": True}).get_json()
+    url = f"/api/events/{event['id']}"
+    response = client.post(url + "/ticket_types", json={
+        "categoryChanges": [{"action": "add", "clientId": key, "name": key} for key in ("B", "A")],
+        "typeChanges": [
+            {"action": "add", "categoryRef": {"clientId": key}, "dayOffsets": days,
+             "name": key + name, "price": 100, "quantity": None}
+            for name, days in (("Both", [0, 1]), ("Second", [1]), ("First", [0])) for key in ("B", "A")
+        ],
+    })
+    assert response.status_code == 200
+    expected = ["BFirst", "BSecond", "BBoth", "AFirst", "ASecond", "ABoth"]
+    for catalog in (response.get_json(), client.get(url + "/ticket_categories").get_json()):
+        assert [v["name"] for category in catalog["categories"] for v in category["variants"]] == expected
+    for route in ("/ticket_types", "/tickets_stats"):
+        assert [row["name"] for row in client.get(url + route).get_json()] == expected
+    assert [row["name"] for row in client.post(url + "/tickets/page", json={}).get_json()["types"]] == expected
 
 
 def test_period_validation_preserves_duration_and_dates(multiday: MultidayContext):
@@ -164,7 +186,7 @@ def test_quota_confirmation_replay_conflict_and_deleted_result(multiday: Multida
     frozen = payload(event, variant)
     warning = client.post("/api/tickets", json=frozen)
     assert warning.status_code == 409
-    assert warning.get_json()["details"] == {"typeId": variant["id"], "quantity": 1, "issuedCount": 1, "remaining": 0}
+    assert warning.get_json()["details"] == {"typeId": variant["id"], "quantity": 1, "issuedCount": 1, "reservedCount": 0, "remaining": 0}
     db_session.rollback()
     assert db_session.query(Ticket).count() == db_session.query(RequestOperation).count() == 1
     confirmed = client.post("/api/tickets", json={**frozen, "allowOverLimit": True})
@@ -219,7 +241,7 @@ def test_failure_after_ticket_flush_rolls_back_everything(multiday: MultidayCont
 
 @pytest.mark.parametrize("target", ["event_new", "event_update", "catalog", "ticket_new", "ticket_update", "staff_access"])
 def test_mutations_hide_unexpected_exception_text_and_metadata(multiday: MultidayContext, monkeypatch: pytest.MonkeyPatch, user_factory: UserFactory, admin: User, target: str):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.ticket import Ticket
     from data.user import User
@@ -388,13 +410,19 @@ def test_transfer_quota_only_on_changed_type_and_history_preserved(multiday: Mul
 
 
 def test_restore_image_rolls_back_with_next_catalog_error(multiday: MultidayContext, db_session: Session):
+    from PIL import Image as PillowImage
+
     from data.img import Image
     from data.ticket_type import TicketType
 
     client, event, category, variants = multiday
     variant = variants["First"]
-    encoded = base64.b64encode(b"\x89PNG\r\n\x1a\nmultiday-background").decode("ascii")
-    designed = client.post(f"/api/ticket_types/{variant['id']}", json={"pattern": {"width": 600, "height": 300, "objects": []},
+    with BytesIO() as output, PillowImage.new("RGB", (600, 300), "white") as background:
+        background.save(output, format="PNG")
+        encoded = base64.b64encode(output.getvalue()).decode("ascii")
+    designed = client.post(f"/api/ticket_types/{variant['id']}", json={"pattern": {"width": 600, "height": 300, "objects": [
+        {"type": "qr", "x": 20, "y": 20, "w": 240, "h": 240, "c": "#000"},
+    ]},
         "img": {"name": "Background", "data": "data:image/png;base64," + encoded, "accessEventId": event["id"]}})
     assert designed.status_code == 200
     image_id = designed.get_json()["imageId"]
@@ -411,7 +439,7 @@ def test_restore_image_rolls_back_with_next_catalog_error(multiday: MultidayCont
 
 
 def test_replay_authorization_and_manual_work_of_other_actor(multiday: MultidayContext, user_factory: UserFactory, db_session: Session):
-    from data._roles import Roles
+    from data import Roles
     from data.permission_access import PermissionAccess
     from data.user import User
 

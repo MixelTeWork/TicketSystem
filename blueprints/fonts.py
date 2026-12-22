@@ -1,9 +1,20 @@
-from bafser import PublicError, create_file_response, doc_api, get_json_values, jsonify_list, protected_route, response_msg
+from bafser import (
+    PublicError,
+    RequestPolicy,
+    create_file_response,
+    doc_api,
+    get_json_values,
+    jsonify_list,
+    protected_route,
+    request_policy,
+    response_msg,
+)
 from flask import Blueprint, abort, request
 
-from data._operations import Operations
+from data import Operations
 from data.font import Font, FontData
 from data.user import User
+from utils.ticket_rendering import RenderLimits
 
 bp = Blueprint("fonts", __name__)
 
@@ -29,6 +40,7 @@ def font(fontId: int):
 
 @bp.post("/api/fonts")
 @doc_api(res=FontData, desc="Загрузить шрифт")
+@request_policy(RequestPolicy(max_content_length=RenderLimits().max_font_bytes + 8192))
 @protected_route(perms=Operations.add_font)
 def upload_font():
     user = User.current
@@ -40,9 +52,10 @@ def upload_font():
     if file is None:
         return response_msg("file font is None", 400)
 
-    if type not in ["ttf", "otf", "woff", "woff2"]:
-        return response_msg(f"font type [{type}] is not in [ttf, otf, woff, woff2]", 400)
+    if type not in ("ttf", "otf"):
+        raise PublicError("Загрузите шрифт в формате TTF или OTF", code="invalid_font")
 
+    name = name.strip()
     existing = Font.query(includeDeleted=True).filter(Font.name == name).first()
     if existing is not None:
         raise PublicError("Шрифт с таким названием уже существует", code="font_exists")

@@ -37,7 +37,7 @@ def single_day_catalog(changes: list[dict[str, JsonValue]]):
 
 @pytest.fixture
 def manager_context(db_session: Session, user_factory: UserFactory, login: Login):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
 
     manager = user_factory("manager", "Manager", Roles.manager)
@@ -84,11 +84,13 @@ def test_event_create_update_and_delete_contract(manager_context: ManagerContext
     deleted = client.delete("/api/events/{}".format(event_id))
 
     assert created.status_code == 200
-    assert set(created.get_json()) == {"id", "name", "date", "active", "endDate", "dayCount", "days"}
+    assert set(created.get_json()) == {"id", "name", "date", "active", "endDate", "dayCount", "days", "onlineSalesConfigured"}
     assert created.get_json()["active"] is True
+    assert created.get_json()["onlineSalesConfigured"] is False
     assert updated.status_code == 200
     assert updated.get_json()["name"] == "Renamed"
     assert updated.get_json()["active"] is True
+    assert updated.get_json()["onlineSalesConfigured"] is False
     assert deleted.status_code == 200
     assert deleted.get_json() == {"msg": "ok"}
     missing = client.get("/api/events/{}".format(event_id))
@@ -363,7 +365,7 @@ def test_ticket_type_list_batch_update_and_design(manager_context: ManagerContex
     designed = client.post(
         "/api/ticket_types/{}".format(vip["id"]),
         json={
-            "pattern": {"width": 1280, "height": 720, "objects": []},
+            "pattern": {"width": 1280, "height": 720, "objects": [{"type": "qr", "x": 0, "y": 0, "w": 100, "h": 100, "c": "#000"}]},
             "img": {
                 "name": "background",
                 "data": "data:image/png;base64," + image,
@@ -377,7 +379,7 @@ def test_ticket_type_list_batch_update_and_design(manager_context: ManagerContex
     replaced = client.post(
         "/api/ticket_types/{}".format(vip["id"]),
         json={
-            "pattern": {"width": 640, "height": 360, "objects": []},
+            "pattern": {"width": 640, "height": 360, "objects": [{"type": "qr", "x": 0, "y": 0, "w": 100, "h": 100, "c": "#000"}]},
             "img": {
                 "name": "replacement",
                 "data": "data:image/png;base64," + image,
@@ -474,7 +476,7 @@ def test_ticket_type_batch_is_rolled_back_on_later_error(manager_context: Manage
 
 
 def test_event_access_is_enforced_even_when_role_allows_route(client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session, admin: User):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
 
     user_factory("manager", "Manager", Roles.manager)
@@ -538,7 +540,7 @@ def test_admin_can_list_full_events(logged_in_admin: FlaskClient):
 
 
 def test_admin_add_event_access_errors(logged_in_admin: FlaskClient, db_session: Session, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
 
     manager = user_factory("manager", "Manager", Roles.manager)
@@ -663,7 +665,7 @@ def test_ticket_update_and_delete_error_responses(manager_context: ManagerContex
 
 
 def test_ticket_operations_reject_event_without_access(client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session, admin: User):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.ticket import Ticket
     from data.ticket_type import TicketType
@@ -831,7 +833,7 @@ def test_ticket_type_detail_error_responses(manager_context: ManagerContext, cli
 
 
 def test_ticket_type_detail_rejects_missing_access(client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session, admin: User):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.ticket_type import TicketType
 

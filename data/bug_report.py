@@ -7,7 +7,7 @@ from bafser import IdMixin, PublicError, SqlAlchemyBase, get_datetime_utc
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, orm
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from data._tables import Tables
+from data import Tables
 from data.user import User
 from utils.dates import as_utc_naive
 
@@ -67,10 +67,16 @@ class BugReport(SqlAlchemyBase, IdMixin):
         total = query.count()
         # Load authors in the same query, including soft-deleted accounts.
         reports = (
-            query.options(orm.joinedload(BugReport.author))
-            .order_by(BugReport.id.desc())
-            .limit(BugReport.PAGE_SIZE).offset(page * BugReport.PAGE_SIZE).all()
-        ) if page * BugReport.PAGE_SIZE < total else []
+            (
+                query.options(orm.joinedload(BugReport.author))
+                .order_by(BugReport.id.desc())
+                .limit(BugReport.PAGE_SIZE)
+                .offset(page * BugReport.PAGE_SIZE)
+                .all()
+            )
+            if page * BugReport.PAGE_SIZE < total
+            else []
+        )
         return {
             "items": [report.get_dict() for report in reports],
             "total": total,

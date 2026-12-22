@@ -6,7 +6,7 @@ from sqlalchemy import ForeignKey, Integer
 from sqlalchemy.orm import Mapped, mapped_column
 from typing_extensions import NotRequired
 
-from data._tables import Tables
+from data import Tables
 from data.user import User
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date as calendar_date
 from datetime import datetime
 from random import randint
-from typing import Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
 from bafser import (
     Constants,
@@ -13,22 +13,33 @@ from bafser import (
     PublicError,
     SqlAlchemyBase,
     TruncateString,
+    UserBase,
     get_datetime_utc,
     get_db_session,
     normalize_search,
     normalized_column,
 )
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, case, func, or_, orm, select
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, case, func, inspect, or_, orm
+from sqlalchemy import event as sa_event
+from sqlalchemy.engine import Connection
+from sqlalchemy.orm import Mapped, Mapper, Session, mapped_column
 from sqlalchemy.orm.attributes import set_committed_value
 
-from data._tables import Tables
+from data import Tables
 from data.event import Event
 from data.event_day import EventDay
 from data.ticket_checkin import TicketCheckin, TicketCheckinData
 from data.ticket_type import TicketType
 from data.user import User
 from utils.dates import moscow_day_utc
+
+if TYPE_CHECKING:
+    from data.sales.order import OrderItem
+
+
+class OnlineTicketImmutableError(PublicError):
+    code = "online_ticket_immutable"
+    status = 409
 
 
 class TicketData(TypedDict):
@@ -44,6 +55,7 @@ class TicketData(TypedDict):
     promocode: str | None
     authOnPltf: bool
     price: int | None
+    onlinePurchase: bool
     dayOffsets: list[int]
     validDates: list[str]
     checkins: list[TicketCheckinData]
@@ -58,6 +70,8 @@ class TicketStatsData(TypedDict):
     categoryId: int
     categoryName: str
     price: int | None
+    quantity: int | None
+    remaining: int | None
     deleted: bool
     categoryDeleted: bool
     dayOffsets: list[int]
@@ -134,34 +148,38 @@ class Ticket(SqlAlchemyBase, ObjMixin):
     )
 
     createdDate: Mapped[datetime] = mapped_column(DateTime, nullable=False)
-    createdById: Mapped[int] = mapped_column(Integer, ForeignKey(f"{Tables.User}.id"), nullable=False)
-    eventId: Mapped[int] = mapped_column(Integer, ForeignKey(f"{Tables.Event}.id"), nullable=False)
-    typeId: Mapped[int] = mapped_column(Integer, ForeignKey(f"{Tables.TicketType}.id"), nullable=False)
+    createdById: Mapped[int | None] = mapped_column(Integer, ForeignKey(f"{Tables.User}.id"), nullable=True)
+    eventId: Mapped[int] = mapped_column(Integer, ForeignKey(f"{Tables.Event}.id"), nullable=False, active_history=True)
+    typeId: Mapped[int] = mapped_column(Integer, ForeignKey(f"{Tables.TicketType}.id"), nullable=False, active_history=True)
     code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
     updatedDate: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     updatedById: Mapped[int | None] = mapped_column(Integer, ForeignKey(f"{Tables.User}.id"), nullable=True, default=None)
     personName: Mapped[str | None] = mapped_column(TruncateString(256), nullable=True, default=None)
     personLink: Mapped[str | None] = mapped_column(String(256), nullable=True, default=None)
-    promocode: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    promocode: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None, active_history=True)
     authOnPltf: Mapped[bool] = mapped_column(Boolean, server_default="0", nullable=False, default=False)
-    price: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    price: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None, active_history=True)
     merchIssuedAt: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     merchIssuedById: Mapped[int | None] = mapped_column(Integer, ForeignKey(f"{Tables.User}.id"), nullable=True, default=None)
+    orderItemId: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey(f"{Tables.OrderItem}.id"), nullable=True, unique=True, default=None, active_history=True
+    )
 
     person_name_search: Mapped[str | None] = normalized_column(personName)
 
-    createdBy: Mapped[User] = orm.relationship("User", foreign_keys=[createdById], init=False)
+    createdBy: Mapped[User | None] = orm.relationship("User", foreign_keys=[createdById], init=False)
     event: Mapped[Event] = orm.relationship("Event", back_populates="tickets", init=False)
     type: Mapped[TicketType] = orm.relationship("TicketType", init=False)
     merchIssuedBy: Mapped[User | None] = orm.relationship("User", foreign_keys=[merchIssuedById], init=False)
     checkins: Mapped[list[TicketCheckin]] = orm.relationship("TicketCheckin", back_populates="ticket", init=False, default_factory=list)
+    orderItem: Mapped[OrderItem | None] = orm.relationship("OrderItem", back_populates="ticket", init=False)
 
     def __repr__(self) -> str:
         return f"<Ticket> [{self.id}] {self.code}"
 
     @staticmethod
     def new(
-        creator: User,
+        creator: User | None,
         ttype: TicketType,
         event: Event,
         personName: str,
@@ -169,18 +187,62 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         promocode: str,
         code: str,
         price: int | None = None,
+        *,
+        db_sess: Session | None = None,
     ) -> Ticket:
         """Stage a ticket and its audit log under the caller's Event lock."""
+        if db_sess is None:
+            if creator is None:
+                raise ValueError("System ticket creation requires an explicit db_sess")
+            db_sess = creator.get_session()
+        if db_sess is None:
+            raise ValueError("Ticket creator must belong to a session")
+        now = get_datetime_utc()
+        ticket = Ticket._stage_new(creator, ttype, event, personName, personLink, promocode, code, price, now=now, db_sess=db_sess)
+        from services.sales.catalog import queue_catalog_update
+
+        queue_catalog_update(event, now=now)
+        return ticket
+
+    @staticmethod
+    def _stage_new(
+        creator: User | None,
+        ttype: TicketType,
+        event: Event,
+        personName: str,
+        personLink: str,
+        promocode: str,
+        code: str,
+        price: int | None,
+        *,
+        now: datetime,
+        db_sess: Session,
+        order_item: OrderItem | None = None,
+    ) -> Ticket:
+        """Stage code/save/audit; an OrderItem requires the trusted issuer's paid preflight."""
+        if any(record.get_session() is not db_sess for record in (event, ttype)):
+            raise ValueError("Ticket event and variant must belong to the selected session")
+        if creator is not None and creator.get_session() is not db_sess:
+            raise ValueError("Ticket creator must belong to the selected session")
         event.require_for_update()
-        if ttype.eventId != event.id or not ttype.available:
+        if order_item is None and (ttype.eventId != event.id or not ttype.available):
             from data.ticket_type import VariantUnavailableError
 
             raise VariantUnavailableError("Разновидность недоступна для выдачи")
-        db_sess = creator.db_sess
-        now = get_datetime_utc()
+        if order_item is not None and (
+            ttype.eventId != event.id
+            or not inspect(order_item).persistent
+            or order_item.get_session() is not db_sess
+            or order_item.typeId != ttype.id
+            or price != order_item.finalPrice
+            or personName != order_item.personName
+            or personLink != order_item.personLink
+            or promocode != (order_item.promoCode or "")
+        ):
+            raise ValueError("The issued ticket must match its committed order position")
         ticket = Ticket(
             createdDate=now,
-            createdById=creator.id,
+            createdById=creator.id if creator is not None else None,
             eventId=event.id,
             typeId=ttype.id,
             code=code,
@@ -188,6 +250,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
             personLink=personLink,
             promocode=promocode,
             price=price,
+            orderItemId=order_item.id if order_item is not None else None,
         )
 
         if code:
@@ -200,7 +263,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
             event.lastTicketNumber += 1
         db_sess.add(ticket)
 
-        Log.added(ticket, creator, now=now, commit=False)
+        Log.added(ticket, creator, now=now, commit=False, db_sess=db_sess)
         return ticket
 
     @staticmethod
@@ -255,6 +318,8 @@ class Ticket(SqlAlchemyBase, ObjMixin):
             )
             set_committed_value(self, "merchIssuedBy", actor)
         variant = TicketType.get(self.typeId, includeDeleted=True, for_update=True, db_sess=session)
+        if variant is None:
+            raise ValueError("Ticket references a missing variant")
         set_committed_value(self, "type", variant.refresh_current_relations(event))
         self.load_checkins()
 
@@ -274,7 +339,10 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         total = base.count()
         has_auth = base.with_entities(Ticket.id).filter(Ticket.authOnPltf.is_(True)).first() is not None
         types = (
-            session.query(TicketType.id, TicketType.name, TicketType.deleted).filter(TicketType.eventId == eventId).order_by(TicketType.number).all()
+            session.query(TicketType.id, TicketType.name, TicketType.deleted)
+            .filter(TicketType.eventId == eventId)
+            .order_by(*TicketType.display_order())
+            .all()
         )
         promos = [
             row[0]
@@ -303,7 +371,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
             query = query.filter(Ticket.createdDate >= date_from)
         if date_to is not None:
             query = query.filter(Ticket.createdDate <= date_to)
-        count = query.count()
+        count = total if query is base else query.count()
         pages = max(1, (count + page_size - 1) // page_size) if page_size else 1
         page = max(1, min(page, pages))
         query = query.options(*Ticket.display_options()).order_by(Ticket.id.desc())
@@ -341,6 +409,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         if db_sess is None:
             db_sess = get_db_session()
         from data.ticket_type_day import TicketTypeDay
+        from services.sales.capacity import get_reserved_counts, remaining_places
 
         variants = (
             TicketType.query(True, db_sess=db_sess)
@@ -350,7 +419,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
                 orm.joinedload(TicketType.event).selectinload(Event.all_days),
                 orm.selectinload(TicketType.days).joinedload(TicketTypeDay.day),
             )
-            .order_by(TicketType.number)
+            .order_by(*TicketType.display_order())
             .all()
         )
         checkins_per_ticket = (
@@ -379,6 +448,7 @@ class Ticket(SqlAlchemyBase, ObjMixin):
             type_id: {"count": int(count), "scanned": int(scanned), "authOnPltf": int(auth), "merchIssued": int(merch), "checkinCount": int(checkins)}
             for type_id, count, scanned, auth, merch, checkins in counts
         }
+        reserved_counts = get_reserved_counts(db_sess, [variant.id for variant in variants if variant.available and variant.quantity is not None])
         daily = (
             db_sess.query(Ticket.typeId, EventDay, func.count(TicketCheckin.id))
             .select_from(Ticket)
@@ -407,6 +477,8 @@ class Ticket(SqlAlchemyBase, ObjMixin):
                     "categoryId": variant.categoryId,
                     "categoryName": variant.category.name,
                     "price": variant.price,
+                    "quantity": variant.quantity,
+                    "remaining": remaining_places(variant.quantity, total["count"], reserved_counts[variant.id]) if variant.available else None,
                     "deleted": variant.deleted,
                     "categoryDeleted": variant.category.deleted,
                     "dayOffsets": variant.day_offsets,
@@ -424,17 +496,6 @@ class Ticket(SqlAlchemyBase, ObjMixin):
                 }
             )
         return result
-
-    @staticmethod
-    def count_for_type_locked(event: Event, ttype: TicketType) -> int:
-        event.require_for_update()
-        if ttype.eventId != event.id:
-            raise ValueError("Разновидность другого мероприятия")
-        return len(
-            event.db_sess.execute(
-                select(Ticket.id).where(Ticket.eventId == event.id, Ticket.typeId == ttype.id, Ticket.deleted.is_(False)).with_for_update()
-            ).all()
-        )
 
     def record_checkin(self, actor: User, day: EventDay, *, now: datetime, commit: bool = False) -> TicketCheckin:
         self.require_for_update()
@@ -458,20 +519,40 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         self.merchIssuedById = actor.id
         Log.updated(self, actor, now=now, commit=commit)
 
-    def _on_restore(self, db_sess: Session, actor: User, now: datetime, commit: bool) -> bool:
+    def _on_restore(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
+        from services.sales.catalog import queue_catalog_update
+
         event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
         # TODO: validate variant quotas before exposing restoration through API.
-        return event is not None and self.type.days_fit_period
+        if event is None or not self.type.days_fit_period:
+            return False
+        queue_catalog_update(event, now=now)
+        return True
+
+    def _on_delete(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
+        from services.sales.catalog import queue_catalog_update
+
+        event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=db_sess)
+        if event is not None:
+            queue_catalog_update(event, now=now)
+        return True
 
     def generate_code(self, eventDate: calendar_date, last_ticket_number: int, type_number: int) -> None:
         """Assign a code using the event date, type number and next ticket number."""
         date = str(eventDate.year)[-1] + f"{eventDate.month:02d}{eventDate.day:02d}"
         self.code = f"{self.eventId:03d}-{date}-{randint(0, 99):02d}-{type_number:02d}-{last_ticket_number + 1:04d}"
 
-    def update(self, actor: User, typeId: int, personName: str, personLink: str, promocode: str, price: int | None = None) -> None:
+    def check_financial_terms(self, typeId: int, promocode: str | None, price: int | None) -> None:
+        """Reject paid-term changes before callers offer a variant quota override."""
+        if self.orderItemId is not None and (price is None or typeId != self.typeId or promocode != self.promocode or price != self.price):
+            raise OnlineTicketImmutableError("Цена, промокод и разновидность оплаченного билета неизменяемы")
+
+    def update(self, actor: User, typeId: int, personName: str, personLink: str, promocode: str | None, price: int | None = None) -> None:
         """Stage ticket details and their audit log in the caller's transaction."""
+        self.check_financial_terms(typeId, promocode, price)
         now = get_datetime_utc()
 
+        event = Event.get(self.eventId, includeDeleted=True, for_update=True, db_sess=self.db_sess) if typeId != self.typeId else None
         self.updatedDate = now
         self.updatedById = actor.id
         if typeId != self.typeId:
@@ -488,6 +569,10 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         self.price = price
 
         Log.updated(self, actor, now=now, commit=False)
+        if event is not None:
+            from services.sales.catalog import queue_catalog_update
+
+            queue_catalog_update(event, now=now)
 
     def get_dict(self) -> TicketData:
         res = self.to_dict(
@@ -508,8 +593,27 @@ class Ticket(SqlAlchemyBase, ObjMixin):
         )
         res["type"] = self.type.name
         res["typeDeleted"] = self.type.deleted
+        res["onlinePurchase"] = self.orderItemId is not None
         res["dayOffsets"] = self.type.day_offsets
         res["validDates"] = self.type.valid_dates
         res["checkins"] = [checkin.get_dict() for checkin in sorted(self.checkins, key=lambda checkin: checkin.day.dayOffset)]
         res["merchIssuedBy"] = self.merchIssuedBy.name if self.merchIssuedBy else None
-        return res
+        return cast(TicketData, res)
+
+
+@sa_event.listens_for(Ticket, "before_update")
+def _protect_online_ticket(mapper: Mapper[Ticket], connection: Connection, ticket: Ticket) -> None:
+    """Keep the purchase link and paid terms fixed for ordinary ORM writes."""
+    state = inspect(ticket)
+    if state.attrs.orderItemId.history.has_changes():
+        raise OnlineTicketImmutableError("Связь билета с позицией заказа неизменяема")
+    if ticket.orderItemId is not None and any(state.attrs[key].history.has_changes() for key in ("price", "promocode", "typeId", "eventId")):
+        raise OnlineTicketImmutableError("Мероприятие, цена, промокод и разновидность оплаченного билета неизменяемы")
+
+
+@sa_event.listens_for(Ticket, "before_delete")
+def _preserve_online_ticket(mapper: Mapper[Ticket], connection: Connection, ticket: Ticket) -> None:
+    """Keep issued purchase links occupied; staff deletion uses the soft-delete flag."""
+    link_history = inspect(ticket).attrs.orderItemId.history
+    if ticket.orderItemId is not None or any(value is not None for value in link_history.deleted):
+        raise OnlineTicketImmutableError("Оплаченный билет допускает только мягкое удаление")

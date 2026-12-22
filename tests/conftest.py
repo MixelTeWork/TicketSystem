@@ -11,6 +11,8 @@ from flask.testing import FlaskClient
 import pytest
 from werkzeug.security import generate_password_hash
 
+from parallel_databases import configure_parallel_databases
+
 if TYPE_CHECKING:
     from flask import Flask
     from sqlalchemy.orm import Session
@@ -25,6 +27,8 @@ if str(BACKEND_DIR) not in sys.path:
 _config_storage = tempfile.TemporaryDirectory(prefix="ticketsystem-test-config-")
 _previous_storage = os.environ.get("TICKETSYSTEM_STORAGE_DIR")
 os.environ["TICKETSYSTEM_STORAGE_DIR"] = _config_storage.name
+_previous_database_environment = {key: os.environ.get(key) for key in ("DBPATH", "TEST_MYSQL_DBPATH", "TEST_MYSQL_MIGRATION_DBPATH")}
+configure_parallel_databases(os.environ)
 
 
 def pytest_unconfigure():
@@ -33,6 +37,11 @@ def pytest_unconfigure():
     else:
         os.environ["TICKETSYSTEM_STORAGE_DIR"] = _previous_storage
     _config_storage.cleanup()
+    for key, value in _previous_database_environment.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
 
 TEST_PASSWORD_HASH = generate_password_hash(
     "admin", method="pbkdf2:sha256:1", salt_length=8
@@ -75,6 +84,8 @@ def app(tmp_path_factory: pytest.TempPathFactory):
         AUTO_SETUP=True,
         DEV_MODE=dev_mode,
         FRONTEND_FOLDER=str(test_root / "frontend"),
+        HEALTH_ROUTE=True,
+        BATCH_REQUESTS=True,
         MESSAGE_TO_FRONTEND="",
         # Domain tests omit CSRF headers; test_cookie_csrf covers the cookie boundary.
         JWT_COOKIE_CSRF_PROTECT=False,
@@ -82,6 +93,7 @@ def app(tmp_path_factory: pytest.TempPathFactory):
     )
     config.add_data_folder("FONTS_FOLDER", str(storage / "fonts"))
     config.add_secret_key_rnd("API_SECRET_KEY", str(storage / "api.key"))
+    config.add_secret_key_rnd("RATE_LIMIT_SECRET_KEY", str(storage / "sales.key"))
 
     flask_app, run = create_app("ticketsystem_tests", config)
     assert bafser_config.allow_unsupported_for_update_clause is dev_mode

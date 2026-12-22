@@ -44,6 +44,9 @@ class Application:
     extensions = {"bafser_config": types.SimpleNamespace(AUTO_SETUP=auto_setup)}
 
     def __call__(self, environ, start_response):
+        if environ.get("PATH_INFO") == "/api/health":
+            start_response("200 OK", [("Content-Type", "application/json")])
+            return [b'{"status":"ok"}']
         start_response("200 OK", [("Content-Type", "text/plain")])
         return [b"application"]
 

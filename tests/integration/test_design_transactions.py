@@ -38,7 +38,7 @@ def design(logged_in_admin: FlaskClient, db_session: Session, admin: User, app: 
     variant.pattern = {"width": 10, "height": 20, "objects": []}
     db_session.commit()
     body = {"img": {**payload, "name": "New", "data": "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nnew").decode()},
-            "pattern": {"width": 30, "height": 40, "objects": []}}
+            "pattern": {"width": 30, "height": 40, "objects": [{"type": "qr", "x": -1, "y": 1, "w": 20, "h": 20, "c": "#000"}]}}
     return logged_in_admin, variant.id, image.id, body
 
 
@@ -104,6 +104,49 @@ def test_design_replacement_keeps_event_lock_until_the_final_commit(design: Desi
     assert Image.get(old_id, includeDeleted=True, db_sess=db_session).deleted
     path = Path(app.config["IMAGES_FOLDER"]) / f"{variant.image.id}.{variant.image.type}"
     assert path.read_bytes().endswith(b"new")
+
+
+def test_invalid_design_does_not_replace_image_or_create_a_file(design: DesignContext, db_session: Session, app: Flask):
+    from data.ticket_type import TicketType
+
+    client, variant_id, old_id, body = design
+    directory = Path(app.config["IMAGES_FOLDER"])
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+    response = client.post(f"/api/ticket_types/{variant_id}", json={**body, "pattern": {"objects": [{"type": "unknown"}]}})
+    assert response.status_code == 400 and response.get_json()["code"] == "invalid_ticket_pattern"
+    db_session.rollback()
+    assert TicketType.get(variant_id, db_sess=db_session).imageId == old_id
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+
+
+@pytest.mark.parametrize("objects", [[], [{"type": "name", "x": 0, "y": 0, "w": 0, "h": 0, "c": "#000", "f": -1}]])
+def test_absent_elements_can_be_saved_without_replacing_the_background(design: DesignContext, db_session: Session, objects):
+    from data.ticket_type import TicketType
+
+    client, variant_id, image_id, _ = design
+    pattern = {"width": 10, "height": 20, "objects": objects}
+    response = client.post(f"/api/ticket_types/{variant_id}", json={"img": None, "pattern": pattern})
+    assert response.status_code == 200, response.get_json()
+    db_session.rollback()
+    variant = TicketType.get(variant_id, db_sess=db_session)
+    assert variant.pattern == pattern and variant.imageId == image_id
+
+
+def test_preview_is_an_ephemeral_sample_and_never_issues_a_ticket(design: DesignContext, db_session: Session):
+    from bafser import Log
+    from data.ticket import Ticket
+
+    client, variant_id, _, _ = design
+    before = (db_session.query(Ticket).count(), db_session.query(Log).count())
+    db_session.rollback()
+    response = client.get(f"/api/ticket_types/{variant_id}/preview")
+    assert response.status_code == 200, response.get_json()
+    result = response.get_json()
+    assert result["image"].startswith("data:image/png;base64,")
+    assert base64.b64decode(result["image"].split(",", 1)[1]).startswith(b"\x89PNG\r\n\x1a\n")
+    assert any("стандартный" in message for message in result["warnings"])
+    db_session.rollback()
+    assert (db_session.query(Ticket).count(), db_session.query(Log).count()) == before
 
 
 @pytest.mark.parametrize("failure", ["update", "commit"])

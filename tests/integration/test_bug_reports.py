@@ -11,7 +11,7 @@ def test_bug_reports_require_authentication(client, method):
 @pytest.mark.parametrize("role", ["owner", "manager", "clerk", "usher"])
 def test_users_can_submit_but_only_admin_can_read(client, user_factory, login, db_session, role, monkeypatch):
     import data.bug_report as model
-    from data._roles import Roles
+    from data import Roles
     from data.bug_report import BugReport
 
     user = user_factory("reporter", "Автор", getattr(Roles, role))
@@ -66,7 +66,7 @@ def test_long_browser_header_is_bounded_without_losing_report(logged_in_admin, d
 
 
 def test_admin_list_is_paginated_newest_first_and_keeps_deleted_authors(client, user_factory, login, db_session):
-    from data._roles import Roles
+    from data import Roles
     from data.bug_report import BugReport
 
     user = user_factory("reporter", "Автор", Roles.usher)

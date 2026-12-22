@@ -1,4 +1,4 @@
-# Migrations and setup (Python 3.10, bafser 2.18)
+# Migrations and setup (Python 3.10)
 
 Run commands from backend, or the deployed backend root, with its dependencies
 installed. Use the release's virtual environment. Configuration and .env are
@@ -25,11 +25,8 @@ WSGI, CLI and cron. Preserve the existing JWT/API keys and application files.
 Never point production commands at a disposable test directory.
 
 Back up the database before upgrading it. For incompatible migrations, stop old
-writers before setup. On the first logging upgrade, stop all old WSGI/cron/CLI
-writers before setup even though the nullable-author migration is compatible:
-ordinary and concurrent rotation must not write the same files simultaneously.
-Upgrade all JWT issuers/readers together; existing sessions require a new login.
-Actual Timeweb stop/reload procedures must be verified before rollout.
+writers before setup. Stop all writers before changing log rotation or
+switching the storage directory. Keep JWT issuers and readers in sync.
 
 ## Full production initialization / deployment setup
 Linux (paths are examples; use the existing deployment storage):
@@ -77,5 +74,4 @@ command.current(config)
 Only after verifying that an existing schema already matches a revision:
 command.stamp(config, "REVISION_ID")
 
-Deployment prerequisites and limits: ../docs/deployment-review.md.
-Migration checklist: ../docs/bafser-update-plan.md. Isolated tests: TESTING.md.
+Deployment and rollback: ../deploy.txt in the source repository. Isolated tests: TESTING.md.

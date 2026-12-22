@@ -83,7 +83,7 @@ def test_variant_image_lifecycle_refreshes_cached_relationship(app: Flask, db_se
         replacement = Image(name="Replacement", type="png", creationDate=NOW, createdById=admin.id, accessEventId=event.id)
         db_session.add(replacement)
         db_session.flush()
-        variant.update_design(admin, {"width": 600}, replacement)
+        variant.update_design(admin, {"width": 600, "objects": [{"type": "qr", "x": 0, "y": 0, "w": 100, "h": 100, "c": "#000"}]}, replacement)
         assert image.deleted and variant.image is replacement and variant.imageId == replacement.id
     elif operation == "restore":
         with app.app_context():

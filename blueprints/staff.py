@@ -1,8 +1,10 @@
 from typing import Literal
 
 from bafser import (
+    batchable,
     JsonObj,
     Log,
+    PublicError,
     TJson,
     doc_api,
     get_json_list_from_req,
@@ -14,8 +16,7 @@ from bafser import (
 )
 from flask import Blueprint, jsonify
 
-from data._operations import Operations
-from data._roles import Roles
+from data import Operations, Roles
 from data.event import Event
 from data.user import StaffData, User, UserData, UserWithPasswordData
 from utils import access_required_by_eventId
@@ -30,6 +31,7 @@ class NewStaffJson(JsonObj):
 
 
 @bp.route("/api/staff")
+@batchable
 @doc_api(res=list[StaffData], desc="Сотрудники")
 @protected_route(perms=Operations.page_staff)
 def staff():
@@ -57,20 +59,15 @@ def change_staff_access(staffId: int):
 def add_staff():
     user = User.current
     data = NewStaffJson.get_from_req()
-    name, login = data.name, data.login
-
-    existing_user = User.get_by_login(login, includeDeleted=True)
-    if existing_user is not None:
-        return response_msg(f"User with login '{login}' already exist", 400)
-
-    password = randstr(8)
     role = Roles.usher if data.role == "usher" else Roles.clerk
-    staff = User.new(user, login, password, name, [role], user.id)
+    return User.create_with_password(user, data.login, data.name, role, bossId=user.id)
 
-    staff_json = staff.get_dict()
-    staff_json["password"] = password
 
-    return staff_json
+def _owned_staff(staffId: int, user: User) -> User | None:
+    staff = User.get(staffId)
+    if staff is not None and staff.bossId != user.id:
+        raise PublicError(f"User with 'userId={staffId}' is not your staff", status=403)
+    return staff
 
 
 @bp.delete("/api/staff/<int:staffId>")
@@ -78,12 +75,9 @@ def add_staff():
 @protected_route(perms=Operations.delete_staff)
 def delete_staff(staffId: int):
     user = User.current
-    staff = User.get(staffId)
+    staff = _owned_staff(staffId, user)
     if staff is None:
         return response_not_found("user", staffId)
-
-    if staff.bossId != user.id:
-        return response_msg(f"User with 'userId={staffId}' is not your staff", 403)
 
     staff.delete(user)
 
@@ -95,24 +89,20 @@ def delete_staff(staffId: int):
 @protected_route(perms=Operations.change_staff)
 def reset_password(staffId: int):
     user = User.current
-    staff = User.get(staffId)
+    staff = _owned_staff(staffId, user)
     if staff is None:
         return response_not_found("user", staffId)
 
-    if staff.bossId != user.id:
-        return response_msg(f"User with 'userId={staffId}' is not your staff", 403)
-
     password = randstr(8)
     staff.set_password(password)
-    staff_json = staff.get_dict()
-    staff_json["password"] = password
 
     Log.updated(staff, user)
 
-    return staff_json
+    return {**staff.get_dict(), "password": password}
 
 
 @bp.route("/api/events/<int:eventId>/staff")
+@batchable
 @doc_api(res=list[UserData], desc="Сотрудники события")
 @protected_route(perms=Operations.get_staff_event)
 @access_required_by_eventId

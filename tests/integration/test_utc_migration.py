@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from parallel_databases import migration_database_name
+
 from typing import TYPE_CHECKING
 
 import importlib.util
@@ -43,7 +45,7 @@ def legacy_database(app: Flask, tmp_path: Path):
         path = os.environ.get("TEST_MYSQL_MIGRATION_DBPATH")
         assert path and path != os.environ.get("TEST_MYSQL_DBPATH")
         url = get_mysql_url(path)
-        assert url.database == "ticketsystem_migration_test"
+        assert url.database == migration_database_name()
     else:
         url = sa.URL.create("sqlite", database=str(tmp_path / "utc_legacy.db"))
     engine = sa.create_engine(url)

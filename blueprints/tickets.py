@@ -3,15 +3,20 @@ import json
 from uuid import UUID
 
 from bafser import (
+    batchable,
+    UD,
     Constants,
     JsonObj,
+    JsonOpt,
     PublicError,
+    RequestPolicy,
     TJson,
     doc_api,
     get_datetime_utc,
     get_json_values_from_req,
     jsonify_list,
     protected_route,
+    request_policy,
     response_msg,
     response_not_found,
 )
@@ -19,13 +24,15 @@ from flask import Blueprint, abort, jsonify
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from data._operations import Operations
+from data import Operations
 from data.event import Event
 from data.request_operation import RequestOperation
 from data.ticket import Ticket, TicketData, TicketPageData, TicketPageJson, TicketStatsData
 from data.ticket_checkin import TicketCheckin
 from data.ticket_type import TicketType
 from data.user import User
+from services.sales.admin import TicketPurchaseData, get_ticket_purchase
+from services.sales.capacity import get_capacity_counts
 from utils import access_required_by_eventId
 from utils.dates import as_moscow
 
@@ -47,7 +54,12 @@ class NewTicketJson(TicketDetailsJson):
     allowOverLimit: bool = JsonObj.field(default=False)
 
 
-class UpdateTicketJson(TicketDetailsJson):
+class UpdateTicketJson(JsonObj):
+    typeId: JsonOpt[int] = JsonObj.field(min_value=1)
+    personName: str = JsonObj.field(max_length=256)
+    personLink: str = JsonObj.field(max_length=256)
+    promocode: JsonOpt[str] = JsonObj.field(max_length=64)
+    price: JsonOpt[int | None] = JsonObj.field(min_value=0, max_value=Constants.INT32_MAX)
     allowOverLimit: bool = JsonObj.field(default=False)
 
 
@@ -64,8 +76,8 @@ def request_identity(data: NewTicketJson):
 def check_quota(event: Event, ticket_type: TicketType, allow_over_limit: bool):
     if ticket_type.quantity is None:
         return
-    issued = Ticket.count_for_type_locked(event, ticket_type)
-    if issued >= ticket_type.quantity and not allow_over_limit:
+    counts = get_capacity_counts(event, [ticket_type.id])[ticket_type.id]
+    if counts.remaining == 0 and not allow_over_limit:
         raise PublicError(
             "Количество билетов превышает лимит. Подтвердите добавление сверх лимита.",
             code="ticket_limit_confirmation_required",
@@ -73,8 +85,9 @@ def check_quota(event: Event, ticket_type: TicketType, allow_over_limit: bool):
             details={
                 "typeId": ticket_type.id,
                 "quantity": ticket_type.quantity,
-                "issuedCount": issued,
-                "remaining": max(0, ticket_type.quantity - issued),
+                "issuedCount": counts.issued,
+                "reservedCount": counts.reserved,
+                "remaining": counts.remaining,
             },
         )
 
@@ -95,6 +108,20 @@ def tickets(eventId: int):
 def tickets_page(eventId: int):
     params = TicketPageJson.get_from_req()
     return jsonify(Ticket.page_for_event(eventId, params))
+
+
+@bp.get("/api/tickets/<int:ticketId>/purchase")
+@doc_api(res=TicketPurchaseData | None, desc="Сведения о покупке билета")
+@request_policy(RequestPolicy(log_body=False, log_query=False))
+@protected_route(perms=Operations.page_events)
+def ticket_purchase(ticketId: int):
+    user = User.current
+    ticket = Ticket.get(ticketId, db_sess=user.db_sess)
+    if ticket is None:
+        abort(404)
+    if not user.has_access(ticket.eventId):
+        abort(403)
+    return jsonify(get_ticket_purchase(ticket))
 
 
 @bp.post("/api/tickets")
@@ -121,6 +148,21 @@ def add_ticket():
                 abort(403)
 
 
+def _ticket_type_for_write(event: Event, type_id: int, allow_over_limit: bool, *, current_type_id: int | None = None) -> TicketType | None:
+    """Only a new assignment consumes quota. An existing type may have been retired."""
+    ttype = TicketType.get(type_id, includeDeleted=True, for_update=True)
+    if ttype is None:
+        return None
+    if ttype.eventId != event.id:
+        raise PublicError(f"TicketType with 'typeId={type_id}' is for another event")
+    ttype.refresh_current_relations(event)
+    if type_id != current_type_id:
+        if not ttype.available:
+            raise PublicError("Разновидность недоступна для выдачи", code="variant_unavailable", status=409)
+        check_quota(event, ttype, allow_over_limit)
+    return ttype
+
+
 def _create_ticket(user: User, data: NewTicketJson):
     session = user.db_sess
     actor_id = user.id
@@ -132,15 +174,9 @@ def _create_ticket(user: User, data: NewTicketJson):
         previous = _request_operation(session, user.id, request_id)
         if previous is not None:
             return _replay(previous, fingerprint, session, event)
-        ttype = TicketType.get(data.typeId, includeDeleted=True, for_update=True)
+        ttype = _ticket_type_for_write(event, data.typeId, data.allowOverLimit)
         if ttype is None:
             return response_not_found("ticketType", data.typeId)
-        if ttype.eventId != data.eventId:
-            raise PublicError(f"TicketType with 'typeId={data.typeId}' is for another event")
-        ttype.refresh_current_relations(event)
-        if not ttype.available:
-            raise PublicError("Разновидность недоступна для выдачи", code="variant_unavailable", status=409)
-        check_quota(event, ttype, data.allowOverLimit)
         ticket = Ticket.new(user, ttype, event, data.personName, data.personLink, data.promocode, data.code, data.price)
         session.flush()
         session.add(
@@ -210,17 +246,13 @@ def update_ticket(ticketId: int):
     ticket = Ticket.get(ticketId, for_update=True)
     if event is None or ticket is None:
         return response_not_found("ticket", ticketId)
-    ttype = TicketType.get(data.typeId, includeDeleted=True, for_update=True)
-    if ttype is None:
-        return response_not_found("ticketType", data.typeId)
-    if ttype.eventId != ticket.eventId:
-        raise PublicError(f"TicketType with 'typeId={data.typeId}' is for another event")
-    ttype.refresh_current_relations(event)
-    if data.typeId != ticket.typeId:
-        if not ttype.available:
-            raise PublicError("Разновидность недоступна для выдачи", code="variant_unavailable", status=409)
-        check_quota(event, ttype, data.allowOverLimit)
-    ticket.update(user, data.typeId, data.personName, data.personLink, data.promocode, data.price)
+    type_id = UD(data.typeId, ticket.typeId)
+    promocode = UD(data.promocode, ticket.promocode)
+    price = UD(data.price, ticket.price)
+    ticket.check_financial_terms(type_id, promocode, price)
+    if _ticket_type_for_write(event, type_id, data.allowOverLimit, current_type_id=ticket.typeId) is None:
+        return response_not_found("ticketType", type_id)
+    ticket.update(user, type_id, data.personName, data.personLink, promocode, price)
     session.commit()
     return ticket.get_dict()
 
@@ -298,6 +330,11 @@ def _scan_ticket(operation: str):
     if ticket.eventId != eventId:
         return result(False, "event", ticket, ticket.event)
 
+    # The event may have been disabled while waiting for the ticket. Read it
+    # in the new snapshot without locking the whole event for each scanner.
+    if event.deleted or not event.active:
+        return response_msg("Event is not active", 403, code="event_inactive")
+
     checkins = ticket.load_checkins(current_read=False)
     now = get_datetime_utc()
     if operation == "merch":
@@ -328,6 +365,7 @@ def _scan_ticket(operation: str):
 
 
 @bp.route("/api/events/<int:eventId>/tickets_stats")
+@batchable
 @doc_api(res=list[TicketStatsData], desc="Статистика билетов")
 @protected_route(perms=Operations.page_events)
 @access_required_by_eventId

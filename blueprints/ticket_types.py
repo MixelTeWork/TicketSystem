@@ -1,6 +1,8 @@
-from typing import Literal
+import base64
+from typing import Literal, TypedDict
 
 from bafser import (
+    batchable,
     Constants,
     JsonObj,
     JsonOpt,
@@ -14,17 +16,24 @@ from bafser import (
     protected_route,
     response_not_found,
 )
-from flask import Blueprint, abort, jsonify
+from flask import Blueprint, abort, current_app, jsonify
 
-from data._operations import Operations
+from data import Operations
 from data.event import Event
+from data.font import Font
 from data.img import Image
 from data.ticket_category import TicketCatalogData, TicketCategory
 from data.ticket_type import TicketType, TicketTypeData
 from data.user import User
 from utils import access_required_by_eventId
+from utils.ticket_rendering import RenderError, RenderLimits, TicketRenderData, TicketRenderResources, preview_ticket_png, ticket_pattern_font_ids
 
 bp = Blueprint("ticket_types", __name__)
+
+
+class TicketDesignPreviewData(TypedDict):
+    image: str | None
+    warnings: list[str]
 
 
 class CategoryIdRefJson(JsonObj):
@@ -59,6 +68,7 @@ class VariantAddJson(JsonObj):
     name: str = JsonObj.field(min_length=1, max_length=64)
     price: int | None = JsonObj.field(default=None, min_value=0, max_value=Constants.INT32_MAX)
     quantity: int | None = JsonObj.field(default=None, min_value=0, max_value=Constants.INT32_MAX)
+    onlineSaleEnabled: bool = JsonObj.field(default=False)
 
 
 class VariantUpdateJson(JsonObj):
@@ -67,6 +77,7 @@ class VariantUpdateJson(JsonObj):
     name: JsonOpt[str] = JsonObj.field(min_length=1, max_length=64)
     price: JsonOpt[int | None] = JsonObj.field(min_value=0, max_value=Constants.INT32_MAX)
     quantity: JsonOpt[int | None] = JsonObj.field(min_value=0, max_value=Constants.INT32_MAX)
+    onlineSaleEnabled: JsonOpt[bool]
 
 
 class VariantDeleteJson(JsonObj):
@@ -80,6 +91,7 @@ class CatalogChangesJson(JsonObj):
 
 
 @bp.route("/api/events/<int:eventId>/ticket_types")
+@batchable
 @doc_api(res=list[TicketTypeData], desc="Типы билетов события")
 @protected_route(perms=Operations.page_events)
 @access_required_by_eventId
@@ -140,7 +152,9 @@ def change_ticket_types(eventId: int):
                     raise PublicError("Unknown category clientId")
             else:
                 category = category_by_id(ref.id)
-            TicketType.add(user, event, change.name, change.price, now, category, change.dayOffsets, change.quantity)
+            TicketType.add(
+                user, event, change.name, change.price, now, category, change.dayOffsets, change.quantity, onlineSaleEnabled=change.onlineSaleEnabled
+            )
         else:
             variant = TicketType.get(change.id, for_update=True)
             if variant is None:
@@ -156,6 +170,7 @@ def change_ticket_types(eventId: int):
                     variant.name if change.name is Undefined else change.name,
                     variant.price if change.price is Undefined else change.price,
                     quantity=change.quantity,
+                    onlineSaleEnabled=change.onlineSaleEnabled,
                     commit=False,
                     now=now,
                 )
@@ -165,17 +180,20 @@ def change_ticket_types(eventId: int):
     return jsonify(TicketCategory.catalog_for_event(eventId))
 
 
+def _accessible_type(typeId: int, user: User) -> TicketType | None:
+    variant = TicketType.get(typeId)
+    if variant is not None and not user.has_access(variant.eventId):
+        abort(403)
+    return variant
+
+
 @bp.route("/api/ticket_types/<int:typeId>")
 @doc_api(res=TicketTypeData, desc="Получить тип билета")
 @protected_route(perms=Operations.page_events)
 def ticket_type(typeId: int):
-    user = User.current
-    ttype = TicketType.get(typeId)
+    ttype = _accessible_type(typeId, User.current)
     if ttype is None:
         return response_not_found("ticketType", typeId)
-
-    if not user.has_access(ttype.eventId):
-        abort(403)
 
     return ttype.get_dict()
 
@@ -187,12 +205,9 @@ def change_ticket_type(typeId: int):
     user = User.current
     img_json, pattern = get_json_values_from_req(("img", dict | None, None), ("pattern", dict))
 
-    ttype = TicketType.get(typeId)
+    ttype = _accessible_type(typeId, user)
     if ttype is None:
         return response_not_found("ticketType", typeId)
-    if not user.has_access(ttype.eventId):
-        abort(403)
-
     event = Event.get(ttype.eventId, for_update=True)
     ttype = TicketType.get(typeId, for_update=True)
     if event is None or ttype is None:
@@ -208,3 +223,39 @@ def change_ticket_type(typeId: int):
     user.db_sess.commit()
 
     return ttype.get_dict()
+
+
+@bp.get("/api/ticket_types/<int:typeId>/preview")
+@doc_api(res=TicketDesignPreviewData, desc="Проверить сохранённое оформление на тестовом билете")
+@protected_route(perms=Operations.change_ticket_types)
+def ticket_type_preview(typeId: int):
+    user = User.current
+    ttype = _accessible_type(typeId, user)
+    if ttype is None:
+        return response_not_found("ticketType", typeId)
+    pattern = ttype.pattern
+    font_ids = ticket_pattern_font_ids(pattern, RenderLimits().max_objects)
+    fonts = Font.query().filter(Font.id.in_(font_ids)).all() if font_ids else []
+    resources = TicketRenderResources(
+        image_path=ttype.image.get_path() if ttype.image is not None and not ttype.image.deleted else None,
+        pattern=pattern,
+        font_paths={font.id: font.get_path() for font in fonts},
+        allowed_roots=(current_app.config["IMAGES_FOLDER"], current_app.config["FONTS_FOLDER"]),
+    )
+    sample = TicketRenderData(
+        ticket_id=1,
+        code="000-000000-0-00-0000",
+        person_name="Лёша (Alex_7)",
+        promocode="ПРИМЕР2026",
+        price=ttype.price,
+        event_name=ttype.event.name,
+        type_name=ttype.name,
+        valid_dates=tuple(ttype.valid_dates),
+    )
+    # Keep rendering outside the read transaction, including optional JWT locks.
+    user.db_sess.rollback()
+    try:
+        rendered, messages = preview_ticket_png(sample, resources)
+    except (RenderError, ImportError, MemoryError, OSError, ValueError):
+        return {"image": None, "warnings": ["Не удалось построить образец. Проверьте фон, шрифты и размеры элементов."]}
+    return {"image": "data:image/png;base64," + base64.b64encode(rendered.png).decode("ascii"), "warnings": messages}

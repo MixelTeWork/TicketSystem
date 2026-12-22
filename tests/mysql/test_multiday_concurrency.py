@@ -77,10 +77,12 @@ def barrier_before_event_lock(monkeypatch: pytest.MonkeyPatch, count: int = 2):
     from data.event import Event
 
     barrier = threading.Barrier(count)
+    worker = threading.local()
     original = Event.get
 
     def get(*args: Any, **kwargs: Any):
-        if kwargs.get("for_update"):
+        if kwargs.get("for_update") and not getattr(worker, "reached", False):
+            worker.reached = True
             barrier.wait(timeout=15)
         return original(*args, **kwargs)
 
@@ -386,7 +388,8 @@ def test_scanning_does_not_deadlock_with_quota_or_period_checks(app: Flask, setu
         return result
 
     def before_sql(connection: Connection, cursor: DBAPICursor, statement: str, parameters: object, context: ExecutionContext, executemany: bool):
-        if getattr(worker, "mutating", False) and "FOR UPDATE" in statement and re.search(r"\bFROM\s+`?Ticket`?(?:\s|$)", statement):
+        locking_read = any(clause in statement.upper() for clause in ("FOR UPDATE", "FOR SHARE", "LOCK IN SHARE MODE"))
+        if getattr(worker, "mutating", False) and locking_read and re.search(r"\bFROM\s+`?Ticket`?(?:\s|$)", statement):
             checking_tickets.set()
 
     def on_error(context: ExceptionContext):
@@ -498,7 +501,7 @@ def test_catalog_waiter_retires_image_created_after_authorization(app: Flask, se
     monkeypatch.setattr(Event, "get", get)
     payload = {"name": "Concurrent image", "accessEventId": event_id,
                "data": "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nconcurrent").decode()}
-    pattern = {"width": 20, "height": 30, "objects": []}
+    pattern = {"width": 20, "height": 30, "objects": [{"type": "qr", "x": 0, "y": 0, "w": 20, "h": 20, "c": "#000"}]}
     with sessions.create_session() as held:
         actor = User.get(1, db_sess=held)
         event = Event.get(event_id, for_update=True, db_sess=held)

@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 def scanner_context(db_session: Session, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.ticket import Ticket
     from data.ticket_type import TicketType
@@ -37,7 +37,7 @@ def scanner_context(db_session: Session, user_factory: UserFactory):
 @pytest.mark.parametrize("role", ["admin", "manager", "clerk", "usher"])
 @pytest.mark.parametrize("scan_path", ["/api/check_ticket", "/api/issue_merch"])
 def test_all_roles_can_scan_only_assigned_events(scanner_context: ScannerContext, client: FlaskClient, login: Login, user_factory: UserFactory, admin: User, role: str, scan_path: str):
-    from data._roles import Roles
+    from data import Roles
 
     manager, _, event, _, ticket = scanner_context
     if role == "admin":
@@ -76,7 +76,7 @@ def test_all_roles_can_scan_only_assigned_events(scanner_context: ScannerContext
 def test_authenticated_user_without_scan_permission_is_rejected(client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session, method: str, path: str, body: JsonValue):
     from bafser import UserRole
 
-    from data._roles import Roles
+    from data import Roles
 
     user = user_factory("unprivileged", "Unprivileged", Roles.clerk)
     db_session.query(UserRole).filter_by(userId=user.id).delete()
@@ -89,7 +89,7 @@ def test_authenticated_user_without_scan_permission_is_rejected(client: FlaskCli
 
 @pytest.mark.parametrize("role", ["admin", "manager", "clerk", "usher"])
 def test_event_list_filters_inactive_events_without_page_permission(scanner_context: ScannerContext, client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session, role: str):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
 
     manager, _, active, _, _ = scanner_context
@@ -108,8 +108,9 @@ def test_event_list_filters_inactive_events_without_page_permission(scanner_cont
     assert response.status_code == 200
     expected_ids = {active.id} if role == "usher" else {active.id, inactive.id}
     assert {item["id"] for item in response.get_json()} == expected_ids
-    fields = {"id", "name", "date", "active", "endDate", "dayCount", "days"} | ({"ticketCount"} if role != "usher" else set())
+    fields = {"id", "name", "date", "active", "endDate", "dayCount", "days", "onlineSalesConfigured"} | ({"ticketCount"} if role != "usher" else set())
     assert all(set(item) == fields for item in response.get_json())
+    assert all(item["onlineSalesConfigured"] is False for item in response.get_json())
     assert next(item for item in response.get_json() if item["id"] == active.id)["active"] is True
     if role != "usher":
         assert next(item for item in response.get_json() if item["id"] == active.id)["ticketCount"] == 1
@@ -163,7 +164,7 @@ def test_revoked_assignment_blocks_existing_session(scanner_context: ScannerCont
 
 
 def test_foreign_ticket_details_are_hidden(scanner_context: ScannerContext, login: Login, db_session: Session, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.ticket import Ticket
     from data.ticket_type import TicketType
@@ -217,7 +218,7 @@ def test_usher_repeated_scan_keeps_original_actor_time_and_log(scanner_context: 
 
 @pytest.mark.parametrize("role", ["manager", "clerk"])
 def test_ticket_rendering_assets_remain_available_to_ticket_staff(client: FlaskClient, login: Login, user_factory: UserFactory, role: str):
-    from data._roles import Roles
+    from data import Roles
 
     user_factory("staff", "Staff", getattr(Roles, role))
     login("staff")
@@ -241,6 +242,33 @@ def test_unavailable_assignments_are_not_listed_or_scannable(scanner_context: Sc
     assert response.status_code == 403
     db_session.rollback()
     assert not ticket.checkins
+
+
+@pytest.mark.parametrize("operation", ["check_ticket", "issue_merch"])
+def test_scanner_rechecks_event_disabled_before_locking_ticket(scanner_context: ScannerContext, login: Login, monkeypatch, operation: str):
+    from bafser import db_session
+    from data.event import Event
+    from data.ticket import Ticket
+
+    _, usher, festival, _, ticket = scanner_context
+    event_id = festival.id
+    client = login(usher.login)
+    original = Ticket.get_by_code
+
+    def disable_before_lookup(*args, **kwargs):
+        with db_session.create_session() as session:
+            event = Event.get(event_id, for_update=True, db_sess=session)
+            assert event is not None
+            event.active = False
+            session.commit()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(Ticket, "get_by_code", staticmethod(disable_before_lookup))
+    result = client.post(f"/api/{operation}", json={"code": ticket.code, "eventId": event_id})
+    assert result.status_code == 403 and result.get_json()["code"] == "event_inactive"
+    with db_session.create_session() as session:
+        current = Ticket.get(ticket.id, db_sess=session)
+        assert current is not None and not current.checkins and current.merchIssuedAt is None
 
 
 def test_manager_can_disable_and_reenable_scanning_without_resetting_checkin(scanner_context: ScannerContext, login: Login):
@@ -276,7 +304,7 @@ def test_manager_can_disable_and_reenable_scanning_without_resetting_checkin(sca
 
 
 def test_manager_creates_and_assigns_an_usher(client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.user import User
 
@@ -300,7 +328,7 @@ def test_manager_creates_and_assigns_an_usher(client: FlaskClient, login: Login,
 
 @pytest.mark.parametrize("role", ["admin", "manager", "owner", "unknown", 1, True, None, [], {}])
 def test_staff_creation_cannot_assign_privileged_or_invalid_roles(client: FlaskClient, login: Login, user_factory: UserFactory, role: JsonValue):
-    from data._roles import Roles
+    from data import Roles
 
     user_factory("manager", "Manager", Roles.manager)
     login("manager")

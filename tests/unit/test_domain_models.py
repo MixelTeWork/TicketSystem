@@ -72,6 +72,7 @@ def test_new_event_grants_creator_access(db_session: Session, admin: User):
         "endDate": "2026-09-26",
         "dayCount": 1,
         "days": [{"id": event.days[0].id, "dayOffset": 0, "date": "2026-09-26"}],
+        "onlineSalesConfigured": False,
     }
     event.active = False
     assert event.get_dict()["active"] is False
@@ -141,6 +142,7 @@ def test_ticket_types_get_stable_per_event_numbers(db_session: Session, admin: U
         "pattern": None,
         "price": 500,
         "quantity": None,
+        "onlineSaleEnabled": False,
         "categoryId": second.categoryId,
         "dayOffsets": [0],
         "validDates": ["2026-09-26"],
@@ -208,7 +210,7 @@ def test_deleted_ticket_type_is_marked_in_ticket_contract(db_session: Session, a
 
 
 def test_manager_staff_and_event_access_queries(db_session: Session, admin: User, user_factory: UserFactory):
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.user import User
 
@@ -294,7 +296,7 @@ def test_ticket_stats_keep_deleted_types_but_exclude_deleted_tickets(db_session:
 def test_staff_access_replacement_preserves_other_managers_staff(db_session: Session, admin: User, user_factory: UserFactory):
     from bafser import Log
 
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.user import User
 

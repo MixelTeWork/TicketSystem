@@ -1,0 +1,1 @@
+Билеты к заказу #{{ order_number }}{% if part_count > 1 %}, письмо {{ part_number }} из {{ part_count }}{% endif %}{% if continuation %} (продолжение){% endif %}{% if repeated %} (повторно){% endif %}

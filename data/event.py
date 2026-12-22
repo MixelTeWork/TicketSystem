@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from datetime import date as calendar_date
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, TypedDict, cast
 
-from bafser import Constants, Log, ObjMixin, PublicError, SqlAlchemyBase, TruncateString, get_db_session
+from bafser import Constants, Log, ObjMixin, PublicError, SqlAlchemyBase, TruncateString, UserBase, get_db_session
 from sqlalchemy import Boolean, CheckConstraint, Date, Integer, orm, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from data._tables import Tables
+from data import Tables
 from data.event_day import EventDayData
 from data.permission_access import PermissionAccess
 from data.user import User, UserData
@@ -33,6 +33,7 @@ class EventData(TypedDict):
     endDate: str
     dayCount: int
     days: list[EventDayData]
+    onlineSalesConfigured: bool
 
 
 class EventListData(EventData):
@@ -85,10 +86,10 @@ class Event(SqlAlchemyBase, ObjMixin):
             # first consistent read. Never recreate a hidden day from a snapshot.
             from sqlalchemy.orm.attributes import set_committed_value
 
-            current = (
-                self.db_sess.execute(select(EventDay).where(EventDay.eventId == self.id).with_for_update().execution_options(populate_existing=True))
-                .scalars()
-                .all()
+            current = list(
+                self.db_sess.execute(
+                    select(EventDay).where(EventDay.eventId == self.id).with_for_update().execution_options(populate_existing=True)
+                ).scalars()
             )
             pending = [day for day in self.all_days if day in self.db_sess.new]
             set_committed_value(self, "all_days", current + pending)
@@ -128,17 +129,26 @@ class Event(SqlAlchemyBase, ObjMixin):
         set_committed_value(self, "ticket_types", variants)
         return variants
 
-    def _on_delete(self, db_sess: Session, actor: User, now: datetime, commit: bool) -> bool:
+    def _on_delete(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
+        from services.sales.capacity import require_no_active_holds
+        from services.sales.catalog import queue_catalog_update
+
+        Event.get(self.id, includeDeleted=True, for_update=True, db_sess=db_sess)
+        require_no_active_holds(self)
         for ticket_type in self._ticket_types_for_update(db_sess):
             if ticket_type.deleted:
                 continue
             image = ticket_type._image_for_update(db_sess)
             if image is not None and not image.deleted:
                 image.delete(actor, commit=False, now=now, db_sess=db_sess)
+        queue_catalog_update(self, now=now)
         return True
 
-    def _on_restore(self, db_sess: Session, actor: User, now: datetime, commit: bool) -> bool:
+    def _on_restore(self, db_sess: Session, actor: UserBase, now: datetime, commit: bool) -> bool:
         """Restore live variants' images, clearing designs whose files are missing."""
+        from services.sales.catalog import queue_catalog_update
+
+        Event.get(self.id, includeDeleted=True, for_update=True, db_sess=db_sess)
         for ticket_type in self._ticket_types_for_update(db_sess):
             if ticket_type.deleted:
                 continue
@@ -148,6 +158,7 @@ class Event(SqlAlchemyBase, ObjMixin):
                     ticket_type.image = None
                     ticket_type.imageId = None
                     ticket_type.pattern = None
+        queue_catalog_update(self, now=now)
         return True
 
     @staticmethod
@@ -165,7 +176,7 @@ class Event(SqlAlchemyBase, ObjMixin):
         by_event = {}
         for event_id, user in access:
             by_event.setdefault(event_id, []).append(user.get_dict())
-        return [{**event.get_dict(), "deleted": event.deleted, "access": by_event.get(event.id, [])} for event in events]
+        return [{**data, "deleted": event.deleted, "access": by_event.get(event.id, [])} for event, data in zip(events, Event.get_dicts(events))]
 
     @staticmethod
     def all_for_user(user: User) -> list[Event]:
@@ -183,8 +194,16 @@ class Event(SqlAlchemyBase, ObjMixin):
     ) -> None:
         """Update event details and commit the audit log."""
         Event.validate_date(date)
+        if not self.is_for_update:
+            Event.get(self.id, includeDeleted=True, for_update=True, db_sess=self.db_sess)
+        from services.sales.capacity import require_no_active_holds, require_no_paid_online_tickets
+        from services.sales.catalog import queue_catalog_update
+
         day_count = self.day_count if twoDays is None else (2 if twoDays else 1)
         end = Event.period_end(date, day_count)
+        if date != self.date:
+            require_no_active_holds(self)
+            require_no_paid_online_tickets(self)
         if day_count < self.day_count:
             self.require_for_update()
             from data.event_day import EventDay
@@ -202,6 +221,7 @@ class Event(SqlAlchemyBase, ObjMixin):
                     .with_for_update(read=True)
                 ).scalars()
             )
+            require_no_active_holds(self, type_ids=sorted(type_ids))
             used = (
                 self.db_sess.execute(
                     select(Ticket.id).where(Ticket.eventId == self.id, Ticket.deleted.is_(False), Ticket.typeId.in_(type_ids)).with_for_update()
@@ -223,14 +243,43 @@ class Event(SqlAlchemyBase, ObjMixin):
             self.active = active
         changes = Log._get_obj_changes(self)
         self.ensure_days()
+        if changes:
+            queue_catalog_update(self)
         Log.updated(self, actor, changes=changes, commit=commit)
 
     def get_dict(self) -> EventData:
-        return {
-            **self.to_dict(only=("id", "name", "active", "date", "endDate")),
-            "dayCount": self.day_count,
-            "days": [day.get_dict() for day in self.days],
-        }
+        return Event.get_dicts([self])[0]
+
+    @staticmethod
+    def get_dicts(events: list[Event]) -> list[EventData]:
+        """Read sales capability once for the list without caching it on models."""
+        from data.sales.sale import Sale
+        from services.sales.config import get_sales_config
+
+        if not events:
+            return []
+        from flask import has_app_context
+
+        seller_id = get_sales_config().seller_id if has_app_context() else None
+        connected: set[int] = set()
+        if seller_id is not None:
+            connected = set(
+                events[0]
+                .db_sess.execute(select(Sale.eventId).where(Sale.eventId.in_([event.id for event in events]), Sale.sellerId == seller_id))
+                .scalars()
+            )
+        return [event._get_dict(online_sales_configured=event.id in connected) for event in events]
+
+    def _get_dict(self, *, online_sales_configured: bool) -> EventData:
+        return cast(
+            EventData,
+            {
+                **self.to_dict(only=("id", "name", "active", "date", "endDate")),
+                "dayCount": self.day_count,
+                "days": [day.get_dict() for day in self.days],
+                "onlineSalesConfigured": online_sales_configured,
+            },
+        )
 
     @staticmethod
     def period_end(date: calendar_date, count: int) -> calendar_date:

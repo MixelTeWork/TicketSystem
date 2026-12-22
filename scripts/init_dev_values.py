@@ -16,7 +16,7 @@ def init_dev_values(db_sess: Session, _config: AppConfig | None = None):
 
     from bafser import get_datetime_utc, randstr
 
-    from data._roles import Roles
+    from data import Roles
     from data.event import Event
     from data.img import Image
     from data.ticket import Ticket
@@ -57,9 +57,13 @@ def init_dev_values(db_sess: Session, _config: AppConfig | None = None):
     for i in range(4):
         multiday = i == 3
         event_date = as_moscow(now).date() + timedelta(days=-1 if multiday else i)
-        event = Event(name="Двухдневный фестиваль" if multiday else f"Event {i + 1}",
-                      date=event_date, endDate=event_date + timedelta(days=int(multiday)),
-                      lastTicketNumber=tcount, lastTypeNumber=9 if multiday else 3)
+        event = Event(
+            name="Двухдневный фестиваль" if multiday else f"Event {i + 1}",
+            date=event_date,
+            endDate=event_date + timedelta(days=int(multiday)),
+            lastTicketNumber=tcount,
+            lastTypeNumber=9 if multiday else 3,
+        )
         event.ensure_days()
         db_sess.add(event)
         db_sess.commit()
@@ -80,10 +84,15 @@ def init_dev_values(db_sess: Session, _config: AppConfig | None = None):
             category = TicketCategory(eventId=event.id, name=["Стандарт", "Льготный", "Пригласительный"][j] if multiday else f"TicketType {i}-{j}")
             db_sess.add(category)
             db_sess.flush()
-            for offsets in ([(0,), (1,), (0, 1)] if multiday else [(0,)]):
+            for offsets in [(0,), (1,), (0, 1)] if multiday else [(0,)]:
                 suffix = "оба дня" if len(offsets) == 2 else "первый день" if offsets[0] == 0 else "второй день"
-                ttype = TicketType(eventId=event.id, name=f"{category.name} — {suffix}" if multiday else category.name,
-                                   number=len(types), categoryId=category.id, daysKey=",".join(map(str, offsets)))
+                ttype = TicketType(
+                    eventId=event.id,
+                    name=f"{category.name} — {suffix}" if multiday else category.name,
+                    number=len(types),
+                    categoryId=category.id,
+                    daysKey=",".join(map(str, offsets)),
+                )
                 ttype.category = category
                 for offset in offsets:
                     link = TicketTypeDay(typeId=ttype.id, eventDayId=days[offset].id)
@@ -131,14 +140,13 @@ def init_dev_values(db_sess: Session, _config: AppConfig | None = None):
                     for offset in types[ttype].day_offsets:
                         checkins.append((ticket, days[offset].id, now - timedelta(days=1 - offset), user_admin.id))
             elif randint(0, 1) == 0:
-                checkins.append((ticket, first_day.id,
-                                 ticket.createdDate + timedelta(minutes=creation_rand_minutes // 2),
-                                 choice(users).id))
+                checkins.append((ticket, first_day.id, ticket.createdDate + timedelta(minutes=creation_rand_minutes // 2), choice(users).id))
 
     db_sess.flush()
-    db_sess.add_all(TicketCheckin(ticketId=ticket.id, eventDayId=day_id,
-                                 checkedAt=checked_at, checkedById=user_id)
-                    for ticket, day_id, checked_at, user_id in checkins)
+    db_sess.add_all(
+        TicketCheckin(ticketId=ticket.id, eventDayId=day_id, checkedAt=checked_at, checkedById=user_id)
+        for ticket, day_id, checked_at, user_id in checkins
+    )
     db_sess.commit()
 
 

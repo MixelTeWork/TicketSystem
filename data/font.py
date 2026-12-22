@@ -2,14 +2,15 @@ import os
 from datetime import datetime
 from typing import TypedDict
 
-from bafser import Log, ObjMixin, SqlAlchemyBase, get_datetime_utc, track_created_file
+from bafser import Log, ObjMixin, PublicError, SqlAlchemyBase, get_datetime_utc, track_created_file
 from flask import current_app
 from sqlalchemy import DateTime, ForeignKey, Integer, String, orm
 from sqlalchemy.orm import Mapped, Session, mapped_column
 from werkzeug.datastructures import FileStorage
 
-from data._tables import Tables
+from data import Tables
 from data.user import User
+from utils.ticket_rendering import RenderError, RenderLimits, validate_font_bytes
 
 
 class FontData(TypedDict):
@@ -37,6 +38,16 @@ class Font(SqlAlchemyBase, ObjMixin):
     @staticmethod
     def new(creator: User, name: str, type: str, file: FileStorage) -> "Font":
         """Save a font and its audit log with transaction-aware file cleanup."""
+        if type not in ("ttf", "otf"):
+            raise PublicError("Загрузите шрифт в формате TTF или OTF", code="invalid_font")
+        name = name.strip()
+        if not 1 <= len(name) <= 128 or any(ord(character) < 32 or ord(character) == 127 for character in name):
+            raise PublicError("Название шрифта должно содержать от 1 до 128 символов", code="invalid_font")
+        data = file.stream.read(RenderLimits().max_font_bytes + 1)
+        try:
+            validate_font_bytes(data)
+        except RenderError:
+            raise PublicError("Файл повреждён, слишком велик или не поддерживается. Используйте TTF или OTF", code="invalid_font") from None
         db_sess = creator.db_sess
         now = get_datetime_utc()
         font = Font(name=name, type=type, creationDate=now, createdById=creator.id)
@@ -48,7 +59,7 @@ class Font(SqlAlchemyBase, ObjMixin):
             path = font.get_path()
             with open(path, "xb") as target:
                 track_created_file(font, path)
-                file.save(target)
+                target.write(data)
             db_sess.commit()
         except Exception:
             db_sess.rollback()

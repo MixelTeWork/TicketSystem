@@ -1,6 +1,6 @@
 from bafser import RolesBase
 
-from data._operations import Operations
+from data import Operations
 
 
 class Roles(RolesBase):
@@ -19,15 +19,18 @@ Roles.ROLES = {
             Operations.page_staff,
             Operations.page_fonts,
             Operations.get_staff_event,
+            Operations.get_promo_codes,
             Operations.add_event,
             Operations.add_ticket,
             Operations.add_staff,
             Operations.add_font,
+            Operations.add_promo_code,
             Operations.change_event,
             Operations.change_ticket,
             Operations.change_ticket_types,
             Operations.change_staff,
             Operations.change_staff_event,
+            Operations.change_promo_code,
             Operations.delete_event,
             Operations.delete_ticket,
             Operations.delete_staff,

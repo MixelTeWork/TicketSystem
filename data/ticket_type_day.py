@@ -6,7 +6,7 @@ from bafser import IdMixin, SqlAlchemyBase
 from sqlalchemy import ForeignKey, Integer, UniqueConstraint, inspect, orm
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
-from data._tables import Tables
+from data import Tables
 
 if TYPE_CHECKING:
     from data.event_day import EventDay

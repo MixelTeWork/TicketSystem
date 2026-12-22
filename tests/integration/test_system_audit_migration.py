@@ -1,3 +1,5 @@
+from parallel_databases import migration_database_name
+
 import os
 from pathlib import Path
 
@@ -21,7 +23,7 @@ def test_system_audit_migration_preserves_history_and_rejects_unsafe_downgrade(a
         path = os.environ.get("TEST_MYSQL_MIGRATION_DBPATH")
         assert path and path != os.environ.get("TEST_MYSQL_DBPATH")
         url = get_mysql_url(path)
-        assert url.database == "ticketsystem_migration_test"
+        assert url.database == migration_database_name()
     else:
         url = sa.URL.create("sqlite", database=str(tmp_path / "system-audit.db"))
     config = Config()
