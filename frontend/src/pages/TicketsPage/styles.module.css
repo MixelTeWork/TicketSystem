@@ -38,7 +38,7 @@
 	font: 11px Consolas, Menlo, monospace;
 }
 
-.table button {
+.table :global(.row-action) {
 	font-size: 11px;
 	max-width: 100%;
 	white-space: nowrap;

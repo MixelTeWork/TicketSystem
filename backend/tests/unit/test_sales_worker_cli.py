@@ -81,6 +81,25 @@ def test_order_list_and_card_show_only_applicable_steps(monkeypatch, capsys, pay
             assert f" · {label.lower()} {value}" in summary and f"{label} — {value}" in card
 
 
+@pytest.mark.parametrize("stage", [False, True])
+def test_sales_menu_explains_how_to_activate_configuration(monkeypatch, capsys, stage):
+    from scripts import sales_console
+    from services.sales.config import SalesConfig
+
+    monkeypatch.setattr(sales_console.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sales_console, "find_orders", lambda *args, **kwargs: [])
+    monkeypatch.setattr(sales_console, "get_sales_config", SalesConfig)
+    monkeypatch.setattr(sales_console, "list_sales", lambda **kwargs: [])
+    monkeypatch.setattr(sales_console, "list_sellers", lambda: [(3, "Организатор")])
+    answers = iter(("П", "", ""))
+    monkeypatch.setattr(builtins, "input", lambda prompt: next(answers))
+    assert sales_console.manage_order(None, stage=stage) == 0
+    output = capsys.readouterr().out
+    assert "TICKETSYSTEM_SALES_SELLER_ID" in output and "Организатор #3" in output
+    assert ("~/ticketsystem/deploy.sh" in output) == (not stage)
+    assert ("stage.env" in output and "publish" in output) == stage
+
+
 @pytest.mark.parametrize("enabled,colors", [(True, True), (False, True), (True, False)])
 def test_sales_menu_highlights_switches_and_catalog_lag(monkeypatch, capsys, tmp_path, enabled, colors):
     from scripts import sales_console

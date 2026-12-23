@@ -170,6 +170,6 @@ test.each([true, false])("deleting an online ticket warns about manual refunds: 
 	render(<QueryClientProvider client={client}><EditTicketForm eventId={7} ticket={{ ...ticket, onlinePurchase }} close={vi.fn()} setTicket={vi.fn()} /></QueryClientProvider>);
 	fireEvent.click(screen.getByRole("button", { name: "Удалить билет" }));
 	expect(screen.getByText("Вы уверены?")).toBeTruthy();
-	expect(!!screen.queryByText(/Удаление билета не возвращает деньги покупателю/)).toBe(onlinePurchase);
+	expect(!!screen.queryByText("Убедитесь, что деньги за этот билет уже возвращены покупателю. Система не проверяет и не выполняет возврат автоматически.")).toBe(onlinePurchase);
 	expect(fetchMock).not.toHaveBeenCalled();
 });

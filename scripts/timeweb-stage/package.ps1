@@ -1,13 +1,16 @@
 # Build a stage bundle from committed sources. Run on Windows with Git and Node.js.
 [CmdletBinding()]
 param(
-    [string]$Shop = (Join-Path $PSScriptRoot '..\..\..\indiecon'),
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\..\..\_tmp\timeweb-stage'),
+    [string]$Shop,
+    [string]$OutputDirectory,
     [string]$AdminBuild,
     [string]$BafserWheel
 )
 
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 can bind parameter defaults before setting PSScriptRoot.
+if (-not $Shop) { $Shop = Join-Path $PSScriptRoot '..\..\..\indiecon' }
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot '..\..\..\_tmp\timeweb-stage' }
 $repository = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
 $Shop = (Resolve-Path -LiteralPath $Shop).Path
 $target = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)).FullName

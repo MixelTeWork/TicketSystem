@@ -1,4 +1,4 @@
-import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Ticket } from "../../api/tickets";
@@ -27,6 +27,8 @@ beforeEach(() =>
 afterEach(() =>
 {
 	cleanup(); clients.splice(0).forEach(client => client.clear()); vi.unstubAllGlobals();
+	focusManager.setFocused(undefined);
+	onlineManager.setOnline(true);
 	if (decodeDescriptor) Object.defineProperty(HTMLImageElement.prototype, "decode", decodeDescriptor);
 	else Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
 	Reflect.deleteProperty(document, "fonts");
@@ -113,7 +115,7 @@ test.each([false, true])("shows protected purchase details outside the PNG for a
 	await waitFor(() => expect(screen.queryByText(details.buyerEmail)).toBeNull());
 });
 
-test("returning to the tab rechecks purchase access even when the user's role did not change", async () =>
+test("purchase access is rechecked on reopen, not on focus or reconnect", async () =>
 {
 	const fetchMock = vi.fn()
 		.mockResolvedValueOnce(new Response(JSON.stringify({ buyerEmail: "buyer@example.org", orderNumber: "00000017", finalPrice: 100 })))
@@ -121,12 +123,19 @@ test("returning to the tab rechecks purchase access even when the user's role di
 	vi.stubGlobal("fetch", fetchMock);
 	const { client, view, form } = setup(null);
 	client.setQueryData(["user"], { auth: true, id: 1, roles: ["manager"], operations: ["page_events"] });
-	view.rerender(form({ ...ticket, onlinePurchase: true }));
+	const paid = { ...ticket, onlinePurchase: true };
+	view.rerender(form(paid));
 	expect(await screen.findByText("buyer@example.org")).toBeTruthy();
 	await act(async () => { focusManager.setFocused(false); focusManager.setFocused(true); });
-	await waitFor(() => expect(screen.queryByText("buyer@example.org")).toBeNull());
+	await act(async () => { onlineManager.setOnline(false); onlineManager.setOnline(true); });
+	expect(fetchMock).toHaveBeenCalledOnce();
+	expect(screen.getByText("buyer@example.org")).toBeTruthy();
+
+	view.rerender(form(null));
+	view.rerender(form(paid));
+	expect(await screen.findByText("Доступ запрещён")).toBeTruthy();
+	expect(screen.queryByText("buyer@example.org")).toBeNull();
 	expect(fetchMock).toHaveBeenCalledTimes(2);
-	focusManager.setFocused(undefined);
 });
 
 test("purchase failure keeps the ticket and its QR usable", async () =>

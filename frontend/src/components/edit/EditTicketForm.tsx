@@ -82,7 +82,7 @@ export default function EditTicketForm({ ticket, eventId, close, setTicket }: Ed
 			</Form>
 			<PopupConfirmDeletion
 				itemId={eventId} mutationParams={ticket?.id || 0} title="Удаление билета"
-				warning={ticket?.onlinePurchase ? "Удаление билета не возвращает деньги покупателю. Сначала подтвердите возврат в банке." : undefined}
+				warning={ticket?.onlinePurchase ? "Убедитесь, что деньги за этот билет уже возвращены покупателю. Система не проверяет и не выполняет возврат автоматически." : undefined}
 				onSuccess={close} mutationFn={useMutationDeleteTicket} open={deletionOpen.v} close={deletionOpen.setF}
 			/>
 		</Popup>

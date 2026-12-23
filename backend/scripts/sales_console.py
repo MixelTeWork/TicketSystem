@@ -361,11 +361,16 @@ def _sales_menu() -> None:
         action = None
         if sale is None:
             if config.seller_id is None:
-                print("Укажите ID продавца в TICKETSYSTEM_SALES_SELLER_ID и перезапустите меню.")
+                print("Укажите ID продавца в TICKETSYSTEM_SALES_SELLER_ID.")
                 if not sellers:
                     print("Нет подходящих продавцов. Добавьте организатора в админке.")
                 for user_id, name in sellers.items():
                     print(f"  Организатор #{user_id} · {_text(name)}")
+            if not config.enabled or config.seller_id is None:
+                if _stage.get():
+                    print("После изменения stage.env выйдите из меню, повторите publish и установку .htaccess.")
+                else:
+                    print("После изменения ~/ticketsystem/.env выйдите из меню и выполните bash ~/ticketsystem/deploy.sh.")
             if not sales:
                 print("Нет мероприятий. Создайте мероприятие в админке.")
             for entry in sales.values():

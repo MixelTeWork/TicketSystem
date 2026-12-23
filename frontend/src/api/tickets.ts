@@ -69,8 +69,11 @@ export function useTicketPurchase(ticketId: ItemId)
 		queryKey: [...queryKeyTicketPurchase(ticketId), version],
 		queryFn: ({ signal }) => fetchJsonGet<TicketPurchaseData | null>(`${url}/${ticketId}/purchase`, signal),
 		enabled,
+		// Check event access on each opening, without interrupting an open ticket.
 		staleTime: 0,
 		gcTime: 0,
+		refetchOnWindowFocus: false,
+		refetchOnReconnect: false,
 	});
 	// Event access may change without a role change. Hide buyer details until each check succeeds.
 	return { ...query, data: enabled && query.isSuccess && !query.isFetching ? query.data : undefined };

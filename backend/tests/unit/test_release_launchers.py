@@ -142,6 +142,32 @@ def test_worker_selects_venv_cwd_storage_and_preserves_arguments(tmp_path: Path)
     assert run_script(base, "worker.sh").returncode == 1
 
 
+def test_worker_warns_only_the_console_about_unapplied_settings(tmp_path: Path):
+    base, _, new = release_tree(tmp_path)
+    (base / ".env").write_text("EXAMPLE=private", encoding="utf-8")
+    (new / ".env").write_text("EXAMPLE=old", encoding="utf-8")
+    result = run_script(base, "worker.sh", "manage", "--utc")
+    assert result.returncode == 0 and "deploy.sh" in result.stderr and "private" not in result.stderr
+    assert result.stdout.splitlines()[0] == str(new)
+    assert not run_script(base, "worker.sh", "run").stderr
+    shutil.copyfile(base / ".env", new / ".env")
+    assert not run_script(base, "worker.sh", "manage").stderr
+
+
+def test_worker_rotates_only_redirected_cron_output(tmp_path: Path):
+    base, _, new = release_tree(tmp_path)
+    log = base / "storage" / "logs" / "worker.log"
+    log.parent.mkdir()
+    log.write_bytes(b"x" * (5 * 1024 * 1024))
+    assert run_script(base, "worker.sh", "run").stdout.splitlines()[0] == str(new)
+    assert not log.with_name("worker.log.1").exists()
+    for _ in range(2):
+        with log.open("ab") as output:
+            subprocess.run(["bash", str(base / "worker.sh"), "run"], stdout=output, stderr=subprocess.STDOUT, timeout=10, check=True)
+    assert log.with_name("worker.log.1").stat().st_size == 5 * 1024 * 1024
+    assert log.read_text(encoding="utf-8").splitlines().count(str(new)) == 2
+
+
 def test_exclusive_release_switch_blocks_cron_and_manual_commands(tmp_path: Path):
     base, _, _ = release_tree(tmp_path)
     with (base / ".release-switch.lock").open("w") as lock:

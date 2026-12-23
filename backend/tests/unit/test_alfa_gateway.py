@@ -184,6 +184,18 @@ def test_bad_config_fails_before_a_gateway_can_be_used(config: AlfaConfig, chang
     assert "credential-must-not-leak" not in str(error.value)
 
 
+def test_payment_forms_match_the_api_environment(config: AlfaConfig):
+    test_form = "https://uatpayment2way.com"
+    live_form = "https://securepayecom.com"
+    live_api = "https://payment.alfabank.ru/payment/rest"
+    replace(config, payment_origins=(test_form,))
+    replace(config, api_base=live_api, payment_origins=(live_form, "https://other.example"))
+    with pytest.raises(ValueError, match="ALFA_PAYMENT_ORIGINS"):
+        replace(config, payment_origins=(live_form,))
+    with pytest.raises(ValueError, match="ALFA_PAYMENT_ORIGINS"):
+        replace(config, api_base=live_api, payment_origins=(live_form, test_form))
+
+
 def test_config_and_gateway_are_immutable_and_fingerprint_tracks_semantics(config: AlfaConfig):
     gateway = AlfaGateway(config, opener=BankOpener([]))
     assert len(gateway.fingerprint) == 64 and not gateway.testing_only
