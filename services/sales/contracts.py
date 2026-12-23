@@ -148,6 +148,7 @@ class PurchasedTicketsData(TypedDict):
 
 class OrderStatusData(TypedDict):
     ticketFiles: NotRequired[PurchasedTicketsData]
+    refundState: NotRequired[str]
     orderRef: str
     orderNumber: str
     expiresAt: str

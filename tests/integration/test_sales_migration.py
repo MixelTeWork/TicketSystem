@@ -151,6 +151,16 @@ def test_online_sales_migration_preserves_legacy_data_and_refuses_loss(app, tmp_
                     state="ready" if blocker == "pending_job" else "done",
                     lastStartedAt=created if blocker == "execution_history" else None,
                 ))
+        if blocker == "purchase":
+            command.upgrade(config, "head")
+            with engine.begin() as connection:
+                assert connection.scalar(sa.text("SELECT reviewedRefundKopecks FROM `PaymentAttempt`")) == 0
+                connection.execute(sa.text("UPDATE `PaymentAttempt` SET reviewedRefundKopecks = 100"))
+            with pytest.raises(RuntimeError, match="Cannot discard operator refund reviews"):
+                command.downgrade(config, SALES_REVISION)
+            with engine.begin() as connection:
+                connection.execute(sa.text("UPDATE `PaymentAttempt` SET reviewedRefundKopecks = 0"))
+            command.downgrade(config, SALES_REVISION)
         with pytest.raises(RuntimeError, match="contain data|NULL system authors|sales work or execution history"):
             command.downgrade(config, PREVIOUS_REVISION)
         assert SALES_TABLES <= set(sa.inspect(engine).get_table_names())

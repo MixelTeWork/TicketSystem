@@ -475,7 +475,9 @@ def test_ticket_type_batch_is_rolled_back_on_later_error(manager_context: Manage
     assert names == ["Standard"]
 
 
-def test_event_access_is_enforced_even_when_role_allows_route(client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session, admin: User):
+def test_event_access_is_enforced_even_when_role_allows_route(
+    client: FlaskClient, login: Login, user_factory: UserFactory, db_session: Session, admin: User, caplog,
+):
     from data import Roles
     from data.event import Event
 
@@ -484,9 +486,11 @@ def test_event_access_is_enforced_even_when_role_allows_route(client: FlaskClien
     db_session.commit()
     login("manager")
 
-    response = client.get("/api/events/{}".format(event.id))
+    with caplog.at_level("INFO"):
+        response = client.get("/api/events/{}".format(event.id))
 
     assert response.status_code == 403
+    assert f"event_access_denied event_id={event.id}" in caplog.text
     assert response.get_json() == {"msg": "No permission"}
 
 

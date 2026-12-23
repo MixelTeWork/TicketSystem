@@ -1,6 +1,8 @@
 """Publish only the tested Vite artifact, without exposing a release or shared storage."""
 
 import argparse
+from contextlib import contextmanager
+import os
 from pathlib import Path
 import re
 import shutil
@@ -61,7 +63,34 @@ def prepare(release: Path, public: Path) -> str:
     return version
 
 
+@contextmanager
+def build_lock(public: Path):
+    """Stage and production share the same build directory on Timeweb."""
+    if os.name == "nt":
+        from utils.file_lock import try_file_lock
+
+        with try_file_lock(public.parent / ".admin-build.lock") as acquired:
+            if not acquired:
+                raise BlockingIOError("Another admin build operation is running")
+            yield
+        return
+
+    import fcntl
+
+    fd = os.open(public, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def activate(public: Path, slot: str, version: str | None) -> None:
+    with build_lock(public):
+        _switch_build(public, slot, version)
+
+
+def _switch_build(public: Path, slot: str, version: str | None) -> None:
     root = public / "build"
     if slot not in ("prod", "stage") or root.is_symlink():
         raise ValueError("Invalid public build slot")
@@ -69,6 +98,10 @@ def activate(public: Path, slot: str, version: str | None) -> None:
     if link.is_symlink():
         if not BUILD_ID.fullmatch(str(link.readlink())):
             raise ValueError(f"Unmanaged link: {link}")
+        # Start the retention period when the slot stops serving this bundle.
+        old = root / link.readlink()
+        if not old.is_symlink() and old.is_dir():
+            os.utime(old, follow_symlinks=False)
     elif link.exists():
         raise ValueError(f"Unmanaged path: {link}")
     if version is None:

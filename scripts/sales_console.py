@@ -3,13 +3,15 @@
 import json
 import os
 import sys
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from datetime import datetime
 from typing import Any
 
 from bafser import PublicError
 from data.sales.order import format_order_number
-from services.sales.admin import SaleEntry, configure_sale, find_orders, inspect_order, list_jobs, list_sales, list_sellers, retry_job
+from services.sales.admin import JobEntry, OrderDetails, SaleEntry, configure_sale, find_orders, inspect_order
+from services.sales.admin import list_jobs, list_sales, list_sellers, retry_job, review_refund
 from services.sales.catalog import build_catalog
 from services.sales.config import SalesConfig, get_sales_config
 from services.sales.delivery import retry_order_delivery
@@ -29,6 +31,7 @@ _stage = ContextVar("sales_console_stage", default=False)
 
 _LABELS = {
     "reconcile": "Сверить оплату с банком",
+    "review-refund": "Подтвердить обработку возврата",
     "resolve-review": "Возобновить обработку после подтверждения оплаты",
     "close-unpaid": "Снять бронь по подтверждению банка",
     "delivery": "Повторить отправку недоставленных билетов",
@@ -113,7 +116,7 @@ def _state(value: str) -> str:
     return _color(_text(label), color)
 
 
-def _order_progress(order: dict[str, object]) -> list[tuple[str, str]]:
+def _order_progress(order: Mapping[str, object]) -> list[tuple[str, str]]:
     progress = [("Бронь", _state(str(order["reservationState"])))]
     paid = order["paymentState"] == "paid"
     fulfillment = str(order["fulfillmentState"])
@@ -134,7 +137,7 @@ def _show_queued(queued: bool) -> None:
     print(_color("Задание добавлено в очередь.", _SUCCESS) if queued else _color("Задание нельзя повторить в текущем состоянии.", _WARNING))
 
 
-def _show_contents(order: dict[str, Any]) -> None:
+def _show_contents(order: OrderDetails) -> None:
     print(f"Билеты и письма · #{format_order_number(order['id'])} · {_text(order['buyerEmail'])}")
     tickets = {ticket["orderItemId"]: ticket for ticket in order["tickets"]}
     for item in order["items"]:
@@ -156,11 +159,12 @@ def _history_change(change: Any) -> str:
     return _text(json.dumps(change, ensure_ascii=False, default=str))
 
 
-def _show_history(order: dict[str, Any]) -> None:
+def _show_history(order: OrderDetails) -> None:
     print(_color("Последние изменения заказа и связанных записей", _TITLE))
-    if not order["history"]:
+    history = order.get("history", [])
+    if not history:
         print("Записей пока нет.")
-    for index, entry in enumerate(order["history"]):
+    for index, entry in enumerate(history):
         if index and index % 50 == 0 and input("Ещё 50 записей — + · Enter — назад > ").strip() != "+":
             break
         print(_text(f"{_time(entry['date'])} · {entry['table']} #{entry['recordId']} · {entry['action']} · {entry['userName'] or 'Система'}"))
@@ -168,7 +172,7 @@ def _show_history(order: dict[str, Any]) -> None:
             print("  " + _history_change(change))
 
 
-def _show_jobs(jobs: list[dict[str, Any]]) -> None:
+def _show_jobs(jobs: list[JobEntry]) -> None:
     if not jobs:
         print("Заданий нет.")
     for job in jobs:
@@ -219,7 +223,7 @@ def _queue() -> None:
             continue
         operator = input("Имя оператора > ").strip()
         if _confirm(f"Повторить задание {choice}"):
-            queued = retry_job(int(choice), operator=operator, failed_generation=int(str(job["generation"])))
+            queued = retry_job(int(choice), operator=operator, failed_generation=job["generation"])
             _show_queued(queued)
 
 
@@ -236,15 +240,15 @@ def _process_queue() -> None:
         print(f"Обработано {result.processed} · {completed} · {deferred} · {failed}")
 
 
-def _show_order(order: dict[str, Any]) -> None:
+def _show_order(order: OrderDetails) -> None:
     print(_color(f"Заказ #{format_order_number(order['id'])} · {order['total']} ₽", _TITLE))
     if order.get("eventName"):
         print(f"{_text(order['eventName'])} · покупатель {_text(order['buyerEmail'])} · билетов в заказе {len(order['items'])}")
     if order.get("createdAt"):
         print(f"Создан {_time(order['createdAt'])} · срок оплаты до {_time(order['expiresAt'])}")
-    for label, key in (("Оплачен", "paidAt"), ("Билеты выпущены", "issuedAt")):
-        if order.get(key):
-            print(f"{label} {_time(order[key])}")
+    for label, stamp in (("Оплачен", order.get("paidAt")), ("Билеты выпущены", order.get("issuedAt"))):
+        if stamp:
+            print(f"{label} {_time(stamp)}")
     print(f"Оплата — {_state(order['paymentState'])}")
     for label, state in _order_progress(order):
         print(f"{label} — {state}")
@@ -265,7 +269,10 @@ def _show_order(order: dict[str, Any]) -> None:
     for job in order["jobs"]:
         if job["kind"] == "reconcile_payment" and job["state"] == "ready":
             print(f"Следующая сверка запланирована на {_time(job['runAfter'])}")
-    if order["attentionCode"]:
+    if order["attentionCode"] == "payment_refunded" and order["fulfillmentState"] == "issued":
+        if "review-refund" in order["actions"]:
+            print(_color("Банк подтвердил возврат. Проверьте сумму и возвращённые билеты.", _WARNING))
+    elif order["attentionCode"]:
         print(_color(f"Причина проверки — {_text(order['attentionCode'])}", _ERROR))
     print(_text(order["guidance"]))
 
@@ -408,14 +415,18 @@ def _sales_menu() -> None:
             print(_color("Такого действия нет в списке.", _WARNING))
 
 
-def _show_matches(orders: list[dict[str, object]]) -> None:
+def _show_matches(orders: Sequence[Mapping[str, object]]) -> None:
     if not orders:
         print("Заказов в этом списке нет.")
     for entry in orders:
         state = str(entry["paymentState"])
         number = _color(f"#{format_order_number(int(str(entry['id'])))}", _TITLE)
-        print(f"{number} · {_time(entry['createdAt'])} · {entry['total']} ₽ · {_state(state)}"
-              + (f" · {_color(_text(entry['attentionCode']), _ERROR)}" if entry["attentionCode"] else ""))
+        attention = entry["attentionCode"]
+        if attention == "payment_refunded" and entry.get("fulfillmentState") == "issued":
+            label = _color("возврат обработан", _SUCCESS) if entry.get("refundReviewed") else _color("возврат", _WARNING)
+        else:
+            label = _color(_text(attention), _ERROR) if attention else ""
+        print(f"{number} · {_time(entry['createdAt'])} · {entry['total']} ₽ · {_state(state)}" + (f" · {label}" if label else ""))
         if entry.get("eventName"):
             progress = " · ".join(f"{label.lower()} {value}" for label, value in _order_progress(entry))
             print(f"  {_text(entry['eventName'])} · {progress}")
@@ -499,7 +510,7 @@ def _browse_orders() -> None:
         lookup, reload = query, True
 
 
-def _actions(order: dict[str, Any]) -> dict[str, str]:
+def _actions(order: OrderDetails) -> dict[str, str]:
     actions = {action: _LABELS[action] for action in order["actions"]}
     for job in order["jobs"]:
         if job["state"] == "failed":
@@ -575,6 +586,7 @@ def manage_order(order_id: int | None, *, utc: bool = False, stage: bool = False
 def _show_bank_result(result: ReconcileResult, expected: ReconcileStatus | None = None) -> int:
     labels = {
         ReconcileStatus.paid: "Оплата подтверждена.",
+        ReconcileStatus.refunded: "Возврат подтверждён банком. Проверьте состав возвращённых билетов.",
         ReconcileStatus.closed: "Заказ закрыт без оплаты.",
         ReconcileStatus.pending: "Результат оплаты пока неизвестен.",
         ReconcileStatus.manual_review: "Заказ остаётся на ручной проверке.",
@@ -590,10 +602,12 @@ def _show_bank_result(result: ReconcileResult, expected: ReconcileStatus | None 
     return 2 if result.reason or expected is not None and result.status != expected else 0
 
 
-def _confirmation_target(order: dict[str, Any], action: str) -> tuple:
+def _confirmation_target(order: OrderDetails, action: str) -> tuple:
     # Periodic polling changes checkedAt without changing the operation being confirmed.
     attempts = [{key: value for key, value in item.items() if key != "checkedAt"} for item in order["payments"]]
     target = (order["paymentState"], order["reservationState"], order["attentionCode"], attempts)
+    if action == "review-refund":
+        return (*target, order["tickets"])
     if action in ("delivery", "resend"):
         return (*target, order["buyerEmail"], order["tickets"], order["deliveryParts"])
     if action.startswith("retry:"):
@@ -601,8 +615,22 @@ def _confirmation_target(order: dict[str, Any], action: str) -> tuple:
     return target
 
 
-def _apply(order: dict[str, Any], action: str, label: str) -> int:
+def _show_refund(order: OrderDetails) -> tuple[int, list[int]]:
+    _show_contents(order)
+    amount = order["payments"][-1]["refundedKopecks"]
+    deleted = [ticket for ticket in order["tickets"] if ticket["deleted"]]
+    prices = {item["id"]: item["finalPrice"] for item in order["items"]}
+    removed = sum(prices[ticket["orderItemId"]] for ticket in deleted) * 100
+    print(f"Всего возвращено {_money(amount)} · удалено билетов на {_money(removed)}")
+    if removed != amount:
+        print(_color("Суммы не совпадают. Проверьте, какие билеты удалены.", _WARNING))
+    print("Подтверждение сохраняет отметку о проверке. Билеты и деньги останутся без изменений.")
+    return amount, [ticket["id"] for ticket in deleted]
+
+
+def _apply(order: OrderDetails, action: str, label: str) -> int:
     identifier = order["id"]
+    refund = _show_refund(order) if action == "review-refund" else None
     operator = input("Имя оператора: ").strip() if action != "reconcile" else ""
     reference = ""
     evidence = ""
@@ -635,6 +663,13 @@ def _apply(order: dict[str, Any], action: str, label: str) -> int:
 
     if action == "reconcile":
         return _show_bank_result(reconcile_order_payment(identifier, gateway=get_sales_gateway(), allow_registration=False))
+    if refund is not None:
+        amount, deleted_ids = refund
+        if not review_refund(identifier, operator=operator, amount=amount, deleted_ids=deleted_ids):
+            print(_color("Данные возврата изменились. Проверьте заказ ещё раз.", _WARNING))
+            return 2
+        print(_color("Обработка возврата подтверждена.", _SUCCESS))
+        return 0
     if action in ("close-unpaid", "resolve-review"):
         merchant = order["payments"][-1]["merchantOrderId"]
         if action == "resolve-review":

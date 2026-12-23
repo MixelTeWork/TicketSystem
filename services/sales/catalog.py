@@ -25,6 +25,7 @@ from data.user import User
 from services.sales.capacity import get_capacity_counts
 from services.sales.config import SalesConfig, get_sales_config
 from utils.dates import as_utc_naive
+from utils.diagnostics import DiagnosticError, describe_failure
 from utils.file_lock import try_file_lock
 from utils.file_lock import try_file_lock as _publication_lock
 
@@ -79,7 +80,7 @@ def publish_catalog(sale_id: int, *, config: SalesConfig | None = None, now: dat
     """
     config = get_sales_config() if config is None else config
     if config.catalog_dir is None or config.private_dir is None:
-        raise ValueError("Catalog publication directories are not configured")
+        raise DiagnosticError("Catalog publication directories are not configured")
     snapshot = _build_snapshot(sale_id, config, get_datetime_utc() if now is None else now)
     path = config.catalog_dir / f"{snapshot.public_key}.json"
     lock_path = config.private_dir / "catalog-locks" / f"{snapshot.public_key}.lock"
@@ -105,7 +106,7 @@ def recover_catalogs(*, config: SalesConfig, limit: int = 100, now: datetime | N
     must stop old writers and use one active SalesConfig for this private store.
     """
     if type(limit) is not int or limit < 1:
-        raise ValueError("Invalid catalog recovery limit")
+        raise DiagnosticError("Invalid catalog recovery limit")
     if config.catalog_dir is None or config.private_dir is None:
         return 0
     directory = config.private_dir / "catalog-recovery"
@@ -123,10 +124,10 @@ def recover_catalogs(*, config: SalesConfig, limit: int = 100, now: datetime | N
                         existing = _read_catalog(path, snapshot.event_id)
                         prepared = _prepare_catalog(snapshot, config, existing, now)
                         touched += prepared is not None and prepared.touched
-            except Exception:
+            except Exception as error:
                 # Keep scanning independent sales and leave existing durable
                 # targets/jobs intact. Do not expose paths or database contents.
-                logging.error("catalog_recovery_failed sale_id=%s", sale_id)
+                logging.error("catalog_recovery_failed sale_id=%s %s", sale_id, describe_failure(error))
             _write_cursor(cursor_path, sale_id)
     return touched
 
@@ -202,7 +203,7 @@ def _file_matches(data: PublicCatalogData | None, snapshot: _CatalogSnapshot) ->
 
 def _build_snapshot(sale_id: int, config: SalesConfig, now: datetime) -> _CatalogSnapshot:
     if type(sale_id) is not int or sale_id < 1:
-        raise ValueError("Invalid sale ID")
+        raise DiagnosticError("Invalid sale ID")
     # Start a new consistent read instead of using a request's old identity map.
     # MySQL's repeatable-read snapshot covers the version and all its contents.
     with db_session.create_session() as session:
@@ -217,10 +218,10 @@ def _build_snapshot(sale_id: int, config: SalesConfig, now: datetime) -> _Catalo
 def _read_snapshot(sale_id: int, config: SalesConfig, now: datetime, *, session: orm.Session) -> _CatalogSnapshot:
     sale = Sale.get(sale_id, db_sess=session)
     if sale is None or not _PUBLIC_KEY.fullmatch(sale.publicKey):
-        raise ValueError("Sale has no valid public catalog key")
+        raise DiagnosticError("Sale has no valid public catalog key")
     event = Event.get(sale.eventId, includeDeleted=True, db_sess=session)
     if event is None:
-        raise ValueError("Sale event is missing")
+        raise DiagnosticError("Sale event is missing")
     seller = User.get(sale.sellerId, includeDeleted=True, db_sess=session)
     closed = (
         not config.configured
@@ -423,7 +424,7 @@ def _prepare_catalog(
 def _write_catalog(path: Path, data: PublicCatalogData) -> None:
     raw = (json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     if len(raw) > _MAX_CATALOG_BYTES:
-        raise ValueError("Public catalog exceeds the supported size")
+        raise DiagnosticError("Public catalog exceeds the supported size")
     path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     atomic_write(path, raw, mode=0o644)
 
@@ -432,15 +433,15 @@ def _mark_published(snapshot: _CatalogSnapshot) -> None:
     with db_session.create_session() as session:
         event = Event.get(snapshot.event_id, includeDeleted=True, for_update=True, db_sess=session)
         if event is None:
-            raise ValueError("Published catalog event is missing")
+            raise DiagnosticError("Published catalog event is missing")
         sale = Sale.get(snapshot.sale_id, for_update=True, db_sess=session)
         if sale is None or sale.publicKey != snapshot.public_key:
-            raise ValueError("Published catalog sale is missing")
+            raise DiagnosticError("Published catalog sale is missing")
         version = snapshot.data["catalogVersion"]
         if version > sale.catalogVersion:
-            raise ValueError("Published catalog is ahead of its database")
+            raise DiagnosticError("Published catalog is ahead of its database")
         if version == sale.catalogVersion and (sale.catalogFingerprintVersion != version or sale.catalogFingerprint != snapshot.fingerprint):
-            raise ValueError("Published catalog does not match its durable meaning")
+            raise DiagnosticError("Published catalog does not match its durable meaning")
         sale.publishedVersion = max(sale.publishedVersion, version)
         session.commit()
 
@@ -482,7 +483,7 @@ def _publish_after_commit(sale: Sale) -> None:
     session = sale.db_sess
     transaction = session.get_nested_transaction() or session.get_transaction()
     if transaction is None:
-        raise ValueError("Catalog update requires an active transaction")
+        raise DiagnosticError("Catalog update requires an active transaction")
     pending: dict[SessionTransaction, set[int]] = session.info.setdefault(_PENDING, {})
     pending.setdefault(transaction, set()).add(sale.id)
 
@@ -522,6 +523,6 @@ def _catalog_transaction_ended(session: Session, transaction: SessionTransaction
     for sale_id in sorted(identifiers):
         try:
             publish_catalog(sale_id, config=config)
-        except Exception:
+        except Exception as error:
             # Publication is best effort here; the transactionally stored job remains.
-            logging.exception("catalog_publish_failed sale_id=%s", sale_id)
+            logging.error("catalog_publish_failed sale_id=%s %s", sale_id, describe_failure(error))

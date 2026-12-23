@@ -128,7 +128,7 @@ class Order(SqlAlchemyBase, IdMixin):
         return result
 
     def get_status_data(self) -> OrderStatusData:
-        return {
+        status: OrderStatusData = {
             "orderRef": self.publicRef,
             "orderNumber": format_order_number(self.id),
             "expiresAt": self.expiresAt.isoformat(timespec="seconds") + "Z",
@@ -141,6 +141,13 @@ class Order(SqlAlchemyBase, IdMixin):
             "currency": self.currency,
             "attentionCode": self.attentionCode,
         }
+        if self.attentionCode == "payment_refunded" and self.fulfillmentState == FulfillmentState.issued:
+            from data.sales.payment import PaymentAttempt
+
+            payment = PaymentAttempt.query(db_sess=self.db_sess).filter_by(orderId=self.id).order_by(PaymentAttempt.number.desc()).first()
+            if payment and payment.refundedAmountKopecks > 0 and not payment.disputed:
+                status["refundState"] = "full" if payment.refundedAmountKopecks == self.total * 100 else "partial"
+        return status
 
 
 class OrderItem(SqlAlchemyBase, IdMixin):

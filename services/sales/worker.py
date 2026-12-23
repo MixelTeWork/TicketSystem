@@ -26,6 +26,7 @@ from services.sales.payments import ReconcileStatus, get_sales_gateway, reconcil
 from services.sales.spool import SpoolError, cleanup_spooled_png
 from services.sales.ticket_files import cleanup_ticket_files
 from utils.dates import as_utc_naive
+from utils.diagnostics import describe_failure
 from utils.file_lock import try_file_lock
 
 _SAFE_CODE = re.compile(r"[a-z0-9_]{1,64}\Z")
@@ -70,6 +71,16 @@ class WorkerConfig:
 
 
 @dataclass(frozen=True)
+class JobReport:
+    job_id: int
+    kind: str
+    reference_id: int
+    result: str
+    duration_ms: int
+    code: str | None
+
+
+@dataclass(frozen=True)
 class WorkerReport:
     processed: int = 0
     completed: int = 0
@@ -79,6 +90,9 @@ class WorkerReport:
     recovered: int = 0
     cleaned: int = 0
     rate_buckets_cleaned: int = 0
+    public_png_cleaned: int = 0
+    ticket_indexes_cleaned: int = 0
+    jobs: tuple[JobReport, ...] = ()
     busy: bool = False
 
 
@@ -97,18 +111,19 @@ def run_worker(*, config: WorkerConfig | None = None, sales_config: SalesConfig 
         recovered = 0
         try:
             recovered = _missing_jobs(config.recovery_limit)
-        except Exception:
-            logging.exception("sales_signal_recovery_failed")
+        except Exception as error:
+            logging.error("sales_signal_recovery_failed %s", describe_failure(error))
         cleaned = 0
         rate_cleaned = 0
+        public_cleaned = indexes_cleaned = 0
         if monotonic() < deadline:
             from services.sales.catalog import recover_catalogs
 
             if sales.catalog_dir is not None:
                 try:
                     recovered += recover_catalogs(config=sales, limit=config.recovery_limit)
-                except Exception:
-                    logging.exception("sales_catalog_recovery_failed")
+                except Exception as error:
+                    logging.error("sales_catalog_recovery_failed %s", describe_failure(error))
         delivery = current_app.config.get("SALES_DELIVERY_CONFIG")
         if monotonic() < deadline:
             try:
@@ -119,21 +134,21 @@ def run_worker(*, config: WorkerConfig | None = None, sales_config: SalesConfig 
                         db_sess=session,
                     )
                 )
-            except Exception:
-                logging.exception("sales_rate_cleanup_failed")
+            except Exception as error:
+                logging.error("sales_rate_cleanup_failed %s", describe_failure(error))
         if isinstance(delivery, DeliveryConfig) and monotonic() < deadline:
             try:
                 cleaned = cleanup_spooled_png(now=_now(), config=delivery.spool, limit=config.cleanup_limit)
-            except (OSError, SpoolError):
-                logging.exception("sales_spool_cleanup_failed")
+            except (OSError, SpoolError) as error:
+                logging.error("sales_spool_cleanup_failed %s", describe_failure(error))
         if monotonic() < deadline:
             try:
-                cleanup_ticket_files(sales, now=_now(), limit=config.cleanup_limit)
-            except OSError:
-                logging.error("ticket_file_cleanup_failed")
+                public_cleaned, indexes_cleaned = cleanup_ticket_files(sales, now=_now(), limit=config.cleanup_limit)
+            except OSError as error:
+                logging.error("ticket_file_cleanup_failed %s", describe_failure(error))
         counts = dict(completed=0, deferred=0, failed=0, lost_leases=0)
-        processed = 0
-        while processed < config.max_jobs and monotonic() < deadline:
+        jobs: list[JobReport] = []
+        while len(jobs) < config.max_jobs and monotonic() < deadline:
             lease = _claim(config)
             if lease is None:
                 break
@@ -142,22 +157,28 @@ def run_worker(*, config: WorkerConfig | None = None, sales_config: SalesConfig 
                 outcome = _execute(lease, config, sales)
             except PublicError as error:
                 outcome = _JobResult(done=False, error_code=_code(error.code))
-            except Exception:
-                logging.exception("sales_job_failed kind=%s reference_id=%s", lease.kind.value, lease.reference_id)
+            except Exception as error:
+                logging.error("sales_job_failed job_id=%s kind=%s reference_id=%s %s",
+                              lease.job_id, lease.kind.value, lease.reference_id, describe_failure(error))
                 outcome = _JobResult(done=False, error_code="sales_job_failed")
             duration_ms = max(0, round((perf_counter() - started) * 1000))
             result = _finish(lease, outcome, config, duration_ms=duration_ms)
             counts[result] += 1
-            processed += 1
-            if outcome.error_code:
+            code = _code(outcome.error_code) if outcome.error_code else None
+            jobs.append(JobReport(lease.job_id, lease.kind.value, lease.reference_id, result, duration_ms, code))
+            if code or result == "lost_leases":
                 logging.warning(
-                    "sales_job_attention kind=%s reference_id=%s code=%s", lease.kind.value, lease.reference_id, _code(outcome.error_code)
+                    "sales_job_attention kind=%s reference_id=%s code=%s job_id=%s result=%s duration_ms=%s",
+                    lease.kind.value, lease.reference_id, code or "lease_lost", lease.job_id, result, duration_ms,
                 )
         return WorkerReport(
-            processed=processed,
+            processed=len(jobs),
+            jobs=tuple(jobs),
             recovered=recovered,
             cleaned=cleaned,
             rate_buckets_cleaned=rate_cleaned,
+            public_png_cleaned=public_cleaned,
+            ticket_indexes_cleaned=indexes_cleaned,
             completed=counts["completed"],
             deferred=counts["deferred"],
             failed=counts["failed"],

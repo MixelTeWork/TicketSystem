@@ -14,6 +14,35 @@ import pytest
 from scripts.sales_worker import main
 
 
+def _order_details() -> admin.OrderDetails:
+    return {
+        "id": 5, "orderRef": "a" * 32, "eventName": "Встреча", "buyerEmail": "buyer@example.org", "total": 100,
+        "createdAt": "2026-12-17", "expiresAt": "2026-12-17", "paidAt": None, "issuedAt": None,
+        "paymentState": "pending", "reservationState": "held", "fulfillmentState": "pending", "deliveryState": "pending",
+        "attentionCode": None, "guidance": "", "actions": [], "items": [], "payments": [], "tickets": [], "deliveryParts": [], "jobs": [],
+    }
+
+
+@pytest.mark.parametrize("confirm,changed,expected", [("нет", False, 0), ("да", True, 2), ("да", False, 0)])
+def test_review_refund_confirms_exact_ticket_selection(monkeypatch, capsys, confirm, changed, expected):
+    from scripts import sales_console
+
+    order: admin.OrderDetails = {
+        **_order_details(), "paymentState": "paid", "reservationState": "consumed", "attentionCode": "payment_refunded",
+        "buyerEmail": "buyer@example.test", "items": [{"id": 3, "position": 1, "typeName": "Вход", "finalPrice": 150, "discountAmount": 0}],
+        "tickets": [{"id": 4, "code": "TEST", "orderItemId": 3, "deleted": True}], "payments": [{"refundedKopecks": 10000}],
+        "fulfillmentState": "issued", "actions": ["review-refund"],
+    }
+    answers = iter(("Иван", confirm))
+    monkeypatch.setattr(builtins, "input", lambda prompt: next(answers))
+    monkeypatch.setattr(sales_console, "inspect_order", lambda _: {**order, "tickets": []} if changed else order)
+    calls = []
+    monkeypatch.setattr(sales_console, "review_refund", lambda identifier, **kw: calls.append((identifier, kw)) or True)
+    assert sales_console._apply(order, "review-refund", "Подтвердить") == expected
+    assert "Суммы не совпадают" in capsys.readouterr().out
+    assert calls == ([(5, {"operator": "Иван", "amount": 10000, "deleted_ids": [4]})] if confirm == "да" and not changed else [])
+
+
 @pytest.mark.parametrize("tty,term,no_color,enabled", [
     (True, "xterm-256color", None, True),
     (True, "dumb", None, False),
@@ -56,10 +85,9 @@ def test_order_list_and_card_show_only_applicable_steps(monkeypatch, capsys, pay
     monkeypatch.setattr(sales_console.sys.stdout, "isatty", lambda: True)
     monkeypatch.setenv("TERM", "xterm")
     monkeypatch.delenv("NO_COLOR", raising=False)
-    order = {
-        "id": 21, "eventName": "Встреча", "createdAt": "2026-12-17", "expiresAt": "2026-12-17", "total": 100,
+    order: admin.OrderDetails = {
+        **_order_details(), "id": 21,
         "paymentState": payment, "reservationState": reservation, "fulfillmentState": fulfillment, "deliveryState": delivery,
-        "buyerEmail": "buyer@example.org", "items": [], "payments": [], "jobs": [], "attentionCode": None, "guidance": "",
     }
     sales_console._show_matches([order])
     summary = capsys.readouterr().out
@@ -241,9 +269,8 @@ def test_manage_rejects_stale_bank_status_and_completed_resend(monkeypatch, caps
     from scripts import sales_console
 
     payment = {"merchantOrderId": "a" * 32, "bankOrderId": "bank", "providerPaymentState": "CREATED", "paidKopecks": 0}
-    order = {
-        "id": 5, "paymentState": "pending", "reservationState": "held", "attentionCode": None, "actions": [action],
-        "jobs": [], "payments": [payment], "buyerEmail": "buyer@example.org", "tickets": [], "deliveryParts": [{"batch": 1}],
+    order: admin.OrderDetails = {
+        **_order_details(), "actions": [action], "payments": [payment], "deliveryParts": [{"batch": 1}],
     }
     if action == "close-unpaid":
         updated = {**order, "payments": [{**payment, "providerPaymentState": "APPROVED"}]}

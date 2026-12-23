@@ -184,6 +184,42 @@ def test_bad_config_fails_before_a_gateway_can_be_used(config: AlfaConfig, chang
     assert "credential-must-not-leak" not in str(error.value)
 
 
+@pytest.mark.parametrize("changes,detail", [
+    ({"errorCode": "private-code"}, "field=errorCode"),
+    ({"orderNumber": "private-order"}, "orderNumber_mismatch"),
+    ({"currency": 978}, "currency_mismatch expected=810"),
+    ({"orderStatus": 4, "paymentAmountInfo": {"paymentState": "REFUNDED", "refundedAmount": 100}}, "field=depositedAmount"),
+    ({"orderStatus": 4, "paymentAmountInfo": {"paymentState": "REFUNDED", "refundedAmount": 100, "depositedAmount": 0}}, "refund_exceeds_deposit"),
+    ({"orderStatus": 4}, "refund_status_without_amount"),
+    ({"orderStatus": 4, "paymentAmountInfo": {
+        "paymentState": "REFUNDED", "refundedAmount": 10000, "depositedAmount": 0, "approvedAmount": 9000,
+    }}, "refund_approval_mismatch"),
+    ({"actionCode": "private-action"}, "invalid_actionCode"),
+    ({"chargeback": "private-flag"}, "invalid_chargeback"),
+])
+def test_status_diagnostics_explain_the_failed_check_without_private_fields(config: AlfaConfig, changes, detail):
+    data = status_body(**changes, errorMessage="private-message", cardAuthInfo={"pan": "private-card"})
+    with pytest.raises(GatewayError) as error:
+        AlfaGateway(config, opener=BankOpener([response(data)])).status(lookup())
+    assert_safe_error(error, "bank_invalid_response")
+    diagnostic = error.value.detail
+    assert detail in diagnostic and "orderStatus=" in diagnostic and "refundedAmount=" in diagnostic
+    assert all(value not in diagnostic for value in ("private-", BANK_ID, MERCHANT_ID, config.password, config.user_name))
+
+
+@pytest.mark.parametrize("balance,refund,status,state", [
+    (0, 10000, 4, "REFUNDED"), (2500, 7500, 4, "REFUNDED"), (7000, 3000, 2, "DEPOSITED"),
+])
+def test_refund_balance_is_normalized_to_original_capture(config: AlfaConfig, balance, refund, status, state):
+    data = status_body(orderStatus=status, paymentAmountInfo={
+        "paymentState": state, "approvedAmount": 10000, "depositedAmount": balance, "refundedAmount": refund,
+    })
+    data.pop("orderId", None)
+    observed = AlfaGateway(config, opener=BankOpener([response(data)])).status(lookup())
+    assert observed.state == GatewayState.paid
+    assert observed.paid_amount_kopecks == 10000 and observed.refunded_amount_kopecks == refund
+
+
 def test_payment_forms_match_the_api_environment(config: AlfaConfig):
     test_form = "https://uatpayment2way.com"
     live_form = "https://securepayecom.com"

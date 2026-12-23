@@ -39,8 +39,10 @@ GatewayErrorCode = Literal[
 class GatewayError(Exception):
     """A safe fixed code, never a raw provider response or credential-bearing cause."""
 
-    def __init__(self, code: GatewayErrorCode) -> None:
+    def __init__(self, code: GatewayErrorCode, *, detail: str = "") -> None:
         self.code = code
+        # Internal diagnostics only. Never include request bodies or arbitrary provider strings.
+        self.detail = detail
         super().__init__(code)
 
 

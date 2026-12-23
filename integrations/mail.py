@@ -237,7 +237,7 @@ class SMTPMailTransport:
                     raise smtplib.SMTPRecipientsRefused({recipient: (code, response)})
                 code, _ = connection.rcpt(copy)
                 if code not in (250, 251):
-                    logging.getLogger(__name__).warning("mail_copy_recipient_rejected", extra={"bafser_safe_message": True})
+                    logging.warning("mail_copy_recipient_rejected smtp=%s", code, extra={"bafser_safe_message": True})
                 transmitting = True
                 code, response = connection.data(message)
                 if code != 250:

@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Callable
 from functools import wraps
 from typing import ParamSpec, TypeVar
@@ -17,6 +18,7 @@ def access_required_by_eventId(fn: Callable[P, R]) -> Callable[P, R]:
         if not isinstance(event_id, int):
             abort(500, "access_required: no eventId")
         if not User.current.has_access(event_id):
+            logging.info("event_access_denied event_id=%s", event_id)
             abort(403)
         return fn(*args, **kwargs)
 

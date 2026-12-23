@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import logging
+
 from bafser import CorsPolicy, JsonObj, PublicError, RequestPolicy, doc_api, request_policy
 from flask import Blueprint, jsonify
 
 from services.sales import orders as sales_commands
 from services.sales.config import get_sales_config
 from services.sales.contracts import CartJson, OrderData, OrderJson, OrderStatusData, QuoteData
-from services.sales.http import check_sales_rate_limit, get_order_bearer, parse_sales_json
+from services.sales.http import check_sales_rate_limit, get_order_bearer, log_sales_rejection, parse_sales_json
 from services.sales.payments import PaymentData, check_order_payment, get_sales_gateway, start_order_payment
 from services.sales.ticket_files import with_ticket_files
 
 bp = Blueprint("public_sales", __name__)
+bp.after_request(log_sales_rejection)
 _PREFIX = "/api/public/sales/v1"
 
 
@@ -46,7 +49,9 @@ def quote(sale_key: str):
     config = get_sales_config()
     check_sales_rate_limit("quotes", config.quote_rate)
     data = parse_sales_json(CartJson)
-    return jsonify(sales_commands.quote_cart(sale_key, data, config=config))
+    result = sales_commands.quote_cart(sale_key, data, config=config)
+    logging.info("sales_quote tickets=%s total=%s discounted=%s", len(result["items"]), result["total"], result["discountedCount"])
+    return jsonify(result)
 
 
 @bp.post(_PREFIX + "/<sale_key>/orders")
@@ -57,6 +62,10 @@ def create_order(sale_key: str):
     data = parse_sales_json(OrderJson)
     # A historical immutable intent must survive a later reduction of the cart limit.
     result = sales_commands.reserve_order_result(sale_key, data.to_intent(None), config=config)
+    logging.info(
+        "sales_order order_id=%s created=%s tickets=%s total=%s",
+        int(result.order["orderNumber"]), result.created, len(result.order["items"]), result.order["total"],
+    )
     return jsonify(result.order), 201 if result.created else 200
 
 

@@ -4,17 +4,31 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
+import re
 from datetime import datetime, timezone
 from typing import TypeVar
 
 from bafser import JsonObj, PublicError, RateLimitError, db_session, get_datetime_utc, get_json
-from flask import current_app, request
+from flask import Response, current_app, request
 from werkzeug.exceptions import BadRequest, UnsupportedMediaType
 
 from data.rate_limit import RateLimitBucket
 from utils.dates import as_utc_naive
 
 _Input = TypeVar("_Input", bound=JsonObj)
+
+
+def log_sales_rejection(response: Response) -> Response:
+    """Keep the API error code without logging the buyer's request or response body."""
+    if response.status_code >= 400:
+        data = response.get_json(silent=True) if response.is_json else None
+        code = data.get("code") if isinstance(data, dict) else None
+        if not isinstance(code, str) or not re.fullmatch(r"[a-z0-9_]{1,64}", code):
+            code = "http_error"
+        level = logging.WARNING if response.status_code >= 500 else logging.INFO
+        logging.log(level, "sales_rejected endpoint=%s status=%s code=%s", request.endpoint, response.status_code, code)
+    return response
 
 
 class SalesRateLimitError(RateLimitError):

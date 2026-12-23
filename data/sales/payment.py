@@ -95,6 +95,7 @@ class PaymentAttempt(SqlAlchemyBase, IdMixin):
     paymentUrl: Mapped[str | None] = mapped_column(String(PAYMENT_URL_MAX_LENGTH), nullable=True, default=None)
     paidAmountKopecks: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     refundedAmountKopecks: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    reviewedRefundKopecks: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     checkedAt: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     errorCode: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     dispatchedAt: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None, active_history=True)

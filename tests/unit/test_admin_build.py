@@ -1,8 +1,21 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from scripts import admin_build
 from scripts.admin_build import activate, prepare
+
+
+def test_windows_build_lock_excludes_a_second_operation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    public = tmp_path / "public_html"
+    public.mkdir()
+    monkeypatch.setattr(admin_build, "os", SimpleNamespace(name="nt"))
+    with admin_build.build_lock(public):
+        with pytest.raises(BlockingIOError), admin_build.build_lock(public):
+            pytest.fail("The second operation must not enter the critical section")
+    with admin_build.build_lock(public):
+        assert not list(public.iterdir())
 
 
 def test_publish_is_immutable_and_never_follows_private_links(tmp_path: Path):

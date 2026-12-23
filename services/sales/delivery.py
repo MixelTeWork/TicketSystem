@@ -25,6 +25,7 @@ from services.sales.orders import complete_ticket_links, lock_order, lock_order_
 from services.sales.spool import SpoolConfig, SpoolError, delete_spooled_png, get_spooled_png_size, load_spooled_png, store_spooled_png
 from services.sales.ticket_files import publish_ticket_files
 from utils.dates import as_utc_naive
+from utils.diagnostics import describe_failure
 from utils.ticket_rendering import RenderError, RenderLimits, TicketRenderBatch, TicketRenderData, TicketRenderResources, ticket_pattern_font_ids
 
 _TERMINAL = (DeliveryPartState.sent, DeliveryPartState.skipped, DeliveryPartState.superseded)
@@ -121,6 +122,7 @@ def deliver_order(
             created_at = _now(now)
             groups = _pack(snapshot, identifiers, fingerprints, config, batch=1, created_at=created_at, now=now)
             if _persist_plan(snapshot, groups, config=config, lease=lease, source="initial", created_at=created_at, now=now):
+                logging.info("sales_delivery_plan order_id=%s tickets=%s parts=%s", order_id, len(identifiers), len(groups))
                 _publish_initial_tickets(snapshot, fingerprints, config, now)
             return DeliveryOutcome(False, 1)
         message = _build_part_message(snapshot, selected, identifiers, fingerprints, config, now)
@@ -143,6 +145,8 @@ def deliver_order(
             _mark_part(order_id, selected.identifier, lease=lease, config=config, now=now, code="delivery_content_changed", retryable=True)
             return DeliveryOutcome(False, 1)
         transport.send(message, snapshot.buyer_email)
+        logging.info("sales_smtp_accepted order_id=%s part_id=%s part=%s/%s tickets=%s bytes=%s",
+                     order_id, selected.identifier, selected.number, selected.count, len(identifiers), len(message))
         if not _finish_sent(snapshot, selected, identifiers, config=config, lease=lease, now=now):
             return DeliveryOutcome(False, config.retry_seconds, "delivery_ack_unknown")
         for identifier in identifiers:
@@ -159,6 +163,10 @@ def deliver_order(
                 "spool_invalid_input",
                 "spool_invalid_png",
             )
+        logging.warning(
+            "sales_delivery_error order_id=%s job_id=%s part_id=%s code=%s retryable=%s %s",
+            order_id, lease.job_id, selected.identifier if selected else None, error.code, retryable, describe_failure(error),
+        )
         if error.code != "delivery_lease_lost":
             _mark_part(
                 order_id,
@@ -170,7 +178,8 @@ def deliver_order(
                 retryable=retryable,
             )
         return DeliveryOutcome(not retryable, config.retry_seconds if retryable else None, error.code)
-    except DBAPIError:
+    except DBAPIError as error:
+        logging.error("sales_delivery_database_error order_id=%s job_id=%s %s", order_id, lease.job_id, describe_failure(error))
         return DeliveryOutcome(False, config.retry_seconds, "delivery_database_unknown")
 
 
@@ -600,9 +609,9 @@ def _publish_initial_tickets(snapshot: _Snapshot, fingerprints: dict[int, str], 
         publish_ticket_files(
             get_sales_config(), snapshot.order_ref, snapshot.files_expire_at, len(snapshot.tickets), images(), now=_now(now),
         )
-    except (OSError, SpoolError, _DeliveryError):
+    except (OSError, SpoolError, _DeliveryError) as error:
         # A failed web copy must not interrupt delivery or expose private filenames in the logs.
-        logging.error("ticket_publication_failed order_id=%s", snapshot.order_id)
+        logging.error("ticket_publication_failed order_id=%s %s", snapshot.order_id, describe_failure(error))
 
 
 def _build_part_message(
