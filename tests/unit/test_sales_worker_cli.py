@@ -313,13 +313,37 @@ def test_manage_browses_multiple_orders_and_history_without_restarting(monkeypat
     monkeypatch.setattr(sales_console, "inspect_order", inspect)
     monkeypatch.setattr(sales_console, "find_orders", lambda query, **kwargs: [{"id": 8}] if query == "8" else [])
     answers = iter(("500", "С", "И", "З", "О", "", "8", "", ""))
-    monkeypatch.setattr(builtins, "input", lambda prompt: next(answers))
+
+    def terminal(prompt):
+        answer = next(answers)
+        print(prompt + answer)
+        return answer
+
+    monkeypatch.setattr(builtins, "input", terminal)
 
     assert sales_console.manage_order(9, utc=utc) == 0
     output = capsys.readouterr().out
     assert all(value in output for value in times)
     assert all(text in output for text in ("Такого действия нет", "билет ABC", "Оператор", "Заданий нет", "Заказ #00000008"))
-    assert output.count("Заказ #00000009") == 3 and "\x1b" not in output
+    assert output.count("Заказ #00000009") == 2 and "\x1b" not in output
+    assert "> С\n\n── Билеты и письма" in output and "> З\n\n── Задания заказа" in output
+    history = output.split("> И\n\n", 1)[1].split("> З", 1)[0]
+    assert "История заказа · #00000009" in history and "Заказ #00000009" not in history
+    assert f"updatedDate  {times[0]} → {times[1]}" in history
+    assert "\n\nС — состав и доставка" in history
+
+
+def test_manage_spaces_commands_and_confirmation_without_color(monkeypatch, capsys):
+    from scripts import sales_console
+
+    monkeypatch.setattr(sales_console.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(builtins, "input", lambda prompt: print(prompt + " Да ") or " Да ")
+    assert sales_console._confirm("Подтвердить")
+    assert capsys.readouterr().out == "Подтвердить? Введите «да» >  Да \n\n"
+    assert sales_console._history_change(["source", None, "bank_status"]) == 'source = "bank_status"'
+    assert sales_console._history_change(["state", "pending", "paid"]) == 'state  "pending" → "paid"'
+    assert "\x1b" not in sales_console._history_change(["operator", None, "\x1b[2J"])
 
 
 def test_manage_retries_only_confirmed_failed_jobs_and_confirms_worker_run(monkeypatch, capsys):

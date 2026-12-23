@@ -111,6 +111,20 @@ def _color(text: str, code: str | None) -> str:
     return f"\033[{code}m{text}\033[0m"
 
 
+def _heading(text: str) -> None:
+    print(_color(f"── {text} ──", _TITLE))
+
+
+def _shortcuts(*commands: tuple[str, str]) -> None:
+    print(" · ".join(f"{_color(key, _TITLE)} — {label}" for key, label in commands))
+
+
+def _ask(prompt: str) -> str:
+    answer = input(f"{prompt} > ")
+    print()
+    return answer.strip()
+
+
 def _state(value: str) -> str:
     label, color = _STATES.get(value, (value, None))
     return _color(_text(label), color)
@@ -138,7 +152,8 @@ def _show_queued(queued: bool) -> None:
 
 
 def _show_contents(order: OrderDetails) -> None:
-    print(f"Билеты и письма · #{format_order_number(order['id'])} · {_text(order['buyerEmail'])}")
+    _heading(f"Билеты и письма · #{format_order_number(order['id'])}")
+    print(_text(order["buyerEmail"]))
     tickets = {ticket["orderItemId"]: ticket for ticket in order["tickets"]}
     for item in order["items"]:
         ticket = tickets.get(item["id"])
@@ -146,6 +161,8 @@ def _show_contents(order: OrderDetails) -> None:
               + (f" · скидка {item['discountAmount']} ₽ по коду {_text(item['promoCode'])}" if item["discountAmount"] else "")
               + (f" · билет {_text(ticket['code'])}" if ticket else " · билет не выпущен")
               + (_color(" (удалён)", _WARNING) if ticket and ticket["deleted"] else ""))
+    if order["deliveryParts"]:
+        print()
     for part in order["deliveryParts"]:
         print(f"Отправка {part['batch']} · письмо {part['number']}/{part['count']} · {_state(part['state'])} · попыток {part['attempts']}"
               + (f" · {_time(part['sentAt'])}" if part["sentAt"] else "")
@@ -153,21 +170,31 @@ def _show_contents(order: OrderDetails) -> None:
 
 
 def _history_change(change: Any) -> str:
-    # Log serializes naive ticket datetimes with isoformat() and no UTC suffix.
-    if isinstance(change, (list, tuple)) and change and change[0] in ("createdDate", "updatedDate", "merchIssuedAt"):
-        change = [change[0], *(_time(value.removesuffix("Z") + "Z") if isinstance(value, str) else value for value in change[1:])]
-    return _text(json.dumps(change, ensure_ascii=False, default=str))
+    if not isinstance(change, (list, tuple)) or len(change) != 3:
+        return _text(json.dumps(change, ensure_ascii=False, default=str))
+    field, old, new = change
+
+    def value(item: Any) -> str:
+        # Ticket dates in Log are UTC even when the ISO string has no suffix.
+        if field in ("createdDate", "updatedDate", "merchIssuedAt") and isinstance(item, str):
+            return _time(item.removesuffix("Z") + "Z")
+        return _text(json.dumps(item, ensure_ascii=False, default=str))
+
+    if old is None:
+        return f"{_text(field)} = {value(new)}"
+    return f"{_text(field)}  {value(old)} → {value(new)}"
 
 
 def _show_history(order: OrderDetails) -> None:
-    print(_color("Последние изменения заказа и связанных записей", _TITLE))
+    _heading(f"История заказа · #{format_order_number(order['id'])}")
     history = order.get("history", [])
     if not history:
         print("Записей пока нет.")
     for index, entry in enumerate(history):
-        if index and index % 50 == 0 and input("Ещё 50 записей — + · Enter — назад > ").strip() != "+":
+        if index and index % 50 == 0 and _ask("Ещё 50 записей — + · Enter — назад") != "+":
             break
-        print(_text(f"{_time(entry['date'])} · {entry['table']} #{entry['recordId']} · {entry['action']} · {entry['userName'] or 'Система'}"))
+        stamp = _color(_time(entry["date"]), _TITLE)
+        print(f"{stamp} · " + _text(f"{entry['table']} #{entry['recordId']} · {entry['action']} · {entry['userName'] or 'Система'}"))
         for change in entry["changes"] or []:
             print("  " + _history_change(change))
 
@@ -175,13 +202,17 @@ def _show_history(order: OrderDetails) -> None:
 def _show_jobs(jobs: list[JobEntry]) -> None:
     if not jobs:
         print("Заданий нет.")
-    for job in jobs:
+    for index, job in enumerate(jobs):
+        if index:
+            print()
         label = _JOBS.get(job["kind"], job["kind"])
         if "referenceId" in job:
             subject = "продажа" if job["kind"] == "publish_catalog" else "заказ"
             label += f" · {subject} #{job['referenceId']}"
-        print(f"Задание {job['id']} · {label} · {_state(job['state'])} · попыток {job['attempts']}"
-              + (f" · {_color(_text(job['errorCode']), _ERROR)}" if job["errorCode"] else ""))
+        title = _color(f"Задание {job['id']}", _TITLE)
+        print(f"{title} · {_text(label)} · {_state(job['state'])} · попыток {job['attempts']}")
+        if job["errorCode"]:
+            print("  Ошибка — " + _color(_text(job["errorCode"]), _ERROR))
         if job["state"] == "ready":
             print(f"  Запланировано на {_time(job['runAfter'])}")
         if job["leaseUntil"]:
@@ -193,17 +224,18 @@ def _show_jobs(jobs: list[JobEntry]) -> None:
 
 def _confirm(action: str) -> bool:
     prefix = _color("[ТЕСТ] ", _WARNING) if _stage.get() else ""
-    return input(f"{prefix}{action}? Введите «да» > ").strip().casefold() == "да"
+    return _ask(f"{prefix}{action}? Введите «да»").casefold() == "да"
 
 
 def _queue() -> None:
     problems = True
     while True:
-        print(_color("Ошибки и просроченные блокировки" if problems else "Последние задания", _TITLE))
+        _heading("Ошибки и просроченные блокировки" if problems else "Последние задания")
         jobs = list_jobs(problem_only=problems)
         _show_jobs(jobs)
         switch = "все" if problems else "проблемные"
-        choice = input(f"Номер задания для просмотра и повтора · * — {switch} · Enter — назад > ").strip()
+        print()
+        choice = _ask(f"Номер задания для просмотра и повтора · * — {switch} · Enter — назад")
         if not choice:
             return
         if choice == "*":
@@ -221,7 +253,7 @@ def _queue() -> None:
         if job["state"] != "failed":
             print("Выберите задание со статусом «ошибка». Просроченные блокировки подхватит обработчик очереди.")
             continue
-        operator = input("Имя оператора > ").strip()
+        operator = _ask("Имя оператора")
         if _confirm(f"Повторить задание {choice}"):
             queued = retry_job(int(choice), operator=operator, failed_generation=job["generation"])
             _show_queued(queued)
@@ -241,7 +273,7 @@ def _process_queue() -> None:
 
 
 def _show_order(order: OrderDetails) -> None:
-    print(_color(f"Заказ #{format_order_number(order['id'])} · {order['total']} ₽", _TITLE))
+    _heading(f"Заказ #{format_order_number(order['id'])} · {order['total']} ₽")
     if order.get("eventName"):
         print(f"{_text(order['eventName'])} · покупатель {_text(order['buyerEmail'])} · билетов в заказе {len(order['items'])}")
     if order.get("createdAt"):
@@ -249,32 +281,38 @@ def _show_order(order: OrderDetails) -> None:
     for label, stamp in (("Оплачен", order.get("paidAt")), ("Билеты выпущены", order.get("issuedAt"))):
         if stamp:
             print(f"{label} {_time(stamp)}")
+    print()
     print(f"Оплата — {_state(order['paymentState'])}")
     for label, state in _order_progress(order):
         print(f"{label} — {state}")
     for number, attempt in enumerate(order["payments"], 1):
+        print()
         print(_color(f"Попытка {number}", _TITLE) + (f" · {_state(attempt['state'])}" if "state" in attempt else ""))
-        print(_text(f"  Заказ у продавца {attempt['merchantOrderId']} · транзакция {attempt['bankOrderId'] or 'ещё нет'}"))
+        print(f"  Заказ у продавца  {_text(attempt['merchantOrderId'])}")
+        print(f"  Транзакция банка  {_text(attempt['bankOrderId'] or 'ещё нет')}")
         if attempt.get("providerOrderStatus") is not None:
-            print(f"Банк — {attempt['providerOrderStatus']} / {_text(attempt['providerPaymentState'])} · "
+            print(f"  Банк — {attempt['providerOrderStatus']} / {_text(attempt['providerPaymentState'])} · "
                   f"{attempt['providerActionCode']} — {_text(attempt['providerActionDescription'] or 'Нет расшифровки')}")
         if attempt.get("disputed"):
-            print(_color("Платёж оспорен", _ERROR))
+            print(_color("  Платёж оспорен", _ERROR))
         if attempt.get("errorCode"):
-            print(_color(f"Ошибка сверки — {_text(attempt['errorCode'])}", _ERROR))
+            print(_color(f"  Ошибка сверки — {_text(attempt['errorCode'])}", _ERROR))
         if "paidKopecks" in attempt:
-            print(f"Списано {_money(attempt['paidKopecks'])} · возвращено {_money(attempt['refundedKopecks'])}")
+            print(f"  Списано {_money(attempt['paidKopecks'])} · возвращено {_money(attempt['refundedKopecks'])}")
         if attempt.get("checkedAt"):
-            print(f"Последняя сверка {_time(attempt['checkedAt'])}")
+            print(f"  Последняя сверка {_time(attempt['checkedAt'])}")
     for job in order["jobs"]:
         if job["kind"] == "reconcile_payment" and job["state"] == "ready":
             print(f"Следующая сверка запланирована на {_time(job['runAfter'])}")
+    if order["attentionCode"] or order["guidance"]:
+        print()
     if order["attentionCode"] == "payment_refunded" and order["fulfillmentState"] == "issued":
         if "review-refund" in order["actions"]:
             print(_color("Банк подтвердил возврат. Проверьте сумму и возвращённые билеты.", _WARNING))
     elif order["attentionCode"]:
         print(_color(f"Причина проверки — {_text(order['attentionCode'])}", _ERROR))
-    print(_text(order["guidance"]))
+    if order["guidance"]:
+        print(_text(order["guidance"]))
 
 
 def _money(kopecks: int) -> str:
@@ -360,7 +398,7 @@ def _sales_menu() -> None:
     while True:
         sales = {entry["eventId"]: entry for entry in list_sales(include_unconfigured=True)}
         sellers = dict(list_sellers())
-        print(_color("\nПродажи и каталоги", _TITLE))
+        _heading("Продажи и каталоги")
         print(f"Сайт {_text(config.public_origin or 'не задан')} · продавец {config.seller_id or 'не задан'} · до {config.max_tickets} билетов")
         if not config.enabled:
             print(_color("Приём заказов отключён в конфигурации. Для запуска нужен TICKETSYSTEM_SALES_ENABLED=1.", _WARNING))
@@ -380,6 +418,8 @@ def _sales_menu() -> None:
                     print("После изменения ~/ticketsystem/.env выйдите из меню и выполните bash ~/ticketsystem/deploy.sh.")
             if not sales:
                 print("Нет мероприятий. Создайте мероприятие в админке.")
+            if sales:
+                print()
             for entry in sales.values():
                 state = _sale_status(entry, config, sellers)
                 if entry["eventDeleted"] and not entry["enabled"]:
@@ -389,12 +429,14 @@ def _sales_menu() -> None:
                 print(f"{_sale_title(entry)} · {state}")
             prompt = "Номер мероприятия"
         else:
+            print()
             _show_sale(sale, config, sellers)
             action = _sale_action(sale, config)
-            if action:
-                print(_color(f"1. {action[1]}", _TITLE))
             prompt = "Выберите действие"
-        choice = input(f"{prompt} · О — обновить · + — обработать очередь · Enter — назад > ").strip().casefold()
+        print()
+        if action:
+            print(_color(f"1. {action[1]}", _TITLE))
+        choice = _ask(f"{prompt} · О — обновить · + — обработать очередь · Enter — назад").casefold()
         if not choice:
             if sale is None:
                 return
@@ -418,7 +460,9 @@ def _sales_menu() -> None:
 def _show_matches(orders: Sequence[Mapping[str, object]]) -> None:
     if not orders:
         print("Заказов в этом списке нет.")
-    for entry in orders:
+    for index, entry in enumerate(orders):
+        if index and entry.get("eventName"):
+            print()
         state = str(entry["paymentState"])
         number = _color(f"#{format_order_number(int(str(entry['id'])))}", _TITLE)
         attention = entry["attentionCode"]
@@ -452,14 +496,16 @@ def _browse_orders() -> None:
             more = len(matches) > _PAGE_SIZE
             matches = matches[:_PAGE_SIZE]
             label = _VIEWS[view][0] if search is None else "Результаты поиска"
-            print(_color(f"\n{label} · страница {offset // _PAGE_SIZE + 1}", _TITLE))
+            _heading(f"{label} · страница {offset // _PAGE_SIZE + 1}")
             _show_matches(matches)
             if more or offset:
                 print(" · ".join(label for label, available in (("< — назад", offset), ("> — дальше", more)) if available))
             reload = False
-        print("\n* — все · ! — требуют внимания · Б — брони · = — оплаченные · Н — не отправлены")
-        print("П — продажи и каталоги · / — задания · + — обработать очередь · О — обновить")
-        query = input("Номер заказа, email, код билета или ID платежа · ? — помощь · Enter — выход > ").strip()
+        print()
+        _shortcuts(("*", "все"), ("!", "требуют внимания"), ("Б", "брони"), ("=", "оплаченные"), ("Н", "не отправлены"))
+        _shortcuts(("П", "продажи и каталоги"), ("/", "задания"), ("+", "обработать очередь"), ("О", "обновить"))
+        print("Поиск по номеру заказа, email, коду билета или ID платежа")
+        query = _ask("Поиск или команда · ? — помощь · Enter — выход")
         if not query:
             return
         command = query.casefold()
@@ -481,6 +527,7 @@ def _browse_orders() -> None:
             reload = True
             continue
         if command == "?":
+            _heading("Поиск и управление заказами")
             print("Введите номер заказа (17 или #00000017), полный email, код билета, UUID заказа, номер у продавца или ID банка.")
             print("Б — все удержанные брони, включая просроченные. Н — оплаченные заказы до завершения отправки.")
             print("В списках = и Н есть и заказы с последующим возвратом. Перед отправкой сверьте операции в карточке.")
@@ -490,6 +537,7 @@ def _browse_orders() -> None:
             continue
         if query == "/":
             _queue()
+            reload = True
             continue
         if query == "+":
             _process_queue()
@@ -525,23 +573,26 @@ def _order_menu(order_id: int) -> None:
             print(_color("Заказ не найден.", _WARNING))
             return
         _show_order(order)
-        actions = _actions(order)
-        choices = {str(number): action for number, action in enumerate(actions, 1)}
-        for number, action in choices.items():
-            print(f"{_color(str(number), _TITLE)}. {actions[action]}")
-        print(_color("С — состав и доставка · И — история · З — задания · О — обновить", _TITLE))
         while True:
-            choice = input("Выберите действие · Enter — к поиску > ").strip().casefold()
+            print()
+            actions = _actions(order)
+            choices = {str(number): action for number, action in enumerate(actions, 1)}
+            for number, action in choices.items():
+                print(f"{_color(number, _TITLE)}. {actions[action]}")
+            _shortcuts(("С", "состав и доставка"), ("И", "история"), ("З", "задания"), ("О", "обновить"))
+            choice = _ask("Выберите действие · Enter — к поиску").casefold()
             if not choice:
                 return
             if choice in ("с", "c"):
                 _show_contents(order)
             elif choice in ("и", "i"):
-                details = inspect_order(order_id, history=True, history_limit=1000)
-                if details:
-                    _show_history(details)
-                break
+                order = inspect_order(order_id, history=True, history_limit=1000)
+                if order is None:
+                    print(_color("Заказ не найден.", _WARNING))
+                    return
+                _show_history(order)
             elif choice in ("з", "j"):
+                _heading(f"Задания заказа · #{format_order_number(order_id)}")
                 _show_jobs(order["jobs"])
             elif choice in ("о", "o"):
                 break
@@ -562,7 +613,9 @@ def manage_order(order_id: int | None, *, utc: bool = False, stage: bool = False
         return 2
     zone = "в UTC" if utc else "по МСК (для UTC добавьте --utc)"
     environment = _color("ТЕСТОВАЯ СРЕДА", _WARNING) if stage else "TicketSystem"
-    print(f"{environment} · Управление продажами и заказами. Время указано {zone}.")
+    print(f"{environment} · Продажи и заказы")
+    print(f"Время указано {zone}.")
+    print()
     token = _utc.set(utc)
     stage_token = _stage.set(stage)
     try:
@@ -631,14 +684,14 @@ def _show_refund(order: OrderDetails) -> tuple[int, list[int]]:
 def _apply(order: OrderDetails, action: str, label: str) -> int:
     identifier = order["id"]
     refund = _show_refund(order) if action == "review-refund" else None
-    operator = input("Имя оператора: ").strip() if action != "reconcile" else ""
+    operator = _ask("Имя оператора") if action != "reconcile" else ""
     reference = ""
     evidence = ""
     if action in ("close-unpaid", "resolve-review"):
         if len(order["payments"]) > 1:
             target = order["payments"][-1]
             print(f"Действие относится к последней попытке. Транзакция {_text(target['bankOrderId'] or 'ещё не назначена')}.")
-            if input("Введите номер заказа у продавца из подтверждения банка: ").strip() != target["merchantOrderId"]:
+            if _ask("Введите номер заказа у продавца из подтверждения банка") != target["merchantOrderId"]:
                 print(_color("Номер не совпадает. Действие отменено.", _WARNING))
                 return 2
         if action == "close-unpaid":
@@ -647,11 +700,11 @@ def _apply(order: OrderDetails, action: str, label: str) -> int:
             if not order["payments"][-1]["bankOrderId"]:
                 choices["2"] = "registration_absent"
                 print("2. Банк подтвердил, что заказ не регистрировался.")
-            evidence = choices.get(input("Выберите основание или Enter для отмены: ").strip(), "")
+            evidence = choices.get(_ask("Выберите основание или Enter для отмены"), "")
             if not evidence:
                 print("Снятие брони отменено.")
                 return 0
-        reference = input("Номер подтверждения или обращения в банк: ").strip()
+        reference = _ask("Номер подтверждения или обращения в банк")
     if not _confirm(f"{label} для заказа #{format_order_number(identifier)}"):
         print("Действие отменено.")
         return 0
