@@ -137,13 +137,16 @@ def test_notification_parameters_do_not_leak_to_reply_or_request_logs(client, ap
     assert payment_case.gateway.register_calls == [] and payment_case.gateway.status_calls == []
 
 
-def test_malformed_alfa_callbacks_and_head_cannot_schedule_a_reconciliation(client, db_session: Session, payment_case: PaymentCase):
+def test_malformed_alfa_callbacks_and_head_cannot_schedule_a_reconciliation(client, db_session: Session, payment_case: PaymentCase, caplog):
     _start(payment_case)
     bank_id = _attempt(db_session, payment_case).bankOrderId
     generation = _reconcile_job(db_session, payment_case).generation
+    caplog.set_level("INFO")
     for query in ([], [("mdOrder", bank_id), ("mdOrder", bank_id)], [("mdOrder", "../" + PRIVATE_CANARY)]):
         response = client.get(ENDPOINT, query_string=query)
         assert response.status_code == 400
+        assert f"sales_bank_notification invalid_mdOrder count={len(query)}" in caplog.text
+        assert PRIVATE_CANARY not in caplog.text and bank_id not in caplog.text
         assert response.json["code"] == "invalid_payment_notification"
         assert PRIVATE_CANARY not in response.get_data(as_text=True)
     assert client.head(ENDPOINT, query_string={"mdOrder": bank_id}).status_code == 200

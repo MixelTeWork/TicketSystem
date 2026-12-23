@@ -42,6 +42,22 @@ def fake_status():
             "deliveryState": "pending", "attentionCode": None}
 
 
+@pytest.mark.parametrize("status", [409, 503])
+def test_quote_error_logs_only_the_safe_reason(client, caplog, monkeypatch, sales_config, status):
+    from bafser import PublicError
+    from services.sales import orders as sales_commands
+
+    def reject(*args, **kwargs):
+        raise PublicError("private-message", code="promo_unavailable", status=status, details={"secret": "private-detail"})
+
+    monkeypatch.setattr(sales_commands, "quote_cart", reject)
+    with caplog.at_level("INFO"):
+        response = client.post(PREFIX + f"/{SALE_KEY}/quotes", json=cart_payload(), headers={"Origin": ORIGIN})
+    assert response.status_code == status
+    assert f"sales_rejected endpoint=public_sales.quote status={status} code=promo_unavailable" in caplog.text
+    assert all(value not in caplog.text for value in ("private-message", "private-detail", "NAME_CANARY", "email-canary", SALE_KEY))
+
+
 def test_quote_accepts_guest_ignores_invalid_staff_cookie_and_suppresses_personal_logs(client, app, monkeypatch, sales_config):
     from services.sales import orders as sales_commands
 

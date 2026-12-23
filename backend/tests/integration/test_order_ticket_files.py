@@ -69,6 +69,8 @@ def test_status_links_match_the_first_email_and_require_the_guest_secret(
     ticket = Ticket.query(db_sess=db_session).filter_by(orderItemId=case.context.item_ids[0]).one()
     ticket.personName = "Новое имя"
     ticket.deleted = True
+    order = Order.get(case.context.order_id, db_sess=db_session)
+    order.attentionCode = "payment_refunded"
     db_session.commit()
     assert client.get(ticket_path, headers=HEADERS).json["ticketFiles"] == manifest
     assert [(public / t["file"]).read_bytes() for t in files] == pngs
@@ -78,11 +80,11 @@ def test_status_links_match_the_first_email_and_require_the_guest_secret(
     assert "ticketFiles" not in client.get(ticket_path, headers=HEADERS).json
     monkeypatch.setattr(orders, "get_datetime_utc", lambda: deadline)
     assert client.get(ticket_path, headers=HEADERS).status_code == 404
-    ticket_files.cleanup_ticket_files(sales_context.config, now=deadline - timedelta(seconds=1), limit=100)
+    assert ticket_files.cleanup_ticket_files(sales_context.config, now=deadline - timedelta(seconds=1), limit=100) == (0, 0)
     assert len(list(public.glob("*.png"))) == 3
-    ticket_files.cleanup_ticket_files(sales_context.config, now=deadline, limit=1)
+    assert ticket_files.cleanup_ticket_files(sales_context.config, now=deadline, limit=1) == (1, 1)
     assert len(list(public.glob("*.png"))) == 2
-    ticket_files.cleanup_ticket_files(sales_context.config, now=deadline, limit=100)
+    assert ticket_files.cleanup_ticket_files(sales_context.config, now=deadline, limit=100) == (2, 0)
     assert not list(public.glob("*.png"))
     assert not list((sales_context.config.private_dir / "ticket-links").glob("*.json"))
     assert (public / "index.html").exists()

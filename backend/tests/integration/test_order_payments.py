@@ -952,6 +952,47 @@ def test_refund_after_issue_does_not_delete_tickets_or_lose_refund_history(db_se
     assert _order(db_session, case).fulfillmentState.value == "issued"
 
 
+def test_refund_review_is_bound_to_the_amount_and_ticket_selection(db_session: Session, payment_case: PaymentCase):
+    from services.sales.admin import find_orders, inspect_order, review_refund
+    from services.sales.orders import issue_order
+    from services.sales.payments import reconcile_order_payment
+
+    case = payment_case
+    _start(case)
+    merchant = _attempt(db_session, case).merchantOrderId
+    db_session.rollback()
+
+    def observe(refund):
+        case.gateway.pay(merchant, refunded_kopecks=refund)
+        reconcile_order_payment(case.order_id, gateway=case.gateway, now=NOW + timedelta(minutes=3))
+
+    def review(amount, deleted_ids):
+        return review_refund(case.order_id, operator="Operator", amount=amount, deleted_ids=deleted_ids)
+
+    observe(0)
+    assert issue_order(case.order_id, now=NOW + timedelta(minutes=4)).issued
+    assert not review(100, [])
+    observe(100)
+    assert _order(db_session, case).get_status_data().get("refundState") == "partial"
+    db_session.rollback()
+    assert find_orders(case.order_ref, attention_only=True)
+    details = inspect_order(case.order_id)
+    assert details is not None and "review-refund" in details["actions"]
+    assert not review(100, [12]) and not review(200, [])
+    assert review(100, [])
+    assert not review(100, [])
+    observe(100)
+    assert not find_orders(case.order_ref, attention_only=True)
+    details = inspect_order(case.order_id, history=True)
+    assert details is not None and "review-refund" not in details["actions"]
+    assert "Operator" in str(details.get("history"))
+    observe(case.total_kopecks)
+    assert find_orders(case.order_ref, attention_only=True)
+    assert _order(db_session, case).get_status_data().get("refundState") == "full"
+    db_session.rollback()
+    assert not review(100, []) and review(case.total_kopecks, [])
+
+
 def test_only_proven_unpayable_status_releases_a_dispatched_order(db_session: Session, payment_case: PaymentCase):
     from services.sales.capacity import get_capacity_counts
     from data.event import Event

@@ -130,22 +130,30 @@ test("camera failure switches to manual mode and retrying the camera is explicit
 	expect(screen.queryByText("Ручной режим")).toBeNull();
 });
 
-test("the same manual code can be retried after a temporary request error", async () =>
+test.each(["entry", "merch"] as const)("%s pauses and retries the same operation after a lost response", async operation =>
 {
-	let scans = 0;
-	vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string) =>
+	const scans: { requestId: string }[] = [];
+	const endpoint = operation == "merch" ? "/api/issue_merch" : "/api/check_ticket";
+	vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string, options: RequestInit) =>
 	{
-		if (url != "/api/check_ticket") return Promise.resolve(response(event));
-		scans++;
-		return Promise.resolve(scans == 1 ? response({ msg: "Временная ошибка" }, 503) : response(scanResult("entry", "ABC")));
+		if (url != endpoint) return Promise.resolve(response(event));
+		scans.push(JSON.parse(options.body as string));
+		if (scans.length == 1 && operation == "merch") return Promise.reject(new TypeError("Network error"));
+		return Promise.resolve(scans.length == 1 ? response({ msg: "Временная ошибка" }, 503) : response(scanResult(operation, "ABC")));
 	}));
-	renderScanner();
+	renderScanner(operation);
 	await screen.findByTestId("camera");
 	fireEvent.click(screen.getByRole("button", { name: "Начать сканирование" }));
-	enterCode("ABC");
-	expect(await screen.findByText("Временная ошибка")).toBeTruthy();
-	enterCode("ABC");
-	expect(await screen.findByRole("heading", { name: "Вход разрешён" })).toBeTruthy();
+	if (operation == "entry") fireEvent.click(screen.getByRole("button", { name: "Camera reads ABC" }));
+	else enterCode("ABC");
+	const retry = await screen.findByRole("button", { name: "Повторить запрос" });
+	if (operation == "entry") expect(screen.getByTestId("camera").getAttribute("data-active")).toBe("false");
+	else expect(screen.queryByTestId("camera")).toBeNull();
+	expect((screen.getByRole("button", { name: "Ручной ввод" }) as HTMLButtonElement).disabled).toBe(true);
+	fireEvent.click(retry);
+	expect(await screen.findByRole("heading", { name: operation == "merch" ? "Мерч выдан" : "Вход разрешён" })).toBeTruthy();
 	expect(screen.queryByText("Этот билет уже проверен на этом экране")).toBeNull();
-	expect(scans).toBe(2);
+	expect(scans).toHaveLength(2);
+	expect(scans[0].requestId).toBeTruthy();
+	expect(scans[1]).toEqual(scans[0]);
 });

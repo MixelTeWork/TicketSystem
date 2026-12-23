@@ -566,6 +566,29 @@ test("E2: mixed partial promo purchase survives repeated payment navigation and 
 	expect(after.items).toBe(settled.items);
 });
 
+test("E2: partial and full refunds preserve original tickets and show their validity", async ({ page, request }) =>
+{
+	const fixture = readFixture();
+	await prepareCart(page, fixture, [0, 0]);
+	await calculate(page, fixture);
+	const order = await reserve(page, fixture);
+	const bankOrderId = await goToBank(page, order);
+	await bankAction(page);
+	await advanceOrder(request, order.orderRef);
+	for (const [state, expected] of [["half_refunded", "Часть денег за заказ возвращена"], ["refunded", "Деньги за заказ возвращены полностью"]])
+	{
+		await privateJson(request, "http://providers:8081/__control", { action: "order", bankOrderId, state });
+		await worker(request);
+		await page.reload();
+		await expect(page.getByTestId("order-status")).toContainText(expected);
+		await expect(page.getByRole("link", { name: "Условия возврата" })).toHaveCount(state === "refunded" ? 0 : 1);
+		await expect(page.getByText(/исходные копии всех билетов/)).toBeVisible();
+		await page.getByRole("button", { name: "Показать билеты" }).click();
+		await expect(page.getByRole("combobox", { name: "Выберите билет" }).getByRole("option")).toHaveCount(2);
+		await expect(page.getByRole("button", { name: /оплат[уе]/i })).toHaveCount(0);
+	}
+});
+
 test("E2: fixed discount keeps a one-ruble minimum on each ticket without Web Locks", async ({ page, request }) =>
 {
 	await page.addInitScript(() => Object.defineProperty(navigator, "locks", { value: undefined }));
@@ -692,7 +715,9 @@ test("E2: a new basket after expiry can verify the old payment without losing ei
 		expect(await assertPrivateLedger(page, next.orderRef)).toEqual(ledger);
 		await expect(page.getByRole("button", { name: "Обновить статус" })).toBeEnabled();
 		const before = await providerSnapshot(request);
+		await page.evaluate(key => localStorage.setItem(key, "{"), `indiecon.checkout.v1:${prefix}:${fixture.saleKey}:order:damaged`);
 		await page.goto(fixture.shopUrl + "/tickets");
+		await expect(page.getByText(/Некоторые предыдущие заказы не удалось прочитать/)).toBeVisible();
 		const latest = page.locator(".saved-order");
 		await expect(latest).toContainText(`Заказ #${next.orderNumber}`);
 		await expect(latest.locator("strong")).toHaveText(new Intl.NumberFormat("ru-RU", {
@@ -1246,6 +1271,10 @@ test("E2: the same browser recovers an order across tabs and discards expired gu
 	await page.goto(fixture.shopUrl + "/tickets/result");
 	await expect(page.getByText(/Заказ не найден в этом браузере/)).toBeVisible();
 	expect(await page.evaluate(key => localStorage.getItem(key) === null, key)).toBe(true);
+	await page.evaluate(key => localStorage.setItem(key, "{"), key);
+	await page.goto(fixture.shopUrl + "/tickets");
+	await expect(page.getByText(/Не удалось прочитать сохранённый заказ/)).toBeVisible();
+	await expect(ticketCard(page, fixture.types[0]).getByRole("button", { name: "Купить билет", exact: true })).toBeDisabled();
 });
 
 test("E2: an acknowledged reservation stays blocked after browser storage fails", async ({ page, request }) =>

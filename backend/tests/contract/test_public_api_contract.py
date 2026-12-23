@@ -127,6 +127,23 @@ def test_missing_ticket_scan_contract(logged_in_admin: FlaskClient, ticket_scena
 
 
 @pytest.mark.contract
+@pytest.mark.parametrize("endpoint,duplicate", [("check_ticket", "scanned"), ("issue_merch", "merchIssued")])
+def test_retry_lost_scan_response(logged_in_admin, ticket_scenario, endpoint, duplicate):
+    from uuid import uuid4
+
+    event, _, ticket = ticket_scenario
+    data = {"code": ticket.code, "eventId": event.id, "requestId": str(uuid4())}
+    path = "/api/" + endpoint
+    first = logged_in_admin.post(path, json=data)
+    assert first.status_code == 200 and first.json["success"]
+    retry = logged_in_admin.post(path, json=data)
+    assert retry.status_code == 200 and retry.json == first.json
+    other = "/api/issue_merch" if endpoint == "check_ticket" else "/api/check_ticket"
+    assert logged_in_admin.post(other, json=data).status_code == 409
+    assert logged_in_admin.post(path, json={**data, "requestId": str(uuid4())}).json["errorCode"] == duplicate
+
+
+@pytest.mark.contract
 def test_first_and_repeated_scan_contract(logged_in_admin: FlaskClient, ticket_scenario: TicketScenario, db_session: Session, admin: User):
     from bafser import Log
 

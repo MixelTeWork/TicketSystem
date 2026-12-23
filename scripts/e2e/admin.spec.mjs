@@ -165,6 +165,49 @@ test("E1: session refresh failure keeps the page in place on desktop and mobile"
 	}
 });
 
+for (const [path, endpoint, success] of [
+	["", "/api/check_ticket", "Вход разрешён"],
+	["/merch", "/api/issue_merch", "Мерч выдан"],
+])
+{
+	test(`E1: scanner restores the saved result after losing the response to ${endpoint}`, async ({ page }) =>
+	{
+		const fixture = readFixture();
+		await login(page, fixture, "admin");
+		await page.addInitScript(endpoint =>
+		{
+			const send = window.fetch;
+			let drop = true;
+			window.fetch = async (...args) =>
+			{
+				const response = await send(...args);
+				if (drop && new URL(response.url).pathname === endpoint && response.ok)
+				{
+					drop = false;
+					throw new TypeError("Connection lost after commit");
+				}
+				return response;
+			};
+		}, endpoint);
+		const scans = [];
+		page.on("request", req =>
+		{
+			if (new URL(req.url()).pathname === endpoint) scans.push(req.postDataJSON());
+		});
+		await page.goto(`${fixture.adminUrl}/scanner/${fixture.scanner.id}${path}`);
+		await page.getByRole("button", { name: "Начать сканирование" }).click();
+		await page.getByRole("button", { name: /^(Ручной ввод|Ввести код вручную)$/ }).last().click();
+		await page.getByLabel("Код билета", { exact: true }).fill(fixture.scanner.code);
+		await page.getByRole("button", { name: "Проверить", exact: true }).click();
+		await expect(page.getByText(/Результат проверки неизвестен/)).toBeVisible();
+		await page.getByRole("button", { name: "Повторить запрос" }).click();
+		await expect(page.getByRole("heading", { name: success, exact: true })).toBeVisible();
+		expect(scans).toHaveLength(2);
+		expect(scans[0].requestId).toBeTruthy();
+		expect(scans[1]).toEqual(scans[0]);
+	});
+}
+
 test("E1: manually issue, view, edit and delete a ticket through the browser", async ({ page }) =>
 {
 	const fixture = readFixture();

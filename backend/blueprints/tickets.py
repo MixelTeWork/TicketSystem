@@ -63,11 +63,15 @@ class UpdateTicketJson(JsonObj):
     allowOverLimit: bool = JsonObj.field(default=False)
 
 
-def request_identity(data: NewTicketJson):
+def _request_id(value: str) -> str:
     try:
-        request_id = str(UUID(data.requestId))
+        return str(UUID(value))
     except (ValueError, AttributeError) as error:
         raise PublicError("requestId must be a UUID") from error
+
+
+def request_identity(data: NewTicketJson):
+    request_id = _request_id(data.requestId)
     payload = {name: getattr(data, name) for name in ("eventId", "typeId", "personName", "personLink", "promocode", "price", "code")}
     fingerprint = hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return request_id, fingerprint
@@ -135,12 +139,14 @@ def add_ticket():
         abort(403)
 
     session = user.db_sess
-    for attempt in range(3):
+    attempts_left = 3
+    while True:
         try:
             return _create_ticket(user, data)
         except OperationalError as error:
             session.rollback()
-            if not error.orig.args or error.orig.args[0] != 1213 or attempt == 2:
+            attempts_left -= 1
+            if not attempts_left or error.orig is None or not error.orig.args or error.orig.args[0] != 1213:
                 raise
             # InnoDB may choose this transaction as the victim of a gap-lock
             # conflict between independent events. Retry the same intention.
@@ -166,8 +172,8 @@ def _ticket_type_for_write(event: Event, type_id: int, allow_over_limit: bool, *
 def _create_ticket(user: User, data: NewTicketJson):
     session = user.db_sess
     actor_id = user.id
+    request_id, fingerprint = request_identity(data)
     try:
-        request_id, fingerprint = request_identity(data)
         event = Event.get(data.eventId, for_update=True)
         if event is None:
             return response_not_found("event", data.eventId)
@@ -278,21 +284,22 @@ def delete_ticket(ticketId: int):
 
 
 @bp.post("/api/check_ticket")
-@doc_api(req=TJson["code", str, "eventId", int], res=dict, desc="Проверить билет")
+@doc_api(req=TJson["code", str, "eventId", int, "requestId", JsonOpt[str]], res=dict, desc="Проверить билет")
 @protected_route(perms=Operations.scan_tickets)
 def check_ticket():
     return _scan_ticket("entry")
 
 
 @bp.post("/api/issue_merch")
-@doc_api(req=TJson["code", str, "eventId", int], res=dict, desc="Выдать мерч по билету")
+@doc_api(req=TJson["code", str, "eventId", int, "requestId", JsonOpt[str]], res=dict, desc="Выдать мерч по билету")
 @protected_route(perms=Operations.scan_tickets)
 def issue_merch():
     return _scan_ticket("merch")
 
 
 def _scan_ticket(operation: str):
-    code, eventId = get_json_values_from_req(("code", str), ("eventId", int))
+    code, eventId, key = get_json_values_from_req(("code", str), ("eventId", int), ("requestId", str, None))
+    request_id = _request_id(key) if key is not None else None
     user = User.current
 
     if not user.has_access(eventId):
@@ -337,11 +344,41 @@ def _scan_ticket(operation: str):
 
     checkins = ticket.load_checkins(current_read=False)
     now = get_datetime_utc()
+    # The Ticket lock serializes retries. A successful scan and its key commit together.
+    # Include the day so that a delayed retry cannot admit a visitor on a second day.
+    day_key = as_moscow(now).date().isoformat() if operation == "entry" and event.day_count > 1 else ""
+    fingerprint = hashlib.sha256(f"{operation}:{eventId}:{day_key}:{code}".encode()).hexdigest()
+    if request_id:
+        previous = session.query(RequestOperation).filter_by(actorId=user.id, action="scan_ticket", requestId=request_id).one_or_none()
+        if previous is not None:
+            if previous.ticketId != ticket.id or previous.requestHash != fingerprint:
+                raise PublicError("Запрос сканирования уже использован для другой операции или даты", code="request_id_conflict", status=409)
+            if operation == "merch" and ticket.merchIssuedById == user.id and ticket.merchIssuedAt is not None:
+                return result(True, ticket=ticket)
+            if operation == "entry":
+                for prior in checkins:
+                    if prior.checkedById == user.id and (not day_key or prior.day.date.isoformat() == day_key):
+                        return result(True, ticket=ticket, checkin=prior)
+            raise PublicError("Сохранённый результат сканирования изменился", code="scan_result_changed", status=409)
+
+    def commit_scan():
+        if request_id:
+            session.add(RequestOperation(
+                actorId=user.id, action="scan_ticket", requestId=request_id, requestHash=fingerprint, ticketId=ticket.id, createdAt=now,
+            ))
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            if request_id and session.query(RequestOperation).filter_by(actorId=user.id, action="scan_ticket", requestId=request_id).first():
+                raise PublicError("Запрос сканирования уже использован", code="request_id_conflict", status=409) from None
+            raise
+
     if operation == "merch":
         if ticket.merchIssuedAt is not None:
             return result(False, "merchIssued", ticket)
         ticket.record_merch_issue(user, now=now, commit=False)
-        session.commit()
+        commit_scan()
         return result(True, ticket=ticket)
 
     # The read-only authorization snapshot was ended before Ticket was locked.
@@ -360,7 +397,7 @@ def _scan_ticket(operation: str):
         if prior is not None:
             return result(False, "scanned", ticket, checkin=prior)
     checkin = ticket.record_checkin(user, day, now=now, commit=False)
-    session.commit()
+    commit_scan()
     return result(True, ticket=ticket, checkin=checkin)
 
 

@@ -216,6 +216,37 @@ def test_missing_request_and_invalid_uuid_do_not_create(multiday: MultidayContex
     assert client.get(f"/api/events/{event['id']}/tickets").get_json() == []
 
 
+@pytest.mark.parametrize("code,failures,expected_calls,status", [
+    (1213, 2, 3, 200),
+    (1213, 3, 3, 500),
+    (1205, 1, 1, 500),
+    (None, 1, 1, 500),
+])
+def test_create_retries_only_deadlocks(multiday: MultidayContext, monkeypatch: pytest.MonkeyPatch, code, failures, expected_calls, status):
+    from sqlalchemy.exc import OperationalError
+
+    from blueprints import tickets
+
+    client, event, _, variants = multiday
+    data = payload(event, variants["Both"])
+    create_ticket = tickets._create_ticket
+    requests = []
+
+    def create_with_error(user, request):
+        requests.append(request.requestId)
+        if len(requests) <= failures:
+            error = OperationalError("INSERT", None, RuntimeError(code))
+            if code is None:
+                error.orig = None
+            raise error
+        return create_ticket(user, request)
+
+    monkeypatch.setattr(tickets, "_create_ticket", create_with_error)
+    response = client.post("/api/tickets", json=data)
+    assert response.status_code == status
+    assert requests == [data["requestId"]] * expected_calls
+
+
 @pytest.mark.parametrize("error_class", [RuntimeError, ValueError, PermissionError])
 def test_failure_after_ticket_flush_rolls_back_everything(multiday: MultidayContext, monkeypatch: pytest.MonkeyPatch, db_session: Session, error_class: type[Exception]):
     from bafser import Log
@@ -332,6 +363,19 @@ def test_global_public_error_handler_rolls_back_pending_ticket(multiday: Multida
     assert db_session.query(Ticket).count() == db_session.query(RequestOperation).count() == 0
     assert db_session.query(Log).filter_by(tableName="Ticket").count() == 0
     assert db_session.get(Event, event["id"]).lastTicketNumber == 0
+
+
+def test_entry_retry_does_not_consume_the_next_day(multiday: MultidayContext, monkeypatch: pytest.MonkeyPatch):
+    client, event, _, variants = multiday
+    ticket = create(client, event, variants["Both"])
+    data = {"eventId": event["id"], "code": ticket["code"], "requestId": str(uuid4())}
+    clock(monkeypatch, "2026-10-31T20:59:59")
+    first = client.post("/api/check_ticket", json=data).get_json()
+    assert first["success"]
+    assert client.post("/api/check_ticket", json=data).get_json() == first
+    clock(monkeypatch, "2026-10-31T21:00:00")
+    assert client.post("/api/check_ticket", json=data).status_code == 409
+    assert scan(client, event, ticket).get_json()["success"]
 
 
 def test_entry_days_moscow_boundary_merch_and_move(multiday: MultidayContext, monkeypatch: pytest.MonkeyPatch):

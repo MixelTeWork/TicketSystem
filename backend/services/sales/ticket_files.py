@@ -18,6 +18,7 @@ from services.sales.config import SalesConfig
 from services.sales.contracts import OrderStatusData, PurchasedTicketData, PurchasedTicketsData
 from services.sales.spool import cleanup_batch
 from utils.dates import as_utc_naive
+from utils.diagnostics import describe_failure
 
 _LIFETIME = timedelta(days=1)
 _PUBLIC = re.compile(r"[a-f0-9]{64}\.png")
@@ -82,7 +83,7 @@ def with_ticket_files(status: OrderStatusData, config: SalesConfig) -> OrderStat
     filename = status["orderRef"] + ".json"
     if (
         config.private_dir is None or not _PRIVATE.fullmatch(filename) or status["paymentState"] != "paid"
-        or status["fulfillmentState"] != "issued" or status["attentionCode"] is not None
+        or status["fulfillmentState"] != "issued" or status["attentionCode"] not in (None, "payment_refunded")
     ):
         return status
     try:
@@ -96,14 +97,16 @@ def with_ticket_files(status: OrderStatusData, config: SalesConfig) -> OrderStat
             status["ticketFiles"] = data
     except FileNotFoundError:
         pass
-    except (OSError, ValueError, KeyError, TypeError):
-        logging.error("ticket_index_unavailable")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        logging.error("ticket_index_unavailable order_id=%s %s", int(status["orderNumber"]), describe_failure(error))
     return status
 
 
-def cleanup_ticket_files(config: SalesConfig, *, now: datetime, limit: int) -> None:
+def cleanup_ticket_files(config: SalesConfig, *, now: datetime, limit: int) -> tuple[int, int]:
+    """Return counts of removed public tickets and private indexes, excluding interrupted writes."""
     if config.catalog_dir is None or config.private_dir is None:
-        return
+        return 0, 0
+    tickets = indexes = 0
     cutoff = (now - _LIFETIME).replace(tzinfo=timezone.utc).timestamp()
     for public in (True, False):
         try:
@@ -118,9 +121,15 @@ def cleanup_ticket_files(config: SalesConfig, *, now: datetime, limit: int) -> N
                     metadata = path.lstat()
                     if stat.S_ISREG(metadata.st_mode) and metadata.st_mtime <= cutoff:
                         path.unlink()
+                        if pattern.fullmatch(name):
+                            if public:
+                                tickets += 1
+                            else:
+                                indexes += 1
                 except FileNotFoundError:
                     continue
-                except OSError:
-                    logging.error("ticket_file_removal_failed")
-        except OSError:
-            logging.error("ticket_file_cleanup_failed")
+                except OSError as error:
+                    logging.error("ticket_file_removal_failed public=%s %s", public, describe_failure(error))
+        except OSError as error:
+            logging.error("ticket_file_cleanup_failed public=%s %s", public, describe_failure(error))
+    return tickets, indexes

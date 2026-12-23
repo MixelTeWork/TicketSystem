@@ -39,6 +39,7 @@ _INCOMPATIBLE_FORM_ORIGINS = {
     "https://payment.alfabank.ru/payment/rest": {"https://alfa.rbsuat.com", "https://uatpayment2way.com"},
 }
 _EXPIRED_PAYMENT_ACTION = -2007
+_MISSING = object()
 
 # Explanations for operators only. Settlement depends on the verified order and monetary facts.
 ACTION_DESCRIPTIONS = {
@@ -228,33 +229,43 @@ class AlfaGateway:
         declared_length: int | None = None
         try:
             with self._opener.open(request, timeout=self.config.timeout_seconds) as response:
-                if response.getcode() != 200 or response.headers.get_content_type() != "application/json":
-                    raise GatewayError("bank_invalid_response")
+                if response.getcode() != 200:
+                    raise GatewayError("bank_invalid_response", detail=f"http_status={response.getcode()}")
+                if response.headers.get_content_type() != "application/json":
+                    raise GatewayError("bank_invalid_response", detail="unexpected_content_type")
                 if response.headers.get("Content-Encoding", "identity").lower() != "identity":
-                    raise GatewayError("bank_invalid_response")
+                    raise GatewayError("bank_invalid_response", detail="unexpected_content_encoding")
                 length = response.headers.get("Content-Length")
-                if length is not None and (
-                    not length.isascii() or not length.isdecimal() or len(length) > 10 or int(length) > self.config.response_limit
-                ):
-                    raise GatewayError("bank_invalid_response")
                 if length is not None:
+                    if not length.isascii() or not length.isdecimal() or len(length) > 10:
+                        raise GatewayError("bank_invalid_response", detail="invalid_content_length")
                     declared_length = int(length)
+                    if declared_length > self.config.response_limit:
+                        raise GatewayError("bank_invalid_response", detail=f"content_too_large declared_bytes={declared_length}")
                 raw = response.read(self.config.response_limit + 1)
         except HTTPError as error:
             try:
                 error.close()
             finally:
-                raise GatewayError("bank_unavailable") from None
-        except (URLError, OSError, HTTPException):
-            raise GatewayError("bank_unavailable") from None
-        if not isinstance(raw, bytes) or len(raw) > self.config.response_limit or declared_length is not None and len(raw) != declared_length:
-            raise GatewayError("bank_invalid_response")
+                raise GatewayError("bank_unavailable", detail=f"http_status={error.code}") from None
+        except (URLError, OSError, HTTPException) as error:
+            cause = error.reason if isinstance(error, URLError) else error
+            raise GatewayError("bank_unavailable", detail=f"transport={type(cause).__name__} errno={getattr(cause, 'errno', None)}") from None
+        if not isinstance(raw, bytes):
+            raise GatewayError("bank_invalid_response", detail="expected_bytes")
+        if len(raw) > self.config.response_limit or declared_length is not None and len(raw) != declared_length:
+            detail = f"length_mismatch bytes={len(raw)} declared={declared_length} limit={self.config.response_limit}"
+            raise GatewayError("bank_invalid_response", detail=detail)
         try:
             result = json.loads(raw.decode("utf-8"), object_pairs_hook=_strict_object, parse_constant=_reject_constant)
-        except (ValueError, UnicodeError, RecursionError):
-            raise GatewayError("bank_invalid_response") from None
+        except (ValueError, RecursionError) as error:
+            reason = type(error).__name__
+            if error.args in (("Duplicate JSON key",), ("Non-finite JSON number",)):
+                reason = error.args[0]
+            position = getattr(error, "pos", getattr(error, "start", None))
+            raise GatewayError("bank_invalid_response", detail=f"json={reason} position={position} bytes={len(raw)}") from None
         if not isinstance(result, dict):
-            raise GatewayError("bank_invalid_response")
+            raise GatewayError("bank_invalid_response", detail=f"expected_object type={type(result).__name__}")
         return result
 
     def _basket(self, intent: RegistrationIntent) -> dict[str, object]:
@@ -299,13 +310,18 @@ class AlfaGateway:
                 "orderBundle": json.dumps(self._basket(intent), ensure_ascii=False, separators=(",", ":")),
             },
         )
-        if "errorCode" in result and _integer(result["errorCode"], maximum=999) != 0:
-            raise GatewayError("bank_unavailable")
+        error = _integer(result.get("errorCode", 0), "errorCode", maximum=999)
+        if error:
+            raise GatewayError("bank_unavailable", detail=f"errorCode={error}")
         bank_id, payment_url = result.get("orderId"), result.get("formUrl")
-        if not isinstance(bank_id, str) or not isinstance(payment_url, str) or not self.validate_payment_url(payment_url, bank_id):
-            raise GatewayError("bank_invalid_response")
+        if not valid_bank_id(bank_id) or not isinstance(bank_id, str) or len(bank_id) > 36:
+            raise GatewayError("bank_invalid_response", detail="invalid_orderId")
+        if not isinstance(payment_url, str) or not self.validate_payment_url(payment_url, bank_id):
+            origin = _safe_url_origin(payment_url)
+            reason = "unapproved_form_origin" if origin and origin not in self.config.payment_origins else "invalid_formUrl"
+            raise GatewayError("bank_invalid_response", detail=reason)
         if "orderNumber" in result and result["orderNumber"] != intent.merchant_order_id:
-            raise GatewayError("bank_invalid_response")
+            raise GatewayError("bank_invalid_response", detail="orderNumber_mismatch")
         return Registration(intent.merchant_order_id, bank_id, payment_url)
 
     def status(self, lookup: PaymentLookup) -> PaymentObservation:
@@ -320,53 +336,71 @@ class AlfaGateway:
             raise GatewayError("bank_invalid_request")
         fields = {"orderId": lookup.bank_order_id} if lookup.bank_order_id is not None else {"orderNumber": lookup.merchant_order_id}
         result = self._post("getOrderStatusExtended.do", fields)
-        error = _integer(result.get("errorCode"), maximum=999)
+        try:
+            return self._parse_status(lookup, result)
+        except GatewayError as invalid:
+            if invalid.code == "bank_invalid_response":
+                invalid.detail += " " + _status_summary(result)
+            raise
+
+    def _parse_status(self, lookup: PaymentLookup, result: dict[str, object]) -> PaymentObservation:
+        error = _integer(result.get("errorCode", _MISSING), "errorCode", maximum=999)
         if error != 0:
-            raise GatewayError("bank_order_not_found" if error == 6 else "bank_unavailable")
+            raise GatewayError("bank_order_not_found" if error == 6 else "bank_unavailable", detail=f"errorCode={error}")
         merchant_id = result.get("orderNumber")
         attributes = result.get("attributes")
         if not isinstance(attributes, list):
-            raise GatewayError("bank_invalid_response")
+            raise GatewayError("bank_invalid_response", detail="invalid_attributes")
         identities = [item.get("value") for item in attributes if isinstance(item, dict) and item.get("name") == "mdOrder"]
         if len(identities) != 1 or not isinstance(identities[0], str):
-            raise GatewayError("bank_invalid_response")
+            raise GatewayError("bank_invalid_response", detail=f"invalid_mdOrder count={len(identities)}")
         bank_id = identities[0]
-        if (
-            not isinstance(merchant_id, str)
-            or merchant_id != lookup.merchant_order_id
-            or not valid_bank_id(bank_id)
-            or len(bank_id) > 36
-            or lookup.bank_order_id is not None
-            and bank_id != lookup.bank_order_id
-            or "orderId" in result
-            and result["orderId"] != bank_id
-        ):
-            raise GatewayError("bank_invalid_response")
-        amount = _integer(result.get("amount"))
-        currency = _integer(result.get("currency"), maximum=999)
-        if amount != lookup.amount_kopecks or currency != int(self.config.currency_code):
-            raise GatewayError("bank_invalid_response")
+        if not isinstance(merchant_id, str) or merchant_id != lookup.merchant_order_id:
+            raise GatewayError("bank_invalid_response", detail="orderNumber_mismatch")
+        if not valid_bank_id(bank_id) or len(bank_id) > 36:
+            raise GatewayError("bank_invalid_response", detail="invalid_mdOrder")
+        if lookup.bank_order_id is not None and bank_id != lookup.bank_order_id:
+            raise GatewayError("bank_invalid_response", detail="mdOrder_mismatch")
+        if "orderId" in result and result["orderId"] != bank_id:
+            raise GatewayError("bank_invalid_response", detail="orderId_mismatch")
+        amount = _integer(result.get("amount", _MISSING), "amount")
+        currency = _integer(result.get("currency", _MISSING), "currency", maximum=999)
+        if amount != lookup.amount_kopecks:
+            raise GatewayError("bank_invalid_response", detail=f"amount_mismatch expected={lookup.amount_kopecks}")
+        if currency != int(self.config.currency_code):
+            raise GatewayError("bank_invalid_response", detail=f"currency_mismatch expected={self.config.currency_code}")
         payment = result.get("paymentAmountInfo")
         if not isinstance(payment, dict):
-            raise GatewayError("bank_invalid_response")
-        paid = _integer(payment.get("depositedAmount"))
-        refunded = _integer(payment.get("refundedAmount"))
-        if refunded > paid:
-            raise GatewayError("bank_invalid_response")
-        order_status = _integer(result.get("orderStatus"), maximum=99)
+            raise GatewayError("bank_invalid_response", detail="invalid_paymentAmountInfo")
+        paid = _integer(payment.get("depositedAmount", _MISSING), "depositedAmount")
+        refunded = _integer(payment.get("refundedAmount", _MISSING), "refundedAmount")
+        order_status = _integer(result.get("orderStatus", _MISSING), "orderStatus", maximum=99)
         action = _action_code(result.get("actionCode"))
         payment_state = payment.get("paymentState")
         if not isinstance(payment_state, str) or not payment_state or len(payment_state) > 32:
-            raise GatewayError("bank_invalid_response")
+            raise GatewayError("bank_invalid_response", detail="invalid_paymentState")
         chargeback = result.get("chargeback", False)
-        if type(chargeback) is not bool or (order_status == 4 or payment_state == "REFUNDED") and refunded == 0:
-            raise GatewayError("bank_invalid_response")
+        if type(chargeback) is not bool:
+            raise GatewayError("bank_invalid_response", detail="invalid_chargeback")
+        # Alfa reduces depositedAmount on refund. The ledger keeps the original
+        # capture and cumulative refunds separately. Never add to a gross capture.
+        if (
+            refunded and paid + refunded == amount and not chargeback and action == 0
+            and order_status in (2, 4) and payment_state in ("DEPOSITED", "REFUNDED")
+        ):
+            if "approvedAmount" in payment and _integer(payment["approvedAmount"], "approvedAmount") != amount:
+                raise GatewayError("bank_invalid_response", detail="refund_approval_mismatch")
+            paid = amount
+        if refunded > paid:
+            raise GatewayError("bank_invalid_response", detail="refund_exceeds_deposit")
+        if (order_status == 4 or payment_state == "REFUNDED") and refunded == 0:
+            raise GatewayError("bank_invalid_response", detail="refund_status_without_amount")
         state = GatewayState.unknown
         if not chargeback and action == 0 and paid == amount and order_status in (2, 4) and payment_state in ("DEPOSITED", "REFUNDED"):
             state = GatewayState.paid
         elif not chargeback and (order_status, payment_state, paid, refunded) == (6, "DECLINED", 0, 0):
             # A rejected attempt can outlive the payment window with its original action code.
-            if _integer(payment.get("approvedAmount", 0)) == 0:
+            if _integer(payment.get("approvedAmount", 0), "approvedAmount") == 0:
                 state = GatewayState.closed if action == _EXPIRED_PAYMENT_ACTION else GatewayState.declined
         elif (
             not chargeback
@@ -374,7 +408,7 @@ class AlfaGateway:
             and refunded == 0
             and order_status in (0, 1, 5, 6)
             and payment_state in ("CREATED", "APPROVED", "DECLINED")
-            and ((order_status, payment_state) != (0, "CREATED") or _integer(payment.get("approvedAmount", 0)) == 0)
+            and ((order_status, payment_state) != (0, "CREATED") or _integer(payment.get("approvedAmount", 0), "approvedAmount") == 0)
         ):
             state = GatewayState.pending
         reason = None
@@ -443,15 +477,38 @@ def _reject_constant(value: str) -> None:
     raise ValueError("Non-finite JSON number")
 
 
-def _integer(value: object, *, maximum: int = 2**63 - 1) -> int:
+def _status_summary(result: dict[str, object]) -> str:
+    """Only protocol fields, never card data, attributes, payer contacts or bank free text."""
+    payment = result.get("paymentAmountInfo")
+    fields = {key: result.get(key, _MISSING) for key in ("errorCode", "orderStatus", "actionCode", "amount", "currency", "chargeback")}
+    if isinstance(payment, dict):
+        fields.update({key: payment.get(key, _MISSING) for key in ("paymentState", "approvedAmount", "depositedAmount", "refundedAmount")})
+
+    def describe(key: str, value: object) -> str:
+        if value is _MISSING:
+            return "missing"
+        if value is None:
+            return "null"
+        if key == "paymentState" and isinstance(value, str) and re.fullmatch(r"[A-Z_]{1,32}", value):
+            return value
+        if key == "chargeback" and isinstance(value, bool):
+            return str(value)
+        if type(value) in (str, int) and re.fullmatch(r"-?[0-9]{1,20}", str(value)):
+            return str(value)
+        return f"invalid({type(value).__name__})"
+
+    return " ".join(f"{key}={describe(key, value)}" for key, value in fields.items())
+
+
+def _integer(value: object, field_name: str = "number", *, maximum: int = 2**63 - 1) -> int:
     if type(value) is int:
         number = value
     elif isinstance(value, str) and 1 <= len(value) <= 20 and value.isascii() and value.isdecimal():
         number = int(value)
     else:
-        raise GatewayError("bank_invalid_response")
+        raise GatewayError("bank_invalid_response", detail=f"invalid_integer field={field_name}")
     if not 0 <= number <= maximum:
-        raise GatewayError("bank_invalid_response")
+        raise GatewayError("bank_invalid_response", detail=f"out_of_range field={field_name}")
     return number
 
 
@@ -460,4 +517,4 @@ def _action_code(value: object) -> int:
         return value
     if isinstance(value, str) and re.fullmatch(r"-?[0-9]{1,5}", value):
         return int(value)
-    raise GatewayError("bank_invalid_response")
+    raise GatewayError("bank_invalid_response", detail="invalid_actionCode")

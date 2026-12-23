@@ -11,11 +11,22 @@ export default function useMutationCheckTicket(onSuccess?: (res: CheckTicketResu
 {
 	const client = useQueryClient();
 	const mutation = useSessionMutation({
+		retry: false,
+		networkMode: "always",
 		mutationFn: async (ticketData: TicketData) =>
 		{
-			const apiResult = await fetchJsonPost<ResponseCheckTicket>(operation == "merch" ? "/api/issue_merch" : "/api/check_ticket", ticketData);
-			const result = parseCheckTicketResponse(apiResult, operation);
-			return result;
+			const controller = new AbortController();
+			const timeout = setTimeout(() => controller.abort(), 15000);
+			try
+			{
+				const path = operation == "merch" ? "/api/issue_merch" : "/api/check_ticket";
+				const apiResult = await fetchJsonPost<ResponseCheckTicket>(path, ticketData, controller.signal);
+				return parseCheckTicketResponse(apiResult, operation);
+			}
+			finally
+			{
+				clearTimeout(timeout);
+			}
 		},
 		onSuccess: async (result, _variables, version) =>
 		{
@@ -24,7 +35,12 @@ export default function useMutationCheckTicket(onSuccess?: (res: CheckTicketResu
 		},
 		onError: async (error, variables) =>
 		{
-			onError?.(error instanceof ApiError ? error.message : "Произошла ошибка");
+			if (!(error instanceof ApiError) || !error.status || error.status >= 500 || error.status == 408)
+			{
+				onError?.("Результат проверки неизвестен. Повторите запрос для этого билета.");
+				return;
+			}
+			onError?.(error.message);
 			if (error instanceof ApiError && error.status == 403)
 				await client.invalidateQueries({ queryKey: queryKeyScanner(variables.eventId), exact: true });
 			mutation.reset();
@@ -37,6 +53,7 @@ interface TicketData
 {
 	code: string,
 	eventId: number,
+	requestId: string,
 }
 
 export function parseCheckTicketResponse(response: ResponseCheckTicket, expectedOperation?: "entry" | "merch"): CheckTicketResult

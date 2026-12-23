@@ -5,7 +5,9 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from data.event import Event
+    from data.ticket_type import TicketType
     from data.user import User
+
 
 def single_day_variant(
     actor: User, event: Event, name: str, price: int | None, now: datetime, *, quantity: int | None = None

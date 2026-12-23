@@ -156,6 +156,104 @@ def test_worker_confirms_issues_and_delivers_without_holding_database_sessions_d
     assert case.run().processed == 0 and len(mail.messages) == 1
 
 
+def test_refund_notifications_after_issue_remain_repeatable_without_automatic_deletion(
+    app: Flask, client, db_session: Session, worker_case: WorkerCase, renderer, monkeypatch, caplog,
+):
+    caplog.set_level("INFO")
+    case = worker_case
+    _start(case.payment)
+    attempt = _attempt(db_session, case.payment)
+    merchant, bank_id = attempt.merchantOrderId, attempt.bankOrderId
+    db_session.rollback()
+    _, mail = _delivery_config(app, case, monkeypatch)
+    case.payment.gateway.pay(merchant)
+    for offset in range(30, 34):
+        case.instant = NOW + timedelta(seconds=offset)
+        assert case.run().failed == 0
+
+    case.instant = NOW + timedelta(minutes=2)
+    case.payment.gateway.status_error = "bank_unavailable"
+    assert client.get("/api/public/sales/v1/payment-notifications", query_string={"mdOrder": bank_id}).status_code == 200
+    outage = case.run()
+    assert outage.deferred == 1 and _job(db_session, case).lastErrorCode == "bank_unavailable"
+    db_session.rollback()
+    case.payment.gateway.status_error = None
+
+    for offset, amount in enumerate((100, 100, 0, case.payment.total_kopecks), start=3):
+        case.instant = NOW + timedelta(minutes=offset)
+        case.payment.gateway.pay(merchant, refunded_kopecks=amount)
+        if offset in (4, 5):  # No new callback after the outage or the stale reply.
+            assert client.get("/api/public/sales/v1/payment-notifications", query_string={"mdOrder": bank_id}).status_code == 200
+        report = case.run()
+        if offset == 5:
+            assert report.deferred == 1 and _job(db_session, case).lastErrorCode == "bank_stale_status"
+            assert _attempt(db_session, case.payment).refundedAmountKopecks == 100
+            db_session.rollback()
+            continue
+        assert report.completed >= 1 and not report.failed
+        job = _job(db_session, case)
+        assert job.state == JobState.done and job.lastErrorCode is None
+        observed = _attempt(db_session, case.payment)
+        assert observed.refundedAmountKopecks == amount and not observed.errorCode
+        order = Order.get(case.payment.order_id, db_sess=db_session)
+        assert order.attentionCode == "payment_refunded" and order.fulfillmentState == FulfillmentState.issued
+        assert Ticket.query(db_sess=db_session).count() == 3 and len(mail.messages) == 1
+        if offset == 4:
+            job.state = JobState.failed
+            job.lastErrorCode = observed.errorCode = "payment_refunded"
+            db_session.commit()
+        db_session.rollback()
+    assert f"sales_bank_notification order_id={case.payment.order_id} attempt=1 job_id=" in caplog.text
+    assert "sales_bank_status" in caplog.text and "refunded_kopecks=100" in caplog.text
+    assert "state=failed" not in caplog.text and bank_id not in caplog.text and merchant not in caplog.text
+
+
+def test_failed_reconciliation_after_issue_is_visible_in_admin_search(
+    app: Flask, db_session: Session, worker_case: WorkerCase, renderer, monkeypatch,
+):
+    from services.sales.payments import signal_payment
+
+    case = worker_case
+    _start(case.payment)
+    attempt = _attempt(db_session, case.payment)
+    merchant, bank_id = attempt.merchantOrderId, attempt.bankOrderId
+    db_session.rollback()
+    _delivery_config(app, case, monkeypatch)
+    case.payment.gateway.pay(merchant)
+    case.instant = NOW + timedelta(minutes=1)
+    assert case.run().failed == 0
+    assert not admin.find_orders(case.payment.order_ref, attention_only=True)
+    case.instant += timedelta(minutes=1)
+    assert signal_payment(bank_id)
+    case.payment.gateway.status_error = "bank_unavailable"
+    assert case.run(max_attempts=1).failed == 1
+    assert admin.find_orders(case.payment.order_ref, attention_only=True)
+    details = admin.inspect_order(case.payment.order_id)
+    assert details and "сверка не удалась" in details["guidance"]
+
+
+def test_invalid_bank_reply_stays_failed_and_logs_order_and_safe_cause(db_session: Session, worker_case: WorkerCase, caplog):
+    from services.sales.gateway import GatewayError
+
+    case = worker_case
+    _start(case.payment)
+    case.instant = NOW + timedelta(seconds=30)
+
+    def rejected(lookup):
+        raise GatewayError("bank_invalid_response", detail="invalid_integer field=refundedAmount")
+
+    case.payment.gateway.before_status = rejected
+    report = case.run(max_jobs=1)
+    assert report.failed == 1
+    job, = report.jobs
+    assert job.reference_id == case.payment.order_id and job.kind == "reconcile_payment" and job.result == "failed"
+    assert job.code == "bank_invalid_response" and job.duration_ms >= 0
+    assert _job(db_session, case).lastErrorCode == "bank_invalid_response"
+    assert f"sales_bank_error order_id={case.payment.order_id} operation=status" in caplog.text
+    assert "detail=invalid_integer field=refundedAmount" in caplog.text
+    assert _attempt(db_session, case.payment).merchantOrderId not in caplog.text
+
+
 def test_worker_expires_only_an_unstarted_hold(db_session: Session, worker_case: WorkerCase):
     case = worker_case
     case.instant = NOW + timedelta(minutes=21)

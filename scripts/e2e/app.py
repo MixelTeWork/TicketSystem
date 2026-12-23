@@ -131,7 +131,15 @@ def seed() -> None:
         PromoCode.add(organizer, event, "ЧАСТЬ-20", "percent", 20, 2, now + timedelta(days=10))
         PromoCode.add(organizer, event, "FIX-100", "fixed", 100, 100, None)
         Ticket.new(organizer, variants[3], event, "Тестовый занятый билет", "", "", "e2e-sold-ticket", 200)
+        # A separate one-day event allows scanning independently of the sales calendar.
+        scanner = Event.new(organizer, "Сканирование E2E", now.date())
+        scanner = Event.get(scanner.id, for_update=True, db_sess=session)
+        admin.add_access(scanner.id, organizer, commit=False)
+        section = TicketCategory.add(organizer, scanner, "Сканер", now)
+        admission = TicketType.add(organizer, scanner, "Сканер", 100, now, section, [0])
+        scanned = Ticket.new(organizer, admission, scanner, "Посетитель E2E", "", "", "e2e-scanner", 100)
         fixture = {
+            "scanner": {"id": scanner.id, "code": scanned.code},
             "adminUrl": "https://admin.test", "shopUrl": "https://shop.test", "saleKey": sale.publicKey,
             "event": {"id": event.id, "name": event.name},
             "types": [{"id": row.id, "name": row.name, "price": row.price} for row in variants[:4]],

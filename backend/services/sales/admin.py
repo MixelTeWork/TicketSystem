@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TypedDict
+from typing import Any, TypedDict, overload
 
 from bafser import Log, PublicError, UserRole, db_session, get_datetime_utc
 from sqlalchemy import and_, exists, func, or_, select
+from typing_extensions import NotRequired
 
 from data import Roles
 from data.event import Event
@@ -21,7 +22,8 @@ from data.user import User
 from integrations.alfa import ACTION_DESCRIPTIONS
 from services.sales.config import get_sales_config
 from services.sales.delivery import retry_order_delivery
-from services.sales.orders import current_payment, retry_sales_transaction, unchecked_closed_payment
+from services.sales.orders import current_payment, lock_order, lock_order_items, lock_order_tickets, lock_payment_attempts, retry_sales_transaction
+from services.sales.orders import unchecked_closed_payment
 from services.sales.payments import can_resolve_payment_review
 from utils.dates import as_utc_naive
 
@@ -193,7 +195,41 @@ def list_sales(*, include_unconfigured: bool = False) -> list[SaleEntry]:
         ]
 
 
-def list_jobs(*, limit: int = 50, problem_only: bool = True, job_id: int | None = None) -> list[dict[str, object]]:
+class JobEntry(TypedDict):
+    id: int
+    generation: int
+    kind: str
+    referenceId: NotRequired[int]
+    state: str
+    attempts: int
+    errorCode: str | None
+    runAfter: str
+    leaseUntil: str | None
+    lastStartedAt: str | None
+    lastFinishedAt: str | None
+    lastDurationMs: int | None
+
+
+def _job_entry(job: BackgroundJob, *, include_reference: bool = False) -> JobEntry:
+    entry: JobEntry = {
+        "id": job.id,
+        "generation": job.generation,
+        "kind": job.kind.value,
+        "state": job.state.value,
+        "attempts": job.attempts,
+        "errorCode": job.lastErrorCode,
+        "runAfter": _stamp(job.runAfter),
+        "leaseUntil": _stamp(job.leaseUntil),
+        "lastStartedAt": _stamp(job.lastStartedAt),
+        "lastFinishedAt": _stamp(job.lastFinishedAt),
+        "lastDurationMs": job.lastDurationMs,
+    }
+    if include_reference:
+        entry["referenceId"] = job.referenceId
+    return entry
+
+
+def list_jobs(*, limit: int = 50, problem_only: bool = True, job_id: int | None = None) -> list[JobEntry]:
     """Developer diagnostics contain IDs and safe codes, never buyer tokens or mail."""
     if type(limit) is not int or not 1 <= limit <= 1000:
         raise ValueError("Invalid job list limit")
@@ -206,20 +242,7 @@ def list_jobs(*, limit: int = 50, problem_only: bool = True, job_id: int | None 
                 or_(BackgroundJob.lastErrorCode.is_not(None), (BackgroundJob.state == JobState.leased) & (BackgroundJob.leaseUntil <= _now()))
             )
         return [
-            {
-                "id": job.id,
-                "generation": job.generation,
-                "kind": job.kind.value,
-                "referenceId": job.referenceId,
-                "state": job.state.value,
-                "attempts": job.attempts,
-                "errorCode": job.lastErrorCode,
-                "runAfter": job.runAfter.isoformat(timespec="seconds") + "Z",
-                "leaseUntil": _stamp(job.leaseUntil),
-                "lastStartedAt": _stamp(job.lastStartedAt),
-                "lastFinishedAt": _stamp(job.lastFinishedAt),
-                "lastDurationMs": job.lastDurationMs,
-            }
+            _job_entry(job, include_reference=True)
             for job in query.order_by(BackgroundJob.updatedAt.desc(), BackgroundJob.id).limit(limit).all()
         ]
 
@@ -258,6 +281,40 @@ def retry_job(job_id: int, *, operator: str = "console", failed_generation: int 
     return retry_sales_transaction(retry)
 
 
+def _needs_refund_review(order: Order, attempt: PaymentAttempt) -> bool:
+    return (
+        order.attentionCode == "payment_refunded" and order.fulfillmentState == FulfillmentState.issued
+        and not attempt.disputed and attempt.errorCode is None and attempt.refundedAmountKopecks > attempt.reviewedRefundKopecks
+    )
+
+
+def review_refund(order_id: int, *, operator: str, amount: int, deleted_ids: list[int]) -> bool:
+    """Acknowledge this exact amount and ticket selection without changing bank or ticket data."""
+    if not isinstance(operator, str) or not 1 <= len(operator.strip()) <= 128 or not operator.isprintable():
+        raise PublicError("Укажите имя оператора", code="invalid_operator")
+
+    def review(session):
+        locked = lock_order(session, order_id=order_id)
+        if locked is None:
+            return False
+        order = locked.order
+        attempt = current_payment(lock_payment_attempts(order, session))
+        if attempt is None or not _needs_refund_review(order, attempt) or amount != attempt.refundedAmountKopecks:
+            return False
+        tickets = lock_order_tickets(lock_order_items(order, session), session)
+        if [ticket.id for ticket in tickets if ticket.deleted] != sorted(deleted_ids):
+            return False
+        previous = attempt.reviewedRefundKopecks
+        attempt.reviewedRefundKopecks = amount
+        Log.updated(attempt, None, changes=[
+            ("reviewedRefundKopecks", previous, amount), ("operator", None, operator.strip()),
+            ("deletedTicketIds", None, sorted(deleted_ids)), ("source", None, "operator_refund_review"),
+        ], now=_now(), commit=False, db_sess=session)
+        return True
+
+    return retry_sales_transaction(review)
+
+
 def find_orders(
     query: str | None = None, *, attention_only: bool = False, limit: int = 50, offset: int = 0, group: str = "all",
 ) -> list[dict[str, object]]:
@@ -267,7 +324,15 @@ def find_orders(
     if type(offset) is not int or offset < 0:
         raise ValueError("Invalid order offset")
     with db_session.create_session() as session:
-        statement = select(Order, Event.name).join(Sale, Sale.id == Order.saleId).join(Event, Event.id == Sale.eventId)
+        reviewed = and_(
+            Order.attentionCode == "payment_refunded", Order.fulfillmentState == FulfillmentState.issued,
+            exists(select(PaymentAttempt.id).where(
+                PaymentAttempt.orderId == Order.id, PaymentAttempt.refundedAmountKopecks > 0,
+                PaymentAttempt.errorCode.is_(None), PaymentAttempt.disputed.is_(False),
+                PaymentAttempt.refundedAmountKopecks == PaymentAttempt.reviewedRefundKopecks,
+            )),
+        )
+        statement = select(Order, Event.name, reviewed).join(Sale, Sale.id == Order.saleId).join(Event, Event.id == Sale.eventId)
         if group == "held":
             statement = statement.where(Order.reservationState == ReservationState.held)
         elif group == "paid":
@@ -306,7 +371,7 @@ def find_orders(
         if attention_only:
             statement = statement.where(
                 or_(
-                    Order.attentionCode.is_not(None),
+                    and_(Order.attentionCode.is_not(None), ~reviewed),
                     unchecked_closed_payment(),
                     Order.fulfillmentState == FulfillmentState.manual_review,
                     Order.deliveryState == DeliveryState.failed,
@@ -324,6 +389,7 @@ def find_orders(
                                             PaymentState.pending,
                                             PaymentState.unknown,
                                             PaymentState.manual_review,
+                                            PaymentState.paid,
                                         )
                                     ),
                                 ),
@@ -339,10 +405,38 @@ def find_orders(
                 )
             )
         rows = session.execute(statement.order_by(Order.createdAt.desc(), Order.id.desc()).offset(offset).limit(limit))
-        return [{**_order_summary(order), "eventName": name} for order, name in rows]
+        return [{**_order_summary(order), "eventName": name, "refundReviewed": bool(checked)} for order, name, checked in rows]
 
 
-def inspect_order(order_id: int, *, history: bool = False, history_limit: int = 50) -> dict[str, object] | None:
+class OrderSummary(TypedDict):
+    id: int
+    orderRef: str
+    buyerEmail: str
+    paymentState: str
+    reservationState: str
+    fulfillmentState: str
+    deliveryState: str
+    attentionCode: str | None
+    total: int
+    createdAt: str
+    expiresAt: str
+
+
+class OrderDetails(OrderSummary):
+    eventName: str
+    paidAt: str | None
+    issuedAt: str | None
+    guidance: str
+    actions: list[str]
+    payments: list[dict[str, Any]]
+    items: list[dict[str, Any]]
+    tickets: list[dict[str, Any]]
+    deliveryParts: list[dict[str, Any]]
+    jobs: list[JobEntry]
+    history: NotRequired[list[dict[str, Any]]]
+
+
+def inspect_order(order_id: int, *, history: bool = False, history_limit: int = 50) -> OrderDetails | None:
     """Inspect immutable facts, current tickets, delivery and optional audit history."""
     from data.sales.delivery import DeliveryPart
     from data.sales.order import OrderItem
@@ -370,7 +464,7 @@ def inspect_order(order_id: int, *, history: bool = False, history_limit: int = 
             .order_by(BackgroundJob.id)
             .all()
         )
-        result: dict[str, object] = {
+        result: OrderDetails = {
             **_order_summary(order),
             "eventName": event_name,
             "paidAt": _stamp(order.paidAt),
@@ -385,6 +479,7 @@ def inspect_order(order_id: int, *, history: bool = False, history_limit: int = 
                     "merchantOrderId": attempt.merchantOrderId,
                     "paidKopecks": attempt.paidAmountKopecks,
                     "refundedKopecks": attempt.refundedAmountKopecks,
+                    "reviewedRefundKopecks": attempt.reviewedRefundKopecks,
                     "errorCode": attempt.errorCode,
                     "expectedKopecks": attempt.expectedAmountKopecks,
                     "dispatchedAt": _stamp(attempt.dispatchedAt),
@@ -431,22 +526,7 @@ def inspect_order(order_id: int, *, history: bool = False, history_limit: int = 
                 }
                 for part in parts
             ],
-            "jobs": [
-                {
-                    "id": job.id,
-                    "generation": job.generation,
-                    "kind": job.kind.value,
-                    "state": job.state.value,
-                    "attempts": job.attempts,
-                    "runAfter": _stamp(job.runAfter),
-                    "leaseUntil": _stamp(job.leaseUntil),
-                    "errorCode": job.lastErrorCode,
-                    "lastStartedAt": _stamp(job.lastStartedAt),
-                    "lastFinishedAt": _stamp(job.lastFinishedAt),
-                    "lastDurationMs": job.lastDurationMs,
-                }
-                for job in jobs
-            ],
+            "jobs": [_job_entry(job) for job in jobs],
         }
         if history:
             related = (
@@ -482,11 +562,19 @@ def _now() -> datetime:
     return as_utc_naive(get_datetime_utc())
 
 
+@overload
+def _stamp(value: datetime) -> str: ...
+
+
+@overload
+def _stamp(value: None) -> None: ...
+
+
 def _stamp(value: datetime | None) -> str | None:
     return value.isoformat(timespec="seconds") + "Z" if value is not None else None
 
 
-def _order_summary(order: Order) -> dict[str, object]:
+def _order_summary(order: Order) -> OrderSummary:
     return {
         "id": order.id,
         "orderRef": order.publicRef,
@@ -508,6 +596,8 @@ def _order_actions(order: Order, attempts: list[PaymentAttempt]) -> list[str]:
     if any(item.dispatchedAt is not None for item in attempts):
         actions.append("reconcile")
     if attempt is not None:
+        if _needs_refund_review(order, attempt):
+            actions.append("review-refund")
         if can_resolve_payment_review(order, attempt):
             actions.append("resolve-review")
         if (
@@ -526,8 +616,18 @@ def _order_actions(order: Order, attempts: list[PaymentAttempt]) -> list[str]:
 def _order_guidance(order: Order, jobs: list[BackgroundJob], attempts: list[PaymentAttempt]) -> str:
     if any(item.state == PaymentState.closed and item.bankOrderId and item.checkedAt is None for item in attempts):
         return "Получено уведомление по закрытой попытке оплаты. Выполните сверку заказа с банком."
+    if order.attentionCode == "payment_refunded" and order.fulfillmentState == FulfillmentState.issued:
+        if attempts and attempts[-1].errorCode:
+            return "При последней сверке возврата возникла ошибка. Проверьте задание и повторите сверку."
+        if attempts and attempts[-1].reviewedRefundKopecks == attempts[-1].refundedAmountKopecks:
+            return "Обработка возврата подтверждена. Оператор и время указаны в истории заказа."
+        return "Нажмите С для просмотра состава заказа. В админке удалите только билеты, за которые покупатель получил деньги."
+    if order.attentionCode == "bank_invalid_response":
+        return "Ответ банка не прошёл проверку. Найдите sales_bank_error с номером заказа в storage/logs/log_errors.log."
     if order.fulfillmentState == FulfillmentState.manual_review or order.attentionCode is not None:
         return "Сверьте исходную транзакцию и историю заказа. Не снимайте ручную проверку и не отмечайте оплату прямым изменением БД."
+    if order.paidAt is not None and any(job.kind == JobKind.reconcile_payment and job.state == JobState.failed for job in jobs):
+        return "Оплата подтверждена, но последняя фоновая сверка не удалась. Проверьте причину в заданиях и повторите сверку."
     if order.paidAt is not None and order.issuedAt is None:
         return "Оплата подтверждена. Проверьте задание issue_order; повтор задания не должен создавать второй комплект билетов."
     if order.issuedAt is not None and order.deliveryState != DeliveryState.sent:

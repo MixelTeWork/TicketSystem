@@ -11,6 +11,7 @@ import Spinner from "../../components/Spinner";
 import classNames from "../../utils/classNames";
 import { datetimeToString, relativeDate, secondsPast } from "../../utils/dates";
 import getTicketPrefix from "../../utils/getTicketPrefix";
+import { newRequestId } from "../../utils/pendingTicket";
 import useSound from "../../utils/useSound";
 import useStateBool from "../../utils/useStateBool";
 import useStateObj from "../../utils/useStateObj";
@@ -129,7 +130,7 @@ function ScannerSession({ eventId, operation }: { eventId: string, operation: "e
 			setTicketCode(qrScanResult.v);
 			setError(null);
 			setCheckTicketResult(null);
-			mutation.mutate({ code: qrScanResult.v, eventId: event.id });
+			mutation.mutate({ code: qrScanResult.v, eventId: event.id, requestId: newRequestId() });
 		}
 		// eslint-disable-next-line
 	}, [qrScanResult.v, event, reportOpen.v, scannerEvent.isError, scannerEvent.isFetching, mutation.status, qrScanResult.set, alreadyScanned.set, ticketCode.set, error.set, checkTicketResult.set]);
@@ -152,18 +153,33 @@ function ScannerSession({ eventId, operation }: { eventId: string, operation: "e
 		{scannerEvent.error instanceof ApiError && scannerEvent.error.status == 403 && <NoPermissionPage />}
 		{scannerEvent.isError && !(scannerEvent.error instanceof ApiError && scannerEvent.error.status == 403) && <Layout header={null} centered><p role="alert">Произошла ошибка загрузки мероприятия</p><button className="button" onClick={() => scannerEvent.refetch()}>Повторить</button></Layout>}
 		{!scannerEvent.isError && !scannerEvent.isFetching && scannerEvent.data?.status == "inactive" && <Layout centered header={null}><p>Сканирование выключено организатором</p><p className="muted">Организатор может включить приём билетов и выдачу мерча в настройках мероприятия</p></Layout>}
-		{!scannerEvent.isError && !verifyingAccess && event && <Layout height100 className={classNames(styles.body, manualMode.v && styles.manualMode)} header={<ScannerHeader operation={operation} event={event} onInputBtn={handleOpenInput} onReportOpenChange={handleReportOpenChange} />}>
+		{!scannerEvent.isError && !verifyingAccess && event && <Layout height100 className={classNames(styles.body, manualMode.v && styles.manualMode)} header={<ScannerHeader operation={operation} event={event} onInputBtn={mutation.isError || mutation.isPending ? undefined : handleOpenInput} onReportOpenChange={handleReportOpenChange} />}>
 			{manualMode.v ? <div className={styles.cameraControls}>
 				<span className="muted">Ручной режим</span>
 				<button type="button" className="button" onClick={() => { cameraError.setF(); manualMode.setF(); }}>Вернуться к камере</button>
 			</div> : <div className={classNames(styles.scanner, !mutation.isIdle && styles.scanner_scanned)}>
-				<div className={styles.scannerRect}><Scanner active={!reportOpen.v && !scannerEvent.isFetching} onScan={handleScan} onCameraError={handleCameraError} /></div>
-				<p className={styles.cameraLabel}>Наведите камеру на QR-код билета</p>
+				<div className={styles.scannerRect}><Scanner active={!reportOpen.v && !scannerEvent.isFetching && !mutation.isError} onScan={handleScan} onCameraError={handleCameraError} /></div>
+				<p className={styles.cameraLabel}>{mutation.isError ? "Сканирование приостановлено" : "Наведите камеру на QR-код билета"}</p>
 			</div>}
 			<div className={styles.scanResult} role="status" aria-label="Результат проверки">
 				{ticketCode.v && <code className={styles.code}>{ticketCode.v}</code>}
 				{mutation.isPending && <Spinner />}
 				{error.v && <p className="danger-text">{error.v}</p>}
+				{mutation.isError && <div className={styles.cameraControls}>
+					<button className="button button_primary" onClick={() =>
+					{
+						error.set(null);
+						qrScanResult.set(null);
+						mutation.mutate(mutation.variables);
+					}}>Повторить запрос</button>
+					<button className="button" onClick={() =>
+					{
+						qrScanResult.set(null);
+						ticketCode.set(null);
+						error.set(null);
+						mutation.reset();
+					}}>К следующему билету</button>
+				</div>}
 				{!checkTicketResult.v && !error.v && !mutation.isPending && <><h2>Готов к проверке</h2><p className="muted">Отсканируйте QR-код или введите код вручную</p></>}
 				{checkTicketResult.v && <ScanResult result={checkTicketResult.v} repeated={alreadyScanned.v} />}
 			</div>

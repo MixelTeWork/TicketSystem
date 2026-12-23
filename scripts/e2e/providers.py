@@ -40,7 +40,7 @@ _APP_PROXY_PREFIX = "/__app" + _APP_PREFIX
 _HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"}
 _REGISTRATION_MODES = {"normal", "lost_response", "drop_before", "reject_registration"}
 _SMTP_MODES = {"normal", "lost_response", "reject_data", "transient_recipient"}
-_PAYMENT_STATES = {"pending", "paid", "declined", "expired", "refunded", "partial", "disputed"}
+_PAYMENT_STATES = {"pending", "paid", "declined", "expired", "refunded", "half_refunded", "partial", "disputed"}
 
 
 class InvalidRequest(ValueError):
@@ -68,8 +68,8 @@ class BankOrder:
 
     def observation(self) -> dict[str, object]:
         state = self.effective_state()
-        paid = self.amount if state in {"paid", "refunded", "disputed"} else self.amount // 2 if state == "partial" else 0
-        refunded = self.amount if state == "refunded" else 0
+        paid = self.amount if state in {"paid", "refunded", "half_refunded", "disputed"} else self.amount // 2 if state == "partial" else 0
+        refunded = self.amount if state == "refunded" else self.amount // 2 if state == "half_refunded" else 0
         return {
             "errorCode": "0",
             "orderNumber": self.merchant_id,
@@ -80,8 +80,9 @@ class BankOrder:
             "currency": self.currency,
             "attributes": [{"name": "mdOrder", "value": self.bank_id}],
             "paymentAmountInfo": {
-                "paymentState": "REFUNDED" if refunded else "DEPOSITED" if paid else "DECLINED" if state != "pending" else "CREATED",
-                "depositedAmount": paid,
+                "paymentState": "REFUNDED" if state == "refunded" else "DEPOSITED" if paid else "DECLINED" if state != "pending" else "CREATED",
+                "depositedAmount": paid - refunded,
+                **({"approvedAmount": paid} if refunded else {}),
                 "refundedAmount": refunded,
             },
             "chargeback": state == "disputed",
@@ -335,8 +336,8 @@ def notify(state: ProviderState, order: BankOrder, callback_url: str | None) -> 
     query = urlencode({
         "mdOrder": order.bank_id,
         "orderNumber": order.merchant_id,
-        "operation": "deposited",
-        "status": int(order.state == "paid"),
+        "operation": "refunded" if order.state in {"refunded", "half_refunded"} else "deposited",
+        "status": int(order.state in {"paid", "refunded", "half_refunded"}),
     })
     request = Request(f"{callback_url}?{query}")
     with state.lock:
