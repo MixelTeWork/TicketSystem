@@ -3,6 +3,16 @@ set -euo pipefail
 
 # Installed beside deploy.sh. Cron and manual commands use the same release lock.
 BASE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# Rotate only the combined cron output redirected by the hosting panel.
+LOG="$BASE/storage/logs/worker.log"
+if [[ "${1:-run}" == run && -f "$LOG" && /dev/stdout -ef "$LOG" && /dev/stderr -ef "$LOG" ]] &&
+    size=$(stat -c %s -- "$LOG") && (( size >= 5 * 1024 * 1024 )); then
+    # Another invocation may have renamed the file while we were checking its size.
+    if flock -n 1 && [[ /dev/stdout -ef "$LOG" ]] && mv -f -- "$LOG" "$LOG.1"; then
+        exec >> "$LOG" 2>&1
+    fi
+fi
+
 exec 9>"$BASE/.release-switch.lock"
 if ! flock -sn 9 || [[ -d "$BASE/.deploy-lock" ]]; then
     [[ "${1:-run}" == run ]] && exit 0
@@ -31,6 +41,10 @@ fi
 if [[ -f "$BASE/storage/.maintenance" ]]; then
     echo 'Maintenance is active; the sales worker was not started.' >&2
     exit 75
+fi
+if [[ "${1:-}" == manage ]] && ! cmp -s -- "$BASE/.env" "$RELEASE/.env"; then
+    echo 'Внимание! ~/ticketsystem/.env отличается от настроек активного релиза или недоступен.' >&2
+    echo 'Меню использует настройки релиза. Чтобы применить изменения, выйдите из меню и выполните bash ~/ticketsystem/deploy.sh.' >&2
 fi
 export TICKETSYSTEM_STORAGE_DIR="$BASE/storage"
 cd -- "$RELEASE"

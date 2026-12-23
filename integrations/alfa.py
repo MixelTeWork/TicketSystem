@@ -33,7 +33,11 @@ from services.sales.gateway import (
 )
 from utils.dates import as_utc_naive
 
-_API_BASES = {"https://alfa.rbsuat.com/payment/rest", "https://payment.alfabank.ru/payment/rest"}
+# Reject known environment mix-ups without assuming all merchants share the same form host.
+_INCOMPATIBLE_FORM_ORIGINS = {
+    "https://alfa.rbsuat.com/payment/rest": {"https://securepayecom.com"},
+    "https://payment.alfabank.ru/payment/rest": {"https://alfa.rbsuat.com", "https://uatpayment2way.com"},
+}
 _EXPIRED_PAYMENT_ACTION = -2007
 
 # Explanations for operators only. Settlement depends on the verified order and monetary facts.
@@ -93,7 +97,7 @@ class AlfaConfig:
     _expiration_zone: ZoneInfo | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.api_base, str) or self.api_base not in _API_BASES:
+        if not isinstance(self.api_base, str) or self.api_base not in _INCOMPATIBLE_FORM_ORIGINS:
             raise ValueError("Alfa API must use a known r-REST endpoint")
         for credential, maximum in ((self.user_name, 100), (self.password, 200)):
             if (
@@ -118,6 +122,8 @@ class AlfaConfig:
             or len(set(self.payment_origins)) != len(self.payment_origins)
         ):
             raise ValueError("Alfa payment origins must be explicit canonical HTTPS origins")
+        if not _INCOMPATIBLE_FORM_ORIGINS[self.api_base].isdisjoint(self.payment_origins):
+            raise ValueError("TICKETSYSTEM_SALES_ALFA_PAYMENT_ORIGINS and TICKETSYSTEM_SALES_ALFA_API_BASE mix test and production environments")
         if type(self.registration_enabled) is not bool or self.currency_code not in ("810", "643"):
             raise ValueError("Invalid Alfa registration or ruble currency settings")
         if (
