@@ -145,7 +145,7 @@ def build_ticket_message(part: MailPartData, attachments: tuple[PngAttachment, .
         message = EmailMessage(policy=SMTP)
         message["From"] = config.sender_email
         message["To"] = recipient
-        message["Reply-To"] = config.support_email
+        message["Reply-To"] = config.sender_email
         message["Message-ID"] = part.message_id
         message["Date"] = format_datetime(created_at)
         values = {
