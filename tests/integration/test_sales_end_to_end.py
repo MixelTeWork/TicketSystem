@@ -291,7 +291,7 @@ def _assert_mail_history(case: SalesFlowCase, orders: tuple[GuestOrder, ...]) ->
             assert len(raw) <= case.delivery.mail.max_message_bytes
             message = BytesParser(policy=SMTP).parsebytes(raw)
             assert not message.defects and message["To"] == BUYER_EMAIL
-            assert message["Reply-To"] == SUPPORT_EMAIL
+            assert message["Reply-To"] == case.delivery.mail.sender_email
             message_id = str(message["Message-ID"])
             part = by_message[message_id]
             counts[message_id] += 1

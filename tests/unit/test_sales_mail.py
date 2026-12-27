@@ -43,7 +43,7 @@ def test_mime_is_reproducible_with_stable_headers_refund_instructions_and_every_
     assert raw == build_ticket_message(part(), attachments(), config=mail_config)
     message = BytesParser(policy=SMTP).parsebytes(raw)
     assert str(message["Message-ID"]) == part().message_id
-    assert str(message["To"]) == "buyer@example.org" and str(message["Reply-To"]) == mail_config.support_email
+    assert str(message["To"]) == "buyer@example.org" and str(message["Reply-To"]) == mail_config.sender_email
     assert str(message["Subject"]) == "Билеты к заказу #00000123"
     content = message.get_body(preferencelist=("plain",)).get_content()
     assert content.startswith("Благодарим за покупку билета на наше мероприятие!")
